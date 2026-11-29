@@ -33,6 +33,7 @@ import {
   updateCoachPublicPage,
   type CoachRow,
 } from '../domain/auth.js';
+import { coachInvitesOn, INVITE_ONLY_PAGE, INVITE_ONLY_SIGNIN, isInvited, signupAllowed } from '../domain/invites.js';
 import {
   APP_FEE_BPS,
   OTP_DAILY_MAX_PER_CONTACT,
@@ -277,6 +278,7 @@ function renderContactForm(value = '', error?: string, saved = false) {
     'Sign in or sign up',
     html`<h1>Sign in or sign up</h1>
       <p class="muted">${saved ? "Saved. We'll send a code, then show your week." : 'No password — we email or text you a one-time code.'}</p>
+      ${coachInvitesOn() ? html`<p class="muted">${INVITE_ONLY_PAGE}.</p>` : raw('')}
       <form method="post" action="/signin/otp">
         <label for="contact">Email or phone</label>
         <input id="contact" name="contact" type="text" inputmode="email" autocomplete="username" autocapitalize="off" spellcheck="false" placeholder="you@example.com or +1 555 555 0100" value="${value}" required />
@@ -404,6 +406,11 @@ coachRouter.post('/signin/otp', async (req, res) => {
     return;
   }
   const db = getDb();
+  const existing = await findCoachByContact(db, contact);
+  if (!existing && !isInvited(contact)) {
+    again(422, INVITE_ONLY_SIGNIN);
+    return;
+  }
   if (!(await takeRequest(db, SIGNIN_CODE_LIMITS, clientKey(req)))) {
     again(429, TOO_MANY_CODE_REQUESTS);
     return;
@@ -634,6 +641,15 @@ coachRouter.post('/signin/confirm-phone', async (req, res) => {
     res.status(401).send(renderConfirmPhoneForm(pending, { code }, CODE_ERRORS.none));
     return;
   }
+  if (
+    !signupAllowed(
+      pending.confirmPhone,
+      pending.primary.kind === 'email' ? pending.primary.email : '',
+    )
+  ) {
+    res.status(422).send(renderConfirmPhoneForm(pending, {}, INVITE_ONLY_SIGNIN));
+    return;
+  }
   const coach = await createCoach(db, {
     phone: pending.confirmPhone,
     email: pending.primary.kind === 'email' ? pending.primary.email : '',
@@ -775,6 +791,15 @@ coachRouter.post('/signin/profile', async (req, res) => {
     await releaseUnprovedEmail(db, pending.primary.email);
   }
 
+  if (
+    !signupAllowed(
+      pending.primary.kind === 'phone' ? pending.primary.phone : extraPhone,
+      pending.primary.kind === 'email' ? pending.primary.email : (extraEmail ?? ''),
+    )
+  ) {
+    res.status(422).send(renderProfileForm(pending, values, INVITE_ONLY_SIGNIN));
+    return;
+  }
   const coach = await createCoach(db, {
     phone: pending.primary.kind === 'phone' ? pending.primary.phone : extraPhone,
     email: pending.primary.kind === 'email' ? pending.primary.email : (extraEmail ?? ''),

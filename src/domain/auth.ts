@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import type { DbClient } from '../db/client.js';
 import { toE164 } from '../lib/phone.js';
 import { OTP_MAX_ATTEMPTS } from '../config.js';
+import { CoachInviteRequired, signupAllowed } from './invites.js';
 
 const OTP_TTL_MINUTES = 10;
 const SESSION_TTL_DAYS = 30;
@@ -359,6 +360,7 @@ export interface NewCoachInput {
 export async function createCoach(db: DbClient, input: NewCoachInput): Promise<CoachRow> {
   const email = normalizeEmail(input.email) ?? '';
   if (!input.phone && !email) throw new Error('a coach needs a phone or an email');
+  if (!signupAllowed(input.phone, email)) throw new CoachInviteRequired();
   const emailVerified = email !== '' && (input.emailVerified ?? !input.phone);
   const handle = await reserveHandle(db, input.name);
   const result = await db.query<{ id: number }>(

@@ -2,6 +2,7 @@ import { Router, type Request, type Response } from 'express';
 import { getDb, type DbClient } from '../db/client.js';
 import { segmentCount, sendText, type SendOutcome } from '../domain/outbound.js';
 import { findCoachByPhone, normalizePhone } from '../domain/auth.js';
+import { INVITE_ONLY_SMS, isInvited } from '../domain/invites.js';
 import { acceptOffer, answerAsk, declineOffer, hasOpenAsk, tellMemberClaimed } from '../domain/cascade.js';
 import { handleCoachMessage, keywordToken } from '../domain/assistant.js';
 import { getLivePending, logAssistant, releaseDailyReplySlot, takeDailyReplySlot } from '../domain/assistantPending.js';
@@ -289,19 +290,23 @@ smsInboundRouter.post('/', async (req, res) => {
 
   const ok = await takeDailyReplySlot(db, from, now);
   if (ok) {
-    const token = await createStartLink(db, from, body, now);
+    const invited = isInvited({ kind: 'phone', phone: from });
+    const token = invited ? await createStartLink(db, from, body, now) : null;
     let outcome: SendOutcome;
     try {
       outcome = await sendText(
         db,
         {
           to: from,
-          body: `Got it. Tap to see your week and go live: ${APP_BASE_URL}/start/${token}`,
+          body: invited
+            ? `Got it. Tap to see your week and go live: ${APP_BASE_URL}/start/${token}`
+            : INVITE_ONLY_SMS,
           coachId: null,
           template: 'auto-reply',
           // A start link answers a number we do not know yet. It goes only
           // to the number that texted, so it has a budget of its own rather
-          // than the web forms' visitor ceiling.
+          // than the web forms' visitor ceiling. The invite-only reply uses
+          // the same budget so it stays one text a day.
           visitor: 'inbound-reply',
         },
         now,
