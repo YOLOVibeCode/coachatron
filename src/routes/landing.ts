@@ -11,6 +11,7 @@ import {
   normalizePhone,
   type CoachRow,
 } from '../domain/auth.js';
+import { coachInvitesOn, INVITE_ONLY_PAGE, INVITE_ONLY_SIGNIN, signupAllowed } from '../domain/invites.js';
 import { consumeStartLink, getOpenStartLink, reopenStartLink } from '../domain/startLink.js';
 import { clientKey, START_BOX_LIMITS, takeRequest } from '../domain/requestLimits.js';
 import { handleSetupMessage } from '../domain/setup.js';
@@ -144,6 +145,7 @@ function renderLanding(): string {
           <div class="kicker">For coaches and trainers</div>
           <h1>Say your week. Start taking bookings.</h1>
           <p class="lede">${DESCRIPTION}</p>
+          ${coachInvitesOn() ? html`<p class="muted">${INVITE_ONLY_PAGE}.</p>` : raw('')}
           <form class="box" method="post" action="/start">
             <label for="week">Your week</label>
             <div class="week-field">
@@ -194,7 +196,7 @@ function renderLanding(): string {
         <p>Money goes straight to your own account. We never hold it. Card processing is extra, on top.</p>
       </section>
       <section class="landing-close" aria-label="Get started">
-        <p>Ready? Say your week.</p>
+        <p>Ready? Say your week.${coachInvitesOn() ? ` ${INVITE_ONLY_PAGE}.` : ''}</p>
         <a class="action" href="#week">Set it up</a>
       </section>
       <footer class="colophon">
@@ -320,6 +322,10 @@ landingRouter.post('/start/:token', async (req, res) => {
   // Checked before the link is used, so the coach can fix it and try again
   // with the same link.
   const extraEmail = existing ? null : normalizeEmail(email);
+  if (!existing && !signupAllowed(open.phone, extraEmail ?? '')) {
+    res.status(422).send(renderStartForm(token, { name, email, tz }, INVITE_ONLY_SIGNIN));
+    return;
+  }
   const holder = extraEmail ? await findCoachHoldingEmail(db, extraEmail) : null;
   if (holder) {
     res.status(422).send(renderStartForm(token, { name, email, tz }, emailTakenNotice(holder)));
