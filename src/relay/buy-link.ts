@@ -13,20 +13,25 @@ function signingSecret(): string {
   return process.env.RELAY_WEBHOOK_SECRET ?? '';
 }
 
-export function buyerRef(bookingId: number, mode: PayMode, itemId?: number): string {
-  return itemId != null ? `booking:${bookingId}:${mode}:${itemId}` : `booking:${bookingId}:${mode}`;
+/** The buy link's `user` field: booking, how they paid, optional package or
+ * pack id, and the amount the link charged. The amount is what the webhook
+ * checks, so a later price edit does not strand the payment. */
+export function buyerRef(bookingId: number, mode: PayMode, itemId?: number, amountCents?: number): string {
+  const base = itemId != null ? `booking:${bookingId}:${mode}:${itemId}` : `booking:${bookingId}:${mode}`;
+  return amountCents != null ? `${base}:amt${amountCents}` : base;
 }
 
 export function parseBuyerRef(
   raw: string | null | undefined,
-): { bookingId: number; mode: PayMode; itemId: number | null } | null {
+): { bookingId: number; mode: PayMode; itemId: number | null; amountCents: number | null } | null {
   if (!raw) return null;
-  const match = /^booking:(\d+):(dropin|package|plan)(?::(\d+))?$/.exec(raw);
+  const match = /^booking:(\d+):(dropin|package|plan)(?::(\d+))?(?::amt(\d+))?$/.exec(raw);
   if (!match) return null;
   return {
     bookingId: Number(match[1]),
     mode: match[2] as PayMode,
     itemId: match[3] ? Number(match[3]) : null,
+    amountCents: match[4] ? Number(match[4]) : null,
   };
 }
 
@@ -50,7 +55,7 @@ export function connectBuyUrl(args: {
     seller: args.seller,
     amountCents: args.amountCents,
     currency: 'USD',
-    user: buyerRef(args.bookingId, args.mode, args.itemId),
+    user: buyerRef(args.bookingId, args.mode, args.itemId, args.amountCents),
     email: args.email,
     description: args.description,
     returnUrl: `${process.env.APP_BASE_URL ?? APP_BASE_URL}/c/${args.handle}/checkout/${args.checkoutToken}?paid=1`,

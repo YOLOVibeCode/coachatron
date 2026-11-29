@@ -1040,7 +1040,7 @@ function readSessionTypeBody(
   const priceRaw = field(body, 'price_dollars');
   const priceCents = dollarsToCents(priceRaw, LIMITS.priceCents);
   if (priceCents === null) {
-    errors.price_dollars = `Enter a price up to ${formatCoachDollars(LIMITS.priceCents.max)} per person.`;
+    errors.price_dollars = `Enter a price from ${formatCoachDollars(LIMITS.priceCents.min)} to ${formatCoachDollars(LIMITS.priceCents.max)} per person.`;
   }
 
   const backupPayRaw = field(body, 'backup_pay_dollars');
@@ -1201,7 +1201,7 @@ function renderSessionTypeForm(
     <p class="muted">1 means one-on-one.</p>
     ${fieldError(errors, 'capacity')}
     <label for="${idPrefix}price_dollars">Price per person (dollars)</label>
-    <input id="${idPrefix}price_dollars" name="price_dollars" type="number" inputmode="decimal" min="0.01" max="${LIMITS.priceCents.max / 100}" step="0.01" required value="${priceDollars ?? ''}" />
+    <input id="${idPrefix}price_dollars" name="price_dollars" type="number" inputmode="decimal" min="${(LIMITS.priceCents.min / 100).toFixed(2)}" max="${LIMITS.priceCents.max / 100}" step="0.01" required value="${priceDollars ?? ''}" />
     ${fieldError(errors, 'price_dollars')}
     <details class="type-optional">
       <summary>Backup coach pay (optional)</summary>
