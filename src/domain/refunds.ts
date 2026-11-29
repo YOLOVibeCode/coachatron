@@ -1,4 +1,5 @@
 import { inTransaction, type DbClient } from '../db/client.js';
+import { postAlert } from '../lib/alerts.js';
 import { refundSellerPayment, SellerError } from '../relay/seller.js';
 import { formatCoachDollars } from '../lib/time.js';
 import { findCoachBySellerKey, getConnectRecipientKey, type CoachRow } from './auth.js';
@@ -845,6 +846,7 @@ export async function applyRefundFailed(db: DbClient, report: RefundReport): Pro
     // A failure of an earlier try says nothing about a later one.
     if (report.refundRef && row.refund_ref && report.refundRef !== row.refund_ref) return;
     await markFailed(db, report.paymentRef, 'refund_failed', ['requested', 'pending', 'refunded']);
+    postAlert('refund_failed');
     return;
   }
   const found = await locatePayment(db, report.paymentRef, report.sellerKey);
@@ -866,6 +868,7 @@ export async function applyRefundFailed(db: DbClient, report: RefundReport): Pro
       report.refundRef,
     ],
   );
+  postAlert('refund_failed');
 }
 
 // ---- Card disputes ----
@@ -910,6 +913,7 @@ export async function recordDispute(db: DbClient, report: DisputeReport): Promis
       report.state,
     ],
   );
+  postAlert('dispute', { state: report.state });
 }
 
 // ---- What the coach sees ----

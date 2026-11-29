@@ -1,0 +1,22 @@
+name: Uptime
+
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  health:
+    name: coachatron.com /health
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Fail unless /health is ok
+        run: |
+          set -euo pipefail
+          body=$(curl -fsS --max-time 15 https://coachatron.com/health)
+          echo "$body"
+          echo "$body" | grep -q '"ok":true'
