@@ -113,33 +113,22 @@ export function parsePublicPageQuery(query: Record<string, unknown>): PublicPage
   return { week, type };
 }
 
-const WEEKDAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-
-function localDateParts(date: Date, tz: string): { year: number; month: number; day: number; weekday: number } {
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: tz,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    weekday: 'short',
-  }).formatToParts(date);
-  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? '';
-  return {
-    year: Number(get('year')),
-    month: Number(get('month')),
-    day: Number(get('day')),
-    weekday: WEEKDAY_NAMES.indexOf(get('weekday')),
-  };
-}
-
-/** Rolling 7-day windows from today in the coach's zone (week 0 = today through 6 days out). */
+/** Rolling 7-day windows from `now` in the coach's zone (week 0 = the next
+ * 7 days, week 1 = the 7 days after that). Starting at `now` rather than
+ * midnight keeps a weekly slot that already passed today — a Saturday 9am
+ * after 10:30 — in this week as next week's occurrence, instead of hiding
+ * it until the parent taps Show next week. */
 export function weekBoundsUtc(coachTz: string, weekIndex: number, now: Date = new Date()): { start: Date; end: Date } {
-  const { year, month, day } = localDateParts(now, coachTz);
-  const startDay = addCalendarDays(year, month, day, weekIndex * 7);
-  const endDay = addCalendarDays(year, month, day, (weekIndex + 1) * 7);
-  const start = zonedTimeToUtc(startDay.year, startDay.month, startDay.day, 0, 0, coachTz);
-  const end = zonedTimeToUtc(endDay.year, endDay.month, endDay.day, 0, 0, coachTz);
-  return { start, end };
+  const local = zonedParts(now, coachTz);
+  const atOffset = (weeks: number): Date => {
+    const day = addCalendarDays(local.year, local.month, local.day, weeks * 7);
+    const clock = zonedTimeToUtc(day.year, day.month, day.day, local.hour, local.minute, coachTz);
+    return new Date(clock.getTime() + (now.getSeconds() * 1000 + now.getMilliseconds()));
+  };
+  return {
+    start: weekIndex === 0 ? now : atOffset(weekIndex),
+    end: atOffset(weekIndex + 1),
+  };
 }
 
 export interface PublicSessionRow {

@@ -27,11 +27,11 @@ test('numbers are read as plain whole numbers or dollars inside their range', ()
     assert.equal(wholeNumber(raw, LIMITS.capacity), null, raw);
   }
   assert.equal(dollarsToCents('19.99', LIMITS.priceCents), 1999);
-  assert.equal(dollarsToCents('0.29', LIMITS.priceCents), 29);
+  assert.equal(dollarsToCents('0.50', LIMITS.priceCents), 50);
   assert.equal(dollarsToCents('$35', LIMITS.priceCents), 3500);
   assert.equal(dollarsToCents('.5', LIMITS.priceCents), 50);
   assert.equal(dollarsToCents('25000', LIMITS.priceCents), 2_500_000);
-  for (const raw of ['', '.', '0', '1e9', '-5', '19.999', '25000.01', 'abc']) {
+  for (const raw of ['', '.', '0', '0.29', '0.49', '1e9', '-5', '19.999', '25000.01', 'abc']) {
     assert.equal(dollarsToCents(raw, LIMITS.priceCents), null, raw);
   }
   assert.equal(rowId('42'), 42);
@@ -48,6 +48,7 @@ test('numbers past what the forms accept get the form message, and ordinary ones
     const cookie = `cx_session=${await createCoachSession(db, seed.coach.id)}`;
     await withServer(async (base) => {
       const refused: Array<[string, Record<string, string>]> = [
+        ['/app/session-types', { ...goodType, price_dollars: '0.49' }],
         ['/app/session-types', { ...goodType, price_dollars: '1e9' }],
         ['/app/session-types', { ...goodType, capacity: '999999999999' }],
         ['/app/session-types', { ...goodType, duration_min: '999999999999' }],
@@ -67,6 +68,8 @@ test('numbers past what the forms accept get the form message, and ordinary ones
       }
       const message = await (await fetch(`${base}/app/session-types`, form({ ...goodType, capacity: '0' }, cookie))).text();
       assert.match(message, /1–1000 spots/);
+      const tooCheap = await (await fetch(`${base}/app/session-types`, form({ ...goodType, price_dollars: '0.49' }, cookie))).text();
+      assert.match(tooCheap, /from \$0\.50 to \$25000 per person/);
 
       const saved: Array<[string, Record<string, string>]> = [
         ['/app/session-types', { ...goodType, capacity: '99', price_dollars: '19.99' }],
