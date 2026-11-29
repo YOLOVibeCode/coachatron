@@ -399,3 +399,39 @@ test('a parent whose payment could not book is told so, and is not offered to pa
     assert.deepEqual((await attention(db)).map((a) => a.reason), ['session_full']);
   });
 });
+
+test('a price edited after checkout still books at the amount the buy link charged', async (t) => {
+  captureErrors(t);
+  await withRelay(async () => {
+    const db = await freshDb();
+    const seed = await seedCoachWithSession(db, { capacity: 3, priceCents: 3500 });
+    await withServer(async (base) => {
+      const { userId } = await startPay(base, seed.coach.handle, '5551112222', seed.sessionId);
+      assert.match(userId, /:amt3500$/);
+      await db.query('update session_type set price_cents = 5000 where id = $1', [seed.sessionTypeId]);
+      assert.equal((await postStorePaid(base, { userId, amountCents: 3500, paymentId: 'ch_held_price' })).status, 200);
+    });
+    assert.equal(await countSold(db, seed.sessionId), 1);
+    const booked = await db.query<{ status: string; gross_cents: number }>(
+      "select status, gross_cents from booking where contact_phone = '+15551112222'",
+    );
+    assert.deepEqual(booked.rows, [{ status: 'booked', gross_cents: 3500 }]);
+    assert.deepEqual(await attention(db), []);
+  });
+});
+
+test('a paid event with the old buyer ref still books at the current price', async (t) => {
+  captureErrors(t);
+  await withRelay(async () => {
+    const db = await freshDb();
+    const seed = await seedCoachWithSession(db, { capacity: 3, priceCents: 3500 });
+    await withServer(async (base) => {
+      await startPay(base, seed.coach.handle, '5551112222', seed.sessionId);
+      const booking = await latestBooking(db);
+      const userId = `booking:${booking.id}:dropin`;
+      assert.equal((await postStorePaid(base, { userId, amountCents: 3500, paymentId: 'ch_legacy' })).status, 200);
+    });
+    assert.equal(await countSold(db, seed.sessionId), 1);
+    assert.deepEqual(await attention(db), []);
+  });
+});
