@@ -16,6 +16,7 @@ import {
   type Contact,
 } from '../domain/auth.js';
 import { html, operatorLine, page, raw, smsConsentCheckbox } from '../lib/html.js';
+import { postAlert } from '../lib/alerts.js';
 import { formatCoachDollars, formatLocal } from '../lib/time.js';
 import { atPlace } from '../domain/locations.js';
 import { rowId } from '../lib/input.js';
@@ -1501,6 +1502,7 @@ publicRouter.post('/c/:handle/checkout/:token', async (req, res) => {
 
     res.status(422).send(notFound());
   } catch {
+    postAlert('checkout_502');
     await showCheckout(502, 'Checkout is not available right now. Please try again.');
   }
 });

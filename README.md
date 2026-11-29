@@ -184,6 +184,8 @@ To exercise real Connect Hub, SMS, and email against Noctusoft `ns` (not used in
 | `SMS_VISITOR_HOURLY_CAP` | Texts set off by people who are not signed in, across the app, per hour (default 30), for each of two budgets counted apart: web forms, and start links that answer a text: see [Texting ceilings](#texting-ceilings) |
 | `SMS_VISITOR_DAILY_CAP` | The same per UTC day (default 100) |
 | `SMS_DAILY_RESERVE` | Texts kept back from the product's day for everything else (default 100): visitor texts stop once fewer than this are left |
+| `SLACK_ALERT_TOKEN` | Production only. Slack bot token for ops alerts; set as a Railway reference to `slack-cards.SLACK_BOT_TOKEN`. Unset: no alerts (dev, UAT, tests) |
+| `SLACK_ALERT_CHANNEL` | Production only. Slack channel id; Railway reference to `slack-cards.SLACK_CHANNEL_ID` |
 
 Every variable in this table is listed in `.railway/railway.ts` as
 `preserve()`, because `railway config apply` deletes a web variable the file
