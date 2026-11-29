@@ -61,6 +61,7 @@ export default defineRailway((ctx) => {
       APP_ENV: preserve(),
       // production only: the relay routes texts to this number to coachatron.com.
       COACHATRON_SMS_NUMBER: preserve(),
+      COACH_INVITES: preserve(),
       DATABASE_URL: preserve(),
       LITELLM_API_KEY: preserve(),
       LITELLM_BASE: preserve(),
@@ -75,6 +76,8 @@ export default defineRailway((ctx) => {
       RELAY_APP_ENV: preserve(),
       RELAY_WEBHOOK_SECRET: preserve(),
       SESSION_SECRET: preserve(),
+      SLACK_ALERT_CHANNEL: preserve(),
+      SLACK_ALERT_TOKEN: preserve(),
       SMS_DAILY_RESERVE: preserve(),
       SMS_VISITOR_DAILY_CAP: preserve(),
       SMS_VISITOR_HOURLY_CAP: preserve(),

@@ -12,8 +12,9 @@ const INT4_MAX = 2_147_483_647;
 export const LIMITS = {
   durationMin: { min: 1, max: 1440 },
   capacity: { min: 1, max: 1000 },
-  /** A session, package or pack price, in cents: up to $25,000. */
-  priceCents: { min: 1, max: 2_500_000 },
+  /** A session, package or pack price, in cents: Stripe's 50-cent floor,
+   * up to $25,000. Free sessions are stored as 0, not through this range. */
+  priceCents: { min: 50, max: 2_500_000 },
   /** What a backup coach is paid, in cents. */
   backupPayCents: { min: 0, max: 2_500_000 },
   credits: { min: 1, max: 1000 },
