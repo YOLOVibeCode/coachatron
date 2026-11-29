@@ -63,6 +63,15 @@ function headerValue(headers: unknown, name: string): string {
   return typeof value === 'string' ? value : '';
 }
 
+/** Split one charge across children so the cents add up to the amount the
+ * buy link charged. Remainder cents go to the first children. */
+function shareCents(totalCents: number, n: number): number[] {
+  const count = Math.max(1, n);
+  const base = Math.floor(totalCents / count);
+  const rem = totalCents - base * count;
+  return Array.from({ length: count }, (_, i) => base + (i < rem ? 1 : 0));
+}
+
 interface PaidSession {
   coach_id: number;
   status: string;
@@ -248,8 +257,9 @@ async function handlePaid(db: DbClient, event: StoreEvent, eventId: string): Pro
     await attention('item_missing', who);
     return;
   }
-  if (amount === null || amount !== item.priceCents) {
-    await attention('amount_mismatch', who, { expectedCents: item.priceCents });
+  const expectedCents = parsed.amountCents ?? item.priceCents;
+  if (amount === null || amount !== expectedCents) {
+    await attention('amount_mismatch', who, { expectedCents });
     return;
   }
 
@@ -292,7 +302,8 @@ async function handlePaid(db: DbClient, event: StoreEvent, eventId: string): Pro
   // the payment is already taken, so a spot nobody has been offered yet is
   // the payer's. A drop-in for several children is one payment, recorded as
   // each child's share, so each child's cancel or no-show is one session.
-  const rows = item.mode === 'dropin' ? pass.map(() => ({ creditId: null, grossCents: session.price_cents })) : undefined;
+  const dropInTotal = parsed.amountCents ?? session.price_cents * children;
+  const rows = item.mode === 'dropin' ? shareCents(dropInTotal, children).map((grossCents) => ({ creditId: null, grossCents })) : undefined;
   const result = await bookPendingBooking(
     db,
     booking,

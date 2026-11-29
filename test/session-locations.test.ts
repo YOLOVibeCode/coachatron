@@ -217,9 +217,9 @@ test("a weekly time picks one of its type's saved locations, or none, and each s
       assert.match(form, /<label for="location">Or a new place<\/label>/);
 
       const picked = await coach.post(weekly, { day_2: '1', time_2: '18:00', location_id: String(park.id) });
-      assert.equal(picked.headers.get('location'), '/app/schedule');
+      assert.equal(picked.headers.get('location'), `${weekly}?added=1`);
       const none = await coach.post(weekly, { day_4: '1', time_4: '18:00' });
-      assert.equal(none.headers.get('location'), '/app/schedule');
+      assert.equal(none.headers.get('location'), `${weekly}?added=1`);
 
       const slots = await db.query<{ id: number; weekday: number; location_text: string | null; location_id: number | null }>(
         'select id, weekday, location_text, location_id from weekly_slot where session_type_id = $1 order by weekday',
@@ -448,14 +448,17 @@ test('a typed place uses the saved location it matches, is saved while there is 
 
       // Matches a saved one, whatever the capitals and spacing.
       const match = await coach.post(weekly, { day_1: '1', time_1: '17:00', location: '  field   3 ' });
-      assert.equal(match.headers.get('location'), '/app/schedule');
+      assert.equal(match.headers.get('location'), `${weekly}?added=1`);
       const monday = await slotAt(1);
       assert.deepEqual([monday.location_text, monday.location_id], ['Field 3', field3.id]);
       assert.equal((await listLocations(db, seed.sessionTypeId)).length, 1, 'nothing new was saved');
       for (const s of await slotSessions(db, monday.id)) assert.deepEqual([s.location_text, s.location_address], ['Field 3', 'North lot']);
 
       // A new place is saved to the type's list.
-      assert.equal((await coach.post(weekly, { day_2: '1', time_2: '17:00', location: 'Field 9' })).headers.get('location'), '/app/schedule');
+      assert.equal(
+        (await coach.post(weekly, { day_2: '1', time_2: '17:00', location: 'Field 9' })).headers.get('location'),
+        `${weekly}?added=1`,
+      );
       const tuesday = await slotAt(2);
       const names = (await listLocations(db, seed.sessionTypeId)).map((l) => l.name);
       assert.deepEqual(names, ['Field 3', 'Field 9']);
@@ -471,7 +474,7 @@ test('a typed place uses the saved location it matches, is saved while there is 
       // ...and one sent anyway stays on that weekly time, and the coach is told why.
       const over = await coach.post(weekly, { day_6: '1', time_6: '09:00', location: 'Beach Courts' });
       assert.equal(over.status, 303);
-      assert.equal(over.headers.get('location'), weekly, 'back to the weekly times, where the reason is');
+      assert.equal(over.headers.get('location'), `${weekly}?added=1`, 'back to the weekly times, where the reason is');
       const saturday = await slotAt(6);
       assert.deepEqual([saturday.location_text, saturday.location_id], ['Beach Courts', null]);
       assert.equal((await listLocations(db, seed.sessionTypeId)).length, 5, 'not saved as a sixth');
@@ -694,7 +697,7 @@ test('with parents booked the coach first sees who is texted and the words; the 
 
       const question = await coach.page(`${detail}?place=${park.id}`);
       assert.match(question, /<strong>Move [^<]+ to Riverside Park\?<\/strong>/);
-      const words = /2 parents are booked\. 1 of them gets this text: "(Coachatron: Goalkeeper Group [^"]+\. Now at Riverside Park\.)" The other sees the new place on their booking page\./.exec(question);
+      const words = /2 clients are booked\. 1 of them gets this text: "(Coachatron: Goalkeeper Group [^"]+\. Now at Riverside Park\.)" The other sees the new place on their booking page\./.exec(question);
       assert.ok(words, question);
       assert.match(question, /<input type="hidden" name="confirm" value="1" \/>/);
       assert.match(question, new RegExp(`<a class="action ghost" href="${detail}">Keep Field 3</a>`));
@@ -718,7 +721,7 @@ test('with parents booked the coach first sees who is texted and the words; the 
       assert.deepEqual(logged.rows, [{ to_phone: texts, template: 'broadcast', status: 'sent', coach_id: seed.coach.id }]);
       assert.match(
         await coach.page(`${detail}?placed=1.2`),
-        /Location changed\. Texted 1 of 2 parents\. The rest see the new place on their booking page\./,
+        /Location changed\. Texted 1 of 2 clients\. The rest see the new place on their booking page\./,
       );
 
       // A second tap of the same change sends nothing more.
@@ -752,7 +755,7 @@ test('the session update is one segment that keeps the place whole, whatever the
   );
 });
 
-// ---- 9. What parents see ----
+// ---- 9. What clients see ----
 
 test("parents see the session's own place on the coach's page, the booking form, checkout, the manage page, the confirmation and the reminder", async () => {
   await withRelay(async (relay) => {
@@ -770,12 +773,13 @@ test("parents see the session's own place on the coach's page, the booking form,
     await withServer(async (base) => {
       const handle = seed.coach.handle;
       const list = await (await fetch(`${base}/c/${handle}`)).text();
-      assert.equal(list.match(/<div class="meta"><span>Riverside Park, 120 River Rd<\/span><\/div>/g)?.length, 1, 'on its own session only');
+      assert.equal((list.match(/Riverside Park, 120 River Rd/g) ?? []).length, 1, 'on its own session only');
 
       const form = await (await fetch(`${base}/c/${handle}/sessions/${seed.sessionId}/book`)).text();
-      assert.match(form, /<p class="muted">[^<]+ · Riverside Park, 120 River Rd — \$35\.00<\/p>/);
+      assert.match(form, /<p class="muted">[^<]+ · Riverside Park, 120 River Rd — \$35/);
       const bareForm = await (await fetch(`${base}/c/${handle}/sessions/${bare.rows[0].id}/book`)).text();
-      assert.match(bareForm, /<p class="muted">[^<·]+ — \$35\.00<\/p>/, 'a session with no place says none');
+      assert.match(bareForm, /— \$35 per person/, 'a session with no place says none');
+      assert.doesNotMatch(bareForm, /Riverside Park/);
 
       const b = await bookOnline(base, handle, seed.sessionId, 'Alex', '5551112222', { contact_email: 'alex.parent@example.com' });
       assert.ok(b.key);

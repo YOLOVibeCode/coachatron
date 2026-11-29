@@ -181,9 +181,12 @@ To exercise real Connect Hub, SMS, and email against Noctusoft `ns` (not used in
 | `SESSION_SECRET` | Signs the parent "My sessions" cookie (`cx_my`). Set a long random value in every environment |
 | `APP_ENV` | `development`, `uat` or `production`; Railway's environment name when unset. Shown on `/health` |
 | `ALLOW_TEST_PAYMENTS` | Production only, default off. Off: a test-mode payment, refund or dispute event is not applied (no booking, no credit), and a coach whose payment account is a test one cannot take bookings. `1` or `true` lets production take test payments. Other environments always take them |
+| `COACH_INVITES` | Optional. Comma-separated emails and mobile numbers that may create a coach account. Unset or blank: sign-up stays open (dev, UAT, tests). Set in production for invite-only testers. Existing coaches can still sign in |
 | `SMS_VISITOR_HOURLY_CAP` | Texts set off by people who are not signed in, across the app, per hour (default 30), for each of two budgets counted apart: web forms, and start links that answer a text: see [Texting ceilings](#texting-ceilings) |
 | `SMS_VISITOR_DAILY_CAP` | The same per UTC day (default 100) |
 | `SMS_DAILY_RESERVE` | Texts kept back from the product's day for everything else (default 100): visitor texts stop once fewer than this are left |
+| `SLACK_ALERT_TOKEN` | Production only. Slack bot token for ops alerts; set as a Railway reference to `slack-cards.SLACK_BOT_TOKEN`. Unset: no alerts (dev, UAT, tests) |
+| `SLACK_ALERT_CHANNEL` | Production only. Slack channel id; Railway reference to `slack-cards.SLACK_CHANNEL_ID` |
 
 Every variable in this table is listed in `.railway/railway.ts` as
 `preserve()`, because `railway config apply` deletes a web variable the file

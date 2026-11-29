@@ -1,6 +1,7 @@
 import type { NextFunction, Request, Response } from 'express';
 import { html, page } from '../lib/html.js';
 import { pathForLog } from '../lib/headers.js';
+import { postAlert } from '../lib/alerts.js';
 
 /** The page for an address nothing answers. The same page the routes send
  * for a coach, session or link that does not exist. */
@@ -72,5 +73,6 @@ export function errorHandler(err: unknown, req: Request, res: Response, next: Ne
     return;
   }
   console.error(`500 ${req.method} ${path}: ${err instanceof Error ? (err.stack ?? err.message) : String(err)}`);
+  postAlert('server_error', { method: req.method, path, status: 500 });
   res.status(500).send(serverErrorPage());
 }
