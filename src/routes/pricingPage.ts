@@ -164,7 +164,7 @@ function readPackageBody(body: Record<string, unknown>): {
   } else values.credits = credits;
   const priceCents = dollarsToCents(priceRaw, LIMITS.priceCents);
   if (priceCents === null) {
-    errors.price_dollars = `Enter a price up to ${formatCoachDollars(LIMITS.priceCents.max)}.`;
+    errors.price_dollars = `Enter a price from ${formatCoachDollars(LIMITS.priceCents.min)} to ${formatCoachDollars(LIMITS.priceCents.max)}.`;
   }
   const exp = parsePackageExpires(expiresRaw);
   if (exp.error) errors.expires_days = exp.error;
@@ -198,7 +198,7 @@ function readPlanBody(body: Record<string, unknown>): {
   } else values.creditsPerMonth = creditsPerMonth;
   const priceCents = dollarsToCents(priceRaw, LIMITS.priceCents);
   if (priceCents === null) {
-    errors.price_dollars = `Enter a price up to ${formatCoachDollars(LIMITS.priceCents.max)}.`;
+    errors.price_dollars = `Enter a price from ${formatCoachDollars(LIMITS.priceCents.min)} to ${formatCoachDollars(LIMITS.priceCents.max)}.`;
   }
   if (Object.keys(errors).length > 0) return { fields: null, values, errors };
   return {
@@ -235,7 +235,7 @@ function renderPackageForm(
     <input id="${idPrefix}credits" name="credits" type="number" inputmode="numeric" min="${LIMITS.credits.min}" max="${LIMITS.credits.max}" required placeholder="e.g. 10" value="${values?.credits ?? ''}" />
     ${fieldErr(errors, 'credits')}
     <label for="${idPrefix}price_dollars">Price (in dollars, charged once)</label>
-    <input id="${idPrefix}price_dollars" name="price_dollars" type="number" inputmode="decimal" min="0.01" max="${LIMITS.priceCents.max / 100}" step="0.01" required placeholder="e.g. 150" value="${values?.priceDollars ?? ''}" />
+    <input id="${idPrefix}price_dollars" name="price_dollars" type="number" inputmode="decimal" min="${(LIMITS.priceCents.min / 100).toFixed(2)}" max="${LIMITS.priceCents.max / 100}" step="0.01" required placeholder="e.g. 150" value="${values?.priceDollars ?? ''}" />
     ${fieldErr(errors, 'price_dollars')}
     <p class="muted pricing-per-session" aria-live="polite"></p>
     <label for="${idPrefix}expires_days">Credits expire</label>
@@ -273,7 +273,7 @@ function renderPlanForm(
     <input id="${idPrefix}credits" name="credits_per_month" type="number" inputmode="numeric" min="${LIMITS.credits.min}" max="${LIMITS.credits.max}" required placeholder="e.g. 4" value="${values?.creditsPerMonth ?? ''}" />
     ${fieldErr(errors, 'credits')}
     <label for="${idPrefix}price_dollars">Price (in dollars, charged once)</label>
-    <input id="${idPrefix}price_dollars" name="price_dollars" type="number" inputmode="decimal" min="0.01" max="${LIMITS.priceCents.max / 100}" step="0.01" required placeholder="e.g. 120" value="${values?.priceDollars ?? ''}" />
+    <input id="${idPrefix}price_dollars" name="price_dollars" type="number" inputmode="decimal" min="${(LIMITS.priceCents.min / 100).toFixed(2)}" max="${LIMITS.priceCents.max / 100}" step="0.01" required placeholder="e.g. 120" value="${values?.priceDollars ?? ''}" />
     ${fieldErr(errors, 'price_dollars')}
     <p class="muted pricing-per-session" aria-live="polite"></p>
     ${fieldErr(errors, '_form')}

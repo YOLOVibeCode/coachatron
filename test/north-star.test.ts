@@ -508,7 +508,7 @@ test('north star: a coach texts their week in, and a parent books and pays', asy
           assert.deepEqual(Object.keys(q), ['amount', 'currency', 'user', 'email', 'return', 'desc', 'exp', 'nonce', 'sig']);
           assert.equal(q.amount, '2500', 'the amount is the session price in cents');
           assert.equal(q.currency, 'USD');
-          assert.equal(q.user, `booking:${bookingId}:dropin`, 'the buyer ref names the booking and the drop-in');
+          assert.equal(q.user, `booking:${bookingId}:dropin:amt2500`, 'the buyer ref names the booking, the drop-in, and the amount charged');
           assert.equal(q.email, PARENT_EMAIL);
           assert.equal(q.return, `${appBase}${checkoutPath}?paid=1`, 'the hosted page returns to this checkout, saying the parent paid');
           assert.match(q.desc, /^Group — Sat, \w{3} \d{1,2}, 9:00\sAM$/, 'the hosted page says what is being paid for');
