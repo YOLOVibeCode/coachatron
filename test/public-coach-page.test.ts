@@ -5,6 +5,22 @@ import { withServer } from './helpers/server.js';
 import { withRelay } from './helpers/relay.js';
 import { seedCoachWithSession, seedPackage, seedPlan } from './helpers/fixtures.js';
 import { createCoachSession, updateCoachPublicPage } from '../src/domain/auth.js';
+import { weekBoundsUtc } from '../src/domain/publicCoachPage.js';
+import { zonedTimeToUtc } from '../src/domain/scheduling.js';
+
+test('week 0 is the next 7 days from now, so a Saturday 9am next week is listed after 10:30', () => {
+  const tz = 'America/Chicago';
+  const now = zonedTimeToUtc(2026, 11, 28, 10, 30, tz);
+  const { start, end } = weekBoundsUtc(tz, 0, now);
+  assert.equal(start.getTime(), now.getTime());
+  const todayNine = zonedTimeToUtc(2026, 11, 28, 9, 0, tz);
+  const nextSaturdayNine = zonedTimeToUtc(2026, 12, 5, 9, 0, tz);
+  assert.ok(todayNine < start, "today's 9am already passed");
+  assert.ok(nextSaturdayNine >= start && nextSaturdayNine < end, "next Saturday's 9am is still this week");
+  const week1 = weekBoundsUtc(tz, 1, now);
+  assert.equal(week1.start.getTime(), end.getTime());
+  assert.ok(nextSaturdayNine < week1.start, "next Saturday's 9am is not next week");
+});
 
 test('GET /c/:handle shows packs, policy, My bookings, and hides coach contact details', async () => {
   const db = await freshDb();
@@ -154,6 +170,24 @@ test('public coach page shows the closed banner, coach copy, filters and week pa
       const oneOnOne = await (await fetch(`${base}${path}?type=one_on_one`)).text();
       assert.match(oneOnOne, />Not open<\/button>/);
     });
+  });
+});
+
+test('a weekly Saturday 9am still lists on the public page after 10:30 today', async () => {
+  const db = await freshDb();
+  const seed = await seedCoachWithSession(db, { paymentsReady: true, priceCents: 2500, capacity: 8 });
+  const tz = 'America/Chicago';
+  const inSixDays22h = new Date(Date.now() + (6 * 24 + 22) * 60 * 60 * 1000);
+  await db.query('update session set starts_at_utc = $2, tz = $3 where id = $1', [
+    seed.sessionId,
+    inSixDays22h.toISOString(),
+    tz,
+  ]);
+  await withServer(async (base) => {
+    const html = await (await fetch(`${base}/c/${seed.coach.handle}`)).text();
+    assert.match(html, /Goalkeeper Group/);
+    assert.match(html, /\$25/);
+    assert.doesNotMatch(html, /No open sessions in this week/);
   });
 });
 
