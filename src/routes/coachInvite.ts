@@ -249,29 +249,23 @@ function tooManyLookups(res: Response): void {
     );
 }
 
-/** While invite links are off, the block's form is an address nothing
- * answers, signed in or not. */
-const whileOn: RequestHandler = (_req, _res, next) => {
-  if (coachInviteStage() === 'off') next('route');
-  else next();
-};
-
 /** The invite routes. `requireAuth` is the coach screens' sign-in check,
  * handed in so this file does not import the one that mounts it. */
 export function coachInviteRoutes(requireAuth: RequestHandler): Router {
   const router = Router();
 
+  // While invite links are off no route below is matched: every request
+  // leaves this router here and ends at the same 404 as any address nothing
+  // answers. The check is here and not in the handlers because a route that
+  // is matched answers an OPTIONS request, and refuses an address it cannot
+  // decode, before its handler runs. The switch is read on each request.
+  router.use((_req, _res, next) => (coachInviteStage() === 'off' ? next('router') : next()));
+
   // The link a coach sent. It answers no page of its own: a link that works
   // leaves its code in a cookie and goes on to sign-in, which says who
   // invited them. No sign-in is needed, and an error on the way is logged
-  // as /i/:token (pathForLog in lib/headers.ts), never the link. While
-  // invite links are off this falls through to the same 404 as any address
-  // nothing answers.
-  router.get('/i/:code', async (req, res, next) => {
-    if (coachInviteStage() === 'off') {
-      next();
-      return;
-    }
+  // as /i/:token (pathForLog in lib/headers.ts), never the link.
+  router.get('/i/:code', async (req, res) => {
     const code = String(req.params.code);
     if (code === 'none') {
       res.setHeader('Set-Cookie', clearCookie(INVITE_COOKIE));
@@ -293,7 +287,7 @@ export function coachInviteRoutes(requireAuth: RequestHandler): Router {
     res.redirect(303, '/signin');
   });
 
-  router.post(CHANGE_LINK, whileOn, requireAuth, async (req, res) => {
+  router.post(CHANGE_LINK, requireAuth, async (req, res) => {
     const db = getDb();
     const coachId = res.locals.coachId as number;
     const action = (req.body as Record<string, unknown> | undefined)?.action;

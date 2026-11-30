@@ -261,15 +261,16 @@ async function hitsFor(db: DbClient, key: string): Promise<Record<string, number
 
 const fullRefusal = (err: unknown) => err instanceof CoachInviteRequired && err.message === INVITE_LINK_FULL;
 
-/** Runs `fn` with console.error collected instead of printed. */
-async function quietly(fn: () => Promise<void>): Promise<string[]> {
+/** Runs `fn` with console.error (or console.info, where a visitor's bad
+ * request is logged) collected instead of printed. */
+async function quietly(fn: () => Promise<void>, method: 'error' | 'info' = 'error'): Promise<string[]> {
   const lines: string[] = [];
-  const error = console.error;
-  console.error = (...args: unknown[]) => void lines.push(args.map(String).join(' '));
+  const saved = console[method];
+  console[method] = (...args: unknown[]) => void lines.push(args.map(String).join(' '));
   try {
     await fn();
   } finally {
-    console.error = error;
+    console[method] = saved;
   }
   return lines;
 }
@@ -370,6 +371,51 @@ test('with the switch unset nothing is new: the address is not found, Payments h
     });
     const counted = await db.query("select 1 from request_limit where bucket like 'invite-%'");
     assert.equal(counted.rows.length, 0, 'no invite counter is touched while the switch is unset');
+  });
+});
+
+// A route that is matched answers an OPTIONS request with the methods it
+// takes, and refuses an address it cannot decode with a 400 and a log line,
+// before its own code runs. So while the switch is unset the invite routes
+// are not matched at all.
+test('with the switch unset no route is matched under the invite addresses: OPTIONS and an address that cannot be decoded get the ordinary Not found page', async () => {
+  await freshDb();
+  await withServer(async (base) => {
+    const notFound = await (await fetch(`${base}/no-such-page`)).text();
+    const options = (path: string) => fetch(`${base}${path}`, { method: 'OPTIONS' });
+    // A percent-escape that is cut short.
+    const cutShort = () => fetch(`${base}/i/%E0%A4%A`, { redirect: 'manual' });
+
+    await withEnv({ COACH_INVITE_LINKS: undefined }, async () => {
+      for (const path of ['/i/x', '/I/x', '/i/none', '/app/payments/invite']) {
+        const res = await options(path);
+        assert.equal(res.status, 404, path);
+        assert.equal(res.headers.get('allow'), null, `${path}: no Allow header`);
+        assert.equal(await res.text(), notFound, `${path} is the ordinary Not found page`);
+      }
+      const logged = await quietly(async () => {
+        const res = await cutShort();
+        assert.equal(res.status, 404);
+        assert.equal(await res.text(), notFound, 'the ordinary Not found page');
+      }, 'info');
+      assert.deepEqual(logged, [], 'and nothing is logged for it');
+    });
+
+    // With the switch on, the two routes answer as every other route does.
+    await withEnv({ COACH_INVITE_LINKS: 'on' }, async () => {
+      const link = await options('/i/x');
+      assert.equal(link.status, 200);
+      assert.equal(link.headers.get('allow'), 'GET, HEAD');
+      const change = await options('/app/payments/invite');
+      assert.equal(change.status, 200);
+      assert.equal(change.headers.get('allow'), 'POST');
+      const logged = await quietly(async () => {
+        const res = await cutShort();
+        assert.equal(res.status, 400);
+        assert.notEqual(await res.text(), notFound);
+      }, 'info');
+      assert.deepEqual(logged, ['400 GET /i/:token URIError'], 'the line names the route, never the link');
+    });
   });
 });
 
