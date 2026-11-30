@@ -633,12 +633,23 @@ export function oneTimeCodeNote(): SafeHtml {
 
 const SIGNIN_PAGE_CSS = `
   .signin-top { margin: 0 0 16px; font-size: 0.95rem; }
-  .signin-top a, .signin-home-bottom a { color: var(--teal); }
-  .signin-home-bottom { margin-top: 20px; font-size: 0.95rem; text-align: center; }
-  .signin-back { margin-top: 16px; }
-  .signin-actions { margin-top: 16px; display: flex; flex-direction: column; gap: 10px; align-items: stretch; }
+  .signin-top a { color: var(--teal); }
+  .signin-actions { margin-top: 20px; display: flex; flex-direction: column; gap: 12px; align-items: stretch; }
   .signin-actions form { margin: 0; }
-  .signin-actions .ghost { display: block; text-align: center; }
+  .signin-actions .text-link {
+    background: none;
+    border: none;
+    padding: 0;
+    font: inherit;
+    color: var(--teal);
+    text-decoration: underline;
+    cursor: pointer;
+    text-align: left;
+    min-height: var(--touch-min);
+  }
+  .signin-actions .text-link:disabled { opacity: 0.5; cursor: not-allowed; text-decoration: none; }
+  .signin-actions a.text-link { display: inline-block; line-height: var(--touch-min); }
+  .signin-sent { color: var(--good); font-size: 0.95rem; margin: 8px 0 0; }
   #contact-hint { min-height: 1.4em; }
 `;
 
@@ -651,8 +662,7 @@ export function signInPage(title: string, main: SafeHtml, chrome: SignInChromeOp
       <a href="/">Back to home</a>
     </header>
     <div class="signin-card">${main}</div>
-    ${back ? html`<p class="signin-back"><a class="action ghost" href="${back}">Back</a></p>` : raw('')}
-    <p class="signin-home-bottom"><a href="/">Back to home</a></p>`;
+    ${back ? html`<p class="signin-back"><a class="text-link" href="${back}">Back</a></p>` : raw('')}`;
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -696,6 +706,21 @@ export const CONTACT_HINT_SCRIPT = raw(`<script>
   }
   input.addEventListener('input',up);
   up();
+})();
+</script>`);
+
+export const VERIFY_CODE_SCRIPT = raw(`<script>
+(function(){
+  var input=document.getElementById('code');
+  var form=input&&input.closest('form');
+  if(!input||!form)return;
+  function digits(v){return v.replace(/\\D/g,'').slice(0,6);}
+  function onInput(){
+    var v=digits(input.value);
+    if(input.value!==v)input.value=v;
+    if(v.length===6)form.requestSubmit();
+  }
+  input.addEventListener('input',onInput);
 })();
 </script>`);
 
