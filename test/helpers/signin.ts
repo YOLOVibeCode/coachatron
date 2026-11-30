@@ -34,29 +34,34 @@ export async function postVerify(
   });
 }
 
-/** After a successful verify for a new coach, finishes signup on the profile step. */
+/** After a successful verify for a new coach, finishes signup on the profile
+ * step. `cookie` is any cookie the browser already carried into sign-up
+ * (a coach's invite link, say), sent along with the ones verify set. */
 export async function finishNewCoachProfile(
   base: string,
   verifyRes: Response,
   profile: Record<string, string>,
+  cookie = '',
 ): Promise<Response> {
   assert.equal(verifyRes.status, 303, 'verify should redirect to profile or schedule');
-  const jar = cookieJar(verifyRes);
+  const jar = [cookieJar(verifyRes), cookie].filter(Boolean).join('; ');
   const location = verifyRes.headers.get('location') ?? '';
   if (location.includes('/app/')) return verifyRes;
   assert.match(location, /\/signin\/profile/);
   return post(base, '/signin/profile', profile, jar);
 }
 
-/** OTP verify, then profile when needed, for a brand-new coach. */
+/** OTP verify, then profile when needed, for a brand-new coach. `cookie`
+ * is sent with both steps, as for finishNewCoachProfile. */
 export async function signUpNewCoach(
   base: string,
   to: string,
   code: string,
   name: string,
   extra: Record<string, string> = {},
+  cookie = '',
 ): Promise<Response> {
-  const verify = await postVerify(base, to, code);
+  const verify = await postVerify(base, to, code, cookie);
   if (verify.headers.get('location')?.includes('/app/')) return verify;
-  return finishNewCoachProfile(base, verify, { name, tz: 'America/Chicago', ...extra });
+  return finishNewCoachProfile(base, verify, { name, tz: 'America/Chicago', ...extra }, cookie);
 }

@@ -34,7 +34,17 @@ import {
   updateCoachPublicPage,
   type CoachRow,
 } from '../domain/auth.js';
-import { coachInvitesOn, INVITE_ONLY_PAGE, INVITE_ONLY_SIGNIN, isInvited, signupAllowed } from '../domain/invites.js';
+import {
+  CoachInviteRequired,
+  coachInvitesOn,
+  INVITE_CODE_LIMITS,
+  INVITE_LINK_FULL,
+  INVITE_ONLY_PAGE,
+  inviteCodeKey,
+  inviteRefusal,
+  isInvited,
+  signupAllowed,
+} from '../domain/invites.js';
 import {
   APP_FEE_BPS,
   OTP_DAILY_MAX_PER_CONTACT,
@@ -121,6 +131,7 @@ import {
 import { handleCoachMessage, loadScheduleAssistant, resolvePendingForCoach } from '../domain/assistant.js';
 import { clearCookie, parseCookies, serializeCookie } from '../lib/cookies.js';
 import { calendarBlock, calendarRoutes } from './calendar.js';
+import { clearInviteCookie, coachInviteRoutes, inviteBlock, inviteNotice, visitorInvite } from './coachInvite.js';
 import {
   answerAsk,
   pendingAskForCoach,
@@ -283,11 +294,14 @@ async function finishSignIn(
   if (startText) {
     const result = await handleSetupMessage(db, coach, startText, 'web');
     cookies.push(serializeStartCookieAfterSetup(startText, result.kind));
+    // Signed in: an invite link they opened has been used, or was not needed.
+    cookies.push(...clearInviteCookie(req));
     res.setHeader('Set-Cookie', cookies);
     const error = result.kind === 'cap' ? '&e=cap' : result.kind === 'error' ? '&e=read' : '';
     res.redirect(303, `/app/schedule?setup=1${error}`);
     return;
   }
+  cookies.push(...clearInviteCookie(req));
   res.setHeader('Set-Cookie', cookies);
   if (returnPath) {
     res.redirect(303, returnPath);
@@ -298,12 +312,14 @@ async function finishSignIn(
 
 // One box: an email gets a code by email (works anywhere); a US or Canadian
 // mobile gets a text code. Text codes reach only +1 numbers (SPEC.md §10).
-function renderContactForm(value = '', error?: string, saved = false) {
+// `notice` is the line for a person who opened a coach's invite link that
+// can let them in (inviteNotice); it stands in for the invite-only line.
+function renderContactForm(value = '', error?: string, saved = false, notice: SafeHtml | null = null) {
   return signInPage(
     'Sign in or sign up',
     html`<h1>Sign in or sign up</h1>
       <p class="muted">${saved ? "Saved. We'll send a code, then show your week." : 'No password — we email or text you a one-time code.'}</p>
-      ${coachInvitesOn() ? html`<p class="muted">${INVITE_ONLY_PAGE}.</p>` : raw('')}
+      ${notice ?? (coachInvitesOn() ? html`<p class="muted">${INVITE_ONLY_PAGE}.</p>` : raw(''))}
       <form method="post" action="/signin/otp">
         <label for="contact">Email or phone</label>
         <input id="contact" name="contact" type="text" inputmode="email" autocomplete="username" autocapitalize="off" spellcheck="false" placeholder="you@example.com or +1 555 555 0100" value="${value}" required />
@@ -330,6 +346,9 @@ const CODE_INCOMPLETE = 'Enter all 6 digits.';
 const CODE_WRONG = "That code didn't work. Check it, or send a new code.";
 const CODE_EXPIRED = 'That code has expired. Send a new code.';
 const CODE_USED_UP = 'Too many wrong tries. Send a new code.';
+/** Code requests by people one coach's invite link lets in, from every
+ * address together (INVITE_CODE_LIMITS): the longest window is a day. */
+const TOO_MANY_INVITE_CODES = 'Too many codes asked for with this invite link. Try again later.';
 
 const CODE_ERRORS: Record<Exclude<OtpCheck, { ok: true }>['reason'], string> = {
   wrong: CODE_WRONG,
@@ -421,16 +440,21 @@ function contactField(body: unknown): string {
   return field(body, 'contact') || field(body, 'to') || field(body, 'phone');
 }
 
-coachRouter.get('/signin', (req, res) => {
-  res.status(200).send(renderContactForm('', undefined, Boolean(readStartText(req.headers.cookie))));
+// The database is read here only for a visitor who carries an invite link's
+// cookie (visitorInvite); for everyone else the page needs none.
+coachRouter.get('/signin', async (req, res) => {
+  const notice = inviteNotice(await visitorInvite(req));
+  res.status(200).send(renderContactForm('', undefined, Boolean(readStartText(req.headers.cookie)), notice));
 });
 
 coachRouter.post('/signin/otp', async (req, res) => {
   const saved = Boolean(readStartText(req.headers.cookie));
   const rawContact = contactField(req.body);
   const contact = parseContact(rawContact);
+  // A coach's invite link this person opened, if it still works.
+  const invite = await visitorInvite(req);
   const again = (status: number, error: string) => {
-    res.status(status).send(renderContactForm(rawContact, error, saved));
+    res.status(status).send(renderContactForm(rawContact, error, saved, inviteNotice(invite)));
   };
   if (!contact) {
     again(422, 'Enter an email address or a mobile number.');
@@ -442,12 +466,26 @@ coachRouter.post('/signin/otp', async (req, res) => {
   }
   const db = getDb();
   const existing = await findCoachByContact(db, contact);
-  if (!existing && !isInvited(contact)) {
-    again(422, INVITE_ONLY_SIGNIN);
-    return;
+  // Not a coach yet and not on the list: only an invite link lets this
+  // person ask for a code, and only while it can still let someone in. That
+  // is settled here, before a code is sent.
+  const byInvite = !existing && !isInvited(contact);
+  if (byInvite) {
+    const refusal = inviteRefusal(invite);
+    if (refusal) {
+      again(422, refusal);
+      return;
+    }
   }
   if (!(await takeRequest(db, SIGNIN_CODE_LIMITS, clientKey(req)))) {
     again(429, TOO_MANY_CODE_REQUESTS);
+    return;
+  }
+  // Codes a link lets people ask for are counted for the coach whose link
+  // it is, from every address together, so a link that reached the wrong
+  // hands cannot use up the texts the app keeps for everyone not signed in.
+  if (byInvite && invite && !(await takeRequest(db, INVITE_CODE_LIMITS, inviteCodeKey(invite.inviterId)))) {
+    again(429, TOO_MANY_INVITE_CODES);
     return;
   }
   if (contact.kind === 'phone' && (await isOptedOut(db, contact.phone))) {
@@ -549,7 +587,13 @@ function renderVerifyForm(
   );
 }
 
-function renderProfileForm(pending: SigninPending, values: { name?: string; extra?: string; tz?: string }, error?: string) {
+/** `notice`: the invite line (inviteNotice), as on the sign-in page. */
+function renderProfileForm(
+  pending: SigninPending,
+  values: { name?: string; extra?: string; tz?: string },
+  error?: string,
+  notice: SafeHtml | null = null,
+) {
   const wantsEmail = pending.primary.kind === 'phone';
   const hint = wantsEmail ? 'Adding your email lets you sign in with either one.' : 'Adding your mobile lets you sign in with either one.';
   const extraLabel = wantsEmail ? 'Email (optional)' : 'Mobile (optional, US or Canada)';
@@ -558,6 +602,7 @@ function renderProfileForm(pending: SigninPending, values: { name?: string; extr
   return signInPage(
     'Finish signing up',
     html`<h1>Almost done</h1>
+      ${notice ?? raw('')}
       <p class="muted">${hint}</p>
       <form method="post" action="/signin/profile">
         <label for="name">Your name</label>
@@ -653,11 +698,13 @@ coachRouter.post('/signin/verify', async (req, res) => {
   res.redirect(303, '/signin/profile');
 });
 
-function renderConfirmPhoneForm(pending: SigninPending, values: { code?: string }, error?: string) {
+/** `notice`: the invite line (inviteNotice), as on the sign-in page. */
+function renderConfirmPhoneForm(pending: SigninPending, values: { code?: string }, error?: string, notice: SafeHtml | null = null) {
   const phone = pending.confirmPhone!;
   return signInPage(
     'Confirm your mobile',
     html`<h1>Confirm your mobile</h1>
+      ${notice ?? raw('')}
       <p class="muted">Enter the 6-digit code we texted to ${phone}.</p>
       <form method="post" action="/signin/confirm-phone">
         <label for="code">Code</label>
@@ -672,13 +719,13 @@ function renderConfirmPhoneForm(pending: SigninPending, values: { code?: string 
   );
 }
 
-coachRouter.get('/signin/confirm-phone', (req, res) => {
+coachRouter.get('/signin/confirm-phone', async (req, res) => {
   const pending = readPending(req);
   if (!pending?.confirmPhone || !pending.name) {
     res.redirect(303, '/signin/profile');
     return;
   }
-  res.status(200).send(renderConfirmPhoneForm(pending, {}));
+  res.status(200).send(renderConfirmPhoneForm(pending, {}, undefined, inviteNotice(await visitorInvite(req))));
 });
 
 coachRouter.post('/signin/confirm-phone', async (req, res) => {
@@ -689,18 +736,20 @@ coachRouter.post('/signin/confirm-phone', async (req, res) => {
   }
   const code = field(req.body, 'code');
   const db = getDb();
+  const invite = await visitorInvite(req);
+  const notice = inviteNotice(invite);
   const phoneContact: Contact = { kind: 'phone', phone: pending.confirmPhone };
   if (!(await takeCodeCheck(db, req, phoneContact))) {
-    res.status(429).send(renderConfirmPhoneForm(pending, { code }, TOO_MANY_TRIES));
+    res.status(429).send(renderConfirmPhoneForm(pending, { code }, TOO_MANY_TRIES, notice));
     return;
   }
   const check = await checkOtp(db, phoneContact, code);
   if (!check.ok) {
-    res.status(401).send(renderConfirmPhoneForm(pending, { code }, CODE_ERRORS[check.reason]));
+    res.status(401).send(renderConfirmPhoneForm(pending, { code }, CODE_ERRORS[check.reason], notice));
     return;
   }
   if (!(await consumeOtp(db, check.id))) {
-    res.status(401).send(renderConfirmPhoneForm(pending, { code }, CODE_ERRORS.none));
+    res.status(401).send(renderConfirmPhoneForm(pending, { code }, CODE_ERRORS.none, notice));
     return;
   }
   if (
@@ -709,27 +758,40 @@ coachRouter.post('/signin/confirm-phone', async (req, res) => {
       pending.primary.kind === 'email' ? pending.primary.email : '',
     )
   ) {
-    res.status(422).send(renderConfirmPhoneForm(pending, {}, INVITE_ONLY_SIGNIN));
+    // Not on the list: an invite link that can still let someone in does.
+    const refusal = inviteRefusal(invite);
+    if (refusal) {
+      res.status(422).send(renderConfirmPhoneForm(pending, {}, refusal, notice));
+      return;
+    }
+  }
+  let coach: CoachRow;
+  try {
+    coach = await createCoach(db, {
+      phone: pending.confirmPhone,
+      email: pending.primary.kind === 'email' ? pending.primary.email : '',
+      emailVerified: pending.primary.kind === 'email',
+      name: pending.name,
+      tz: isValidTimeZone(pending.tz ?? '') ? pending.tz! : DEFAULT_TZ,
+      invite,
+    });
+  } catch (err) {
+    // The link let in its last coach between the check above and here.
+    if (!(err instanceof CoachInviteRequired)) throw err;
+    res.status(422).send(renderConfirmPhoneForm(pending, {}, err.message));
     return;
   }
-  const coach = await createCoach(db, {
-    phone: pending.confirmPhone,
-    email: pending.primary.kind === 'email' ? pending.primary.email : '',
-    emailVerified: pending.primary.kind === 'email',
-    name: pending.name,
-    tz: isValidTimeZone(pending.tz ?? '') ? pending.tz! : DEFAULT_TZ,
-  });
   if (check.smsConsent) await recordCodeConsent(db, req, pending.confirmPhone, '/signin/profile');
   await finishSignIn(req, res, coach);
 });
 
-coachRouter.get('/signin/profile', (req, res) => {
+coachRouter.get('/signin/profile', async (req, res) => {
   const pending = readPending(req);
   if (!pending || pending.mode !== 'profile') {
     res.redirect(303, '/signin');
     return;
   }
-  res.status(200).send(renderProfileForm(pending, {}));
+  res.status(200).send(renderProfileForm(pending, {}, undefined, inviteNotice(await visitorInvite(req))));
 });
 
 async function attachPrimaryToExisting(
@@ -752,9 +814,14 @@ coachRouter.post('/signin/profile', async (req, res) => {
   const skip = field(req.body, 'skip') === '1';
   const rawExtra = skip ? '' : field(req.body, 'extra');
   const values = { name, extra: rawExtra, tz };
+  // A coach's invite link this person opened, if it still works.
+  const invite = await visitorInvite(req);
+  const again = (status: number, error: string) => {
+    res.status(status).send(renderProfileForm(pending, values, error, inviteNotice(invite)));
+  };
 
   if (!name) {
-    res.status(422).send(renderProfileForm(pending, values, 'Enter your name.'));
+    again(422, 'Enter your name.');
     return;
   }
 
@@ -764,12 +831,12 @@ coachRouter.post('/signin/profile', async (req, res) => {
   if (rawExtra) {
     const extra = parseContact(rawExtra);
     if (!extra) {
-      res.status(422).send(renderProfileForm(pending, values, 'Enter a valid email or US/Canadian mobile number.'));
+      again(422, 'Enter a valid email or US/Canadian mobile number.');
       return;
     }
     if (extra.kind === 'phone') {
       if (!canText(extra.phone)) {
-        res.status(422).send(renderProfileForm(pending, values, NOT_TEXTABLE));
+        again(422, NOT_TEXTABLE);
         return;
       }
       extraPhone = extra.phone;
@@ -782,7 +849,7 @@ coachRouter.post('/signin/profile', async (req, res) => {
     const holder = await findCoachHoldingEmail(db, extraEmail);
     if (holder) {
       if (!holder.email_verified) {
-        res.status(422).send(renderProfileForm(pending, values, emailTakenNotice(holder)));
+        again(422, emailTakenNotice(holder));
         return;
       }
       const linkPending: SigninPending = {
@@ -817,15 +884,28 @@ coachRouter.post('/signin/profile', async (req, res) => {
     }
     if (pending.primary.kind === 'email') {
       if (!smsConsentChecked(req.body)) {
-        res.status(422).send(renderProfileForm(pending, values, 'Check the box to receive texts, or skip adding a mobile for now.'));
+        again(422, 'Check the box to receive texts, or skip adding a mobile for now.');
+        return;
+      }
+      // When an invite link is what lets this person sign up, the text
+      // below is one more code that link sets off: it is refused before it
+      // is sent once the link cannot let anyone in, and it counts for the
+      // coach whose link it is, as at /signin/otp.
+      const byInvite = invite !== null && !signupAllowed(extraPhone, pending.primary.email);
+      if (byInvite && invite.full) {
+        again(422, INVITE_LINK_FULL);
         return;
       }
       if (!(await takeRequest(db, SIGNIN_CODE_LIMITS, clientKey(req)))) {
-        res.status(429).send(renderProfileForm(pending, values, TOO_MANY_CODE_REQUESTS));
+        again(429, TOO_MANY_CODE_REQUESTS);
+        return;
+      }
+      if (byInvite && !(await takeRequest(db, INVITE_CODE_LIMITS, inviteCodeKey(invite.inviterId)))) {
+        again(429, TOO_MANY_INVITE_CODES);
         return;
       }
       if (await isOptedOut(db, extraPhone)) {
-        res.status(422).send(renderProfileForm(pending, values, optedOutAtSignIn()));
+        again(422, optedOutAtSignIn());
         return;
       }
       const sent = await sendCode(db, { kind: 'phone', phone: extraPhone }, { coachId: null, smsConsent: true, visitor: true });
@@ -836,7 +916,7 @@ coachRouter.post('/signin/profile', async (req, res) => {
             : sent === 'busy'
               ? TEXTS_BUSY
               : SEND_FAILED;
-        res.status(sent === 'failed' ? 502 : 429).send(renderProfileForm(pending, values, err));
+        again(sent === 'failed' ? 502 : 429, err);
         return;
       }
       const next: SigninPending = { ...pending, name, tz, confirmPhone: extraPhone, smsConsent: true };
@@ -859,16 +939,29 @@ coachRouter.post('/signin/profile', async (req, res) => {
       pending.primary.kind === 'email' ? pending.primary.email : (extraEmail ?? ''),
     )
   ) {
-    res.status(422).send(renderProfileForm(pending, values, INVITE_ONLY_SIGNIN));
+    // Not on the list: an invite link that can still let someone in does.
+    const refusal = inviteRefusal(invite);
+    if (refusal) {
+      again(422, refusal);
+      return;
+    }
+  }
+  let coach: CoachRow;
+  try {
+    coach = await createCoach(db, {
+      phone: pending.primary.kind === 'phone' ? pending.primary.phone : extraPhone,
+      email: pending.primary.kind === 'email' ? pending.primary.email : (extraEmail ?? ''),
+      emailVerified: pending.primary.kind === 'email',
+      name,
+      tz: isValidTimeZone(tz) ? tz : DEFAULT_TZ,
+      invite,
+    });
+  } catch (err) {
+    // The link let in its last coach between the check above and here.
+    if (!(err instanceof CoachInviteRequired)) throw err;
+    res.status(422).send(renderProfileForm(pending, values, err.message));
     return;
   }
-  const coach = await createCoach(db, {
-    phone: pending.primary.kind === 'phone' ? pending.primary.phone : extraPhone,
-    email: pending.primary.kind === 'email' ? pending.primary.email : (extraEmail ?? ''),
-    emailVerified: pending.primary.kind === 'email',
-    name,
-    tz: isValidTimeZone(tz) ? tz : DEFAULT_TZ,
-  });
 
   if (pending.primary.kind === 'phone' && pending.smsConsent) {
     await recordCodeConsent(db, req, pending.primary.phone, '/signin/otp');
@@ -3506,11 +3599,16 @@ function parseRefundTarget(value: unknown): RefundTarget | null {
 async function renderPaymentsPage(
   res: Response,
   coach: CoachRow,
-  opts: { status?: number; notice?: string | null; error?: string | null; refund?: RefundTarget | null } = {},
+  /** `invite`: the page's ?invite= value, the state of the invite block. */
+  opts: { status?: number; notice?: string | null; error?: string | null; refund?: RefundTarget | null; invite?: unknown } = {},
 ) {
   const db = getDb();
   const summary = await summarizeMoney(db, coach.id, new Date());
   const payments = await loadPaymentsState(db, coach);
+  // After the line above, which saves what the relay says now about whether
+  // clients can pay this coach: the block reads that saved answer. Nothing,
+  // and no query, while invite links are off.
+  const invite = await inviteBlock(db, coach.id, opts.invite);
   const attention = await listPaymentAttention(db, coach.id);
   const refundList = await listRefunds(db, coach.id);
   const disputes = await listDisputes(db, coach.id);
@@ -3571,7 +3669,8 @@ async function renderPaymentsPage(
         ${renderPaymentsStatusCompact(payments, notice, error)}
         ${renderRecentPayments(recent, refunds, checks)}
         ${renderRefunds(refundList.filter((r) => !needsAttention(r)))}
-        ${renderDownloadBlock(coach.tz)}`,
+        ${renderDownloadBlock(coach.tz)}
+        ${invite}`,
     ),
   );
 }
@@ -3586,11 +3685,16 @@ async function sendPaymentsPage(req: Request, res: Response): Promise<void> {
   await renderPaymentsPage(res, coach, {
     notice: Object.hasOwn(RETURN_NOTICES, returned) ? RETURN_NOTICES[returned] : refundNotice(req.query.notice),
     refund: parseRefundTarget(req.query.refund),
+    invite: req.query.invite,
   });
 }
 
 // The payments and bookings downloads behind the Payments screen's Download block.
 coachRouter.use(moneyDownloadRouter(requireAuth));
+
+// The Payments screen's "Invite a coach to Coachatron" block: its form, and
+// the link a coach sends, which goes on to sign-in (src/routes/coachInvite.ts).
+coachRouter.use(coachInviteRoutes(requireAuth));
 
 coachRouter.get('/app/payments', requireAuth, sendPaymentsPage);
 

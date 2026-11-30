@@ -310,6 +310,7 @@ test('in production, robots.txt lets crawlers read the public pages and keeps th
         '/offer/abc',
         '/start/abc',
         '/p/abc',
+        '/i/abc',
         '/c/pat/checkout/abc',
         '/signin/verify?to=pat%40example.com',
         '/c/pat?from=abc',

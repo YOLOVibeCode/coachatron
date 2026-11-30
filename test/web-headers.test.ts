@@ -102,6 +102,8 @@ test('private-link paths are told apart from public ones', () => {
     '/offer/abc',
     '/p/abc',
     '/P/abc',
+    '/i/abc',
+    '/I/abc',
     '/signin/verify',
     '/c/pat/checkout/12',
     '/BOOKING/abc',
@@ -110,7 +112,7 @@ test('private-link paths are told apart from public ones', () => {
   ]) {
     assert.equal(isPrivateLinkPath(path), true, path);
   }
-  for (const path of ['/', '/start', '/signin', '/signin/otp', '/c/pat', '/c/pat/sessions/1/book', '/sms', '/privacy', '/p']) {
+  for (const path of ['/', '/start', '/signin', '/signin/otp', '/c/pat', '/c/pat/sessions/1/book', '/sms', '/privacy', '/p', '/i']) {
     assert.equal(isPrivateLinkPath(path), false, path);
   }
 });

@@ -1,8 +1,17 @@
 import crypto from 'node:crypto';
-import type { DbClient } from '../db/client.js';
+import { inTransaction, type DbClient } from '../db/client.js';
+import { postAlert } from '../lib/alerts.js';
 import { toE164 } from '../lib/phone.js';
 import { OTP_MAX_ATTEMPTS } from '../config.js';
-import { CoachInviteRequired, signupAllowed } from './invites.js';
+import {
+  CoachInviteRequired,
+  countAdmitted,
+  INVITE_LINK_FULL,
+  inviteAdmitLimit,
+  lockInviter,
+  recordInviter,
+  signupAllowed,
+} from './invites.js';
 
 export const OTP_TTL_MINUTES = 10;
 const SESSION_TTL_DAYS = 30;
@@ -367,12 +376,48 @@ export interface NewCoachInput {
   /** Whether the email was proved with a code. Defaults to true only for a
    * coach with no phone, who can only have joined with an emailed code. */
   emailVerified?: boolean;
+  /** The coach whose invite link this person opened before signing up
+   * (SPEC.md §9.6), if any. Who invited whom is recorded with the account,
+   * and while sign-up is invite-only the link lets in a person who is not
+   * on the list, up to the link's limit. */
+  invite?: { inviterId: number } | null;
 }
 
+/** Makes a coach's account. While sign-up is invite-only, a person whose
+ * phone and email are not on the list is refused (CoachInviteRequired)
+ * unless they came through a coach's invite link that can still let
+ * someone in. */
 export async function createCoach(db: DbClient, input: NewCoachInput): Promise<CoachRow> {
   const email = normalizeEmail(input.email) ?? '';
   if (!input.phone && !email) throw new Error('a coach needs a phone or an email');
-  if (!signupAllowed(input.phone, email)) throw new CoachInviteRequired();
+  // The list does not let this person in, so only an invite link can.
+  const openedGate = !signupAllowed(input.phone, email);
+  const invite = input.invite;
+  if (!invite) {
+    if (openedGate) throw new CoachInviteRequired();
+    return insertCoach(db, input, email);
+  }
+  // One sign-up at a time through one coach's link: each counts the ones
+  // before it, so two at once cannot both take the last place. The lock is
+  // on the inviting coach's id and held to the end of the transaction; the
+  // coach's own row is not locked, so their screens are never held up.
+  let admitted = 0;
+  const coach = await inTransaction(db, async (tx) => {
+    await lockInviter(tx, invite.inviterId);
+    if (openedGate) {
+      admitted = await countAdmitted(tx, invite.inviterId);
+      if (admitted >= (await inviteAdmitLimit(tx, invite.inviterId))) throw new CoachInviteRequired(INVITE_LINK_FULL);
+    }
+    const made = await insertCoach(tx, input, email);
+    await recordInviter(tx, made.id, invite.inviterId, openedGate);
+    return made;
+  });
+  // The inviting coach's id and a count: never a name, phone, email or link.
+  if (openedGate) postAlert('invite_admitted', { inviter: invite.inviterId, admitted: admitted + 1 });
+  return coach;
+}
+
+async function insertCoach(db: DbClient, input: NewCoachInput, email: string): Promise<CoachRow> {
   const emailVerified = email !== '' && (input.emailVerified ?? !input.phone);
   const handle = await reserveHandle(db, input.name);
   const result = await db.query<{ id: number }>(

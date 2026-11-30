@@ -590,6 +590,48 @@ relay's buy link names one open amount with no quantity, so several
 children's drop-ins are one charge of the price for each, and a package or
 pack is offered only when it covers every child.)*
 
+### 9.6 Coach invites
+
+*(Added 2026-11-30 on the owner's decision.)* A coach with connected payments
+can get an invite link on the Payments screen and send it themselves to a
+coach they know. The link lets a new coach sign up while sign-up is
+invite-only (`COACH_INVITES`), 5 per coach by default (`COACH_INVITE_LIMIT`),
+and records who invited whom. It is behind a switch, `COACH_INVITE_LINKS`:
+unset, the link's address is not found and no coach sees anything new.
+
+- **Where.** The "Invite a coach to Coachatron" block on Payments (screen 7,
+  Money in §8.1) makes the link, `coachatron.com/i/<code>`, replaces it, and
+  turns it off; a link that was replaced or turned off stops working at
+  once. Opening a link goes on to Sign in (screen 1), which says who invited
+  them. No new screen.
+- **Who.** A coach can get or replace a link once clients can pay them
+  (`coach_payments.charges_enabled`), whether their payment account is a
+  test or a live one.
+- **One level only.** A link records the coach it brought in and nothing
+  beyond that: a database check pins `coach_inviter.level` to 1.
+- **Coachatron sends nothing for it.** No text or email goes out because a
+  coach was invited, the block writes no message for the coach to send, and
+  no screen takes another person's phone number or email. So it is not
+  marketing automation, and §3 and §10 still hold.
+- **The limit.** Only a sign-up the link is what let in counts toward the 5;
+  a coach who is on the list, or who signs up while sign-up is open to
+  everyone, is recorded and not counted. With `COACH_INVITE_LIMIT=0` no link
+  lets anyone in. Two sign-ups at once cannot both take the last place.
+- **What each coach sees.** The new coach sees the name of the coach who
+  invited them, and that coach sees the names of the coaches who joined with
+  their link. While sign-up is open to everyone, a coach can sign up without
+  the invite.
+- **A text from an unknown number is unchanged.** While sign-up is
+  invite-only it still gets the invite-only reply and no start link, so a
+  coach who was invited signs up from the link.
+- **Limits.** Links opened are limited per client address, and the sign-in
+  codes one coach's link lets people ask for are limited per inviting coach
+  (10 an hour, 20 a day), so a link that reached the wrong hands cannot use
+  up the app-wide ceiling on texts to people who are not signed in
+  (`docs/PLATFORM.md` §4.5).
+- **Not built yet.** A later change will lower Coachatron's fee for the
+  inviting coach.
+
 ---
 
 ## 10. Messaging
@@ -718,9 +760,9 @@ to E.164 on write.
 receipt, 0039 setup draft warnings, 0040 texts consent prompt dismissed, 0041 one active
 session type name per coach, 0042 client contact channel on the public page,
 0043 coach public bio and sessions place, 0044 session listing note and
-hide-from-public.)*
+hide-from-public. 0045 is coach invite links, §9.6.)*
 
-Added since the sketch (migrations 0013–0044): `request_limit` (fixed-window
+Added since the sketch (migrations 0013–0045): `request_limit` (fixed-window
 counts per client address, phone, or email) and `otp_code.attempts`;
 `coach.email_verified_at`; `coach_payments` (whether the coach can take
 charges, and the payment texts owed) and `payments_link`;
@@ -756,6 +798,9 @@ link: the booking, the session it left and the one it joined), and 0032
 `message_log.inbound_reply` (the start link that answers a text from a
 number we do not know, counted in its own app-wide budget, apart from the
 web forms' visitor ceiling).
+Migration 0045 adds `coach_invite` (a coach's invite link: one row per
+coach, kept when the link is replaced or turned off) and `coach_inviter`
+(who invited whom, with a check that pins `level` to 1) (§9.6).
 
 Two column names predate the move to Stripe and were kept: `square_merchant_id`
 is unused (a coach reaches their Stripe account through
