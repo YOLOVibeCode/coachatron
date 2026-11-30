@@ -59,6 +59,7 @@ import { mountLocationRoutes, ownPlacesNote, placeFromForm, sessionPlaceSection,
 import {
   SMS_CONSENT_GATED_SUBMIT_SCRIPT,
   coachHeader,
+  type CoachAccountInfo,
   CONTACT_HINT_SCRIPT,
   PLATFORM_FEE_DISCLOSURE,
   SESSION_CREDITS_EXPLANATION,
@@ -225,8 +226,18 @@ async function requireAuth(req: Request, res: Response, next: NextFunction): Pro
     res.redirect(303, '/signin');
     return;
   }
+  const coach = await findCoachById(db, coachId);
+  if (!coach) {
+    res.redirect(303, '/signin');
+    return;
+  }
   res.locals.coachId = coachId;
+  res.locals.coach = coach;
   next();
+}
+
+function coachAppHeader(coach: CoachAccountInfo, active: Parameters<typeof coachHeader>[0]): SafeHtml {
+  return coachHeader(active, coach);
 }
 
 // ---- Screen 1: sign in ----
@@ -1016,25 +1027,36 @@ function formatTypeSpots(capacity: number): string {
   return capacity === 1 ? 'one-on-one' : `up to ${capacity} spots`;
 }
 
-function formatTypeMeta(duration: number, capacity: number, priceCents: number): string {
-  return `${duration} min · ${formatTypeSpots(capacity)} · ${formatCoachDollars(priceCents)} per person`;
+function formatTypeLengthLine(duration: number, capacity: number): string {
+  return `${duration} min · ${formatTypeSpots(capacity)}`;
 }
 
-function formatWeeklySummary(slots: Array<{ weekday: number; time_local: string }>): string {
-  if (slots.length === 0) return 'No weekly times yet';
+function formatTypePriceLine(priceCents: number, capacity: number): string {
+  const price = formatCoachDollars(priceCents);
+  return capacity === 1 ? `${price} per session` : `${price} per person`;
+}
+
+function formatTypeMeta(duration: number, capacity: number, priceCents: number): string {
+  return `${formatTypeLengthLine(duration, capacity)} · ${formatTypePriceLine(priceCents, capacity)}`;
+}
+
+function renderTypeWeeklyChips(slots: Array<{ weekday: number; time_local: string }>): SafeHtml {
+  if (slots.length === 0) {
+    return html`<p class="muted">No weekly times yet</p>`;
+  }
   const groups = new Map<string, number[]>();
   for (const slot of slots) {
     const days = groups.get(slot.time_local) ?? [];
     days.push(slot.weekday);
     groups.set(slot.time_local, days);
   }
-  return [...groups.entries()]
+  const chips = [...groups.entries()]
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([time, days]) => {
       const dayStr = [...new Set(days)].sort((x, y) => x - y).map((d) => WEEKDAY_LABELS[d]).join(', ');
-      return `${dayStr} · ${formatClock(time)}`;
-    })
-    .join('; ');
+      return html`<li class="weekly-chip weekly-chip-readonly"><span>${dayStr} · ${formatClock(time)}</span></li>`;
+    });
+  return html`<ul class="weekly-chips" aria-label="Weekly times">${chips}</ul>`;
 }
 
 function readSessionTypeBody(
@@ -1246,6 +1268,7 @@ function renderSessionTypeForm(
 async function renderSessionTypesPage(
   db: DbClient,
   coachId: number,
+  coach: CoachRow,
   state: SessionTypesViewState = {},
 ): Promise<string> {
   const types = await loadActiveSessionTypes(db, coachId);
@@ -1264,7 +1287,6 @@ async function renderSessionTypesPage(
 
   const typeCards = types.map((t) => {
     const slots = slotsByType.get(t.id) ?? [];
-    const weekly = formatWeeklySummary(slots);
     const editing = state.openEditId === t.id && state.edit?.typeId === t.id;
     const editValues =
       editing && state.edit
@@ -1282,17 +1304,16 @@ async function renderSessionTypesPage(
     const editErrors = editing && state.edit ? state.edit.errors : undefined;
     return html`<div class="card">
       <strong>${t.name}</strong>
-      <div class="meta">
-        <span>${formatTypeMeta(t.duration_min, t.capacity, t.price_cents)}</span>
-      </div>
-      <div class="meta"><span>${weekly}</span></div>
+      <div class="meta"><span>${formatTypeLengthLine(t.duration_min, t.capacity)}</span></div>
+      <div class="meta"><span>${formatTypePriceLine(t.price_cents, t.capacity)}</span></div>
+      ${renderTypeWeeklyChips(slots)}
       ${t.backup_pay_cents ? html`<div class="meta"><span>Backup coach pays ${formatCoachDollars(t.backup_pay_cents)}</span></div>` : raw('')}
       ${state.deleteBlockedId === t.id
         ? html`<p class="error">This type still has upcoming sessions with bookings. Cancel those sessions first, then remove the type.</p>`
         : raw('')}
       <div class="btn-row type-card-actions">
         <details class="type-edit"${editing ? raw(' open') : raw('')}>
-          <summary class="action ghost">Edit</summary>
+          <summary class="action ghost">Edit details</summary>
           ${renderSessionTypeForm(`/app/session-types/${t.id}/edit`, 'Save changes', {
             idPrefix: `edit-${t.id}-`,
             mode: 'edit',
@@ -1302,15 +1323,22 @@ async function renderSessionTypesPage(
           })}
           <p class="muted"><a href="/app/session-types/${t.id}/edit#locations">Saved locations</a></p>
         </details>
-        <a class="action" href="/app/session-types/${t.id}/generate-week">Weekly times ›</a>
+        <a class="action ghost" href="/app/session-types/${t.id}/generate-week">Set weekly times</a>
       </div>
-      <details>
-        <summary class="ghost" style="margin-top:8px;font-family:ui-sans-serif,system-ui,sans-serif;font-size:0.9rem;color:var(--alert);cursor:pointer;">Delete</summary>
-        <p class="muted">Remove ${t.name}? Its weekly times stop and its upcoming sessions with nobody booked are cancelled. A type with booked upcoming sessions can't be removed until you cancel them.</p>
-        <form method="post" action="/app/session-types/${t.id}/delete">
-          <button type="submit" class="ghost">Yes, remove this type</button>
-        </form>
-      </details>
+      <div class="type-card-footer">
+        <details class="type-delete">
+          <summary class="type-delete-trigger">Delete</summary>
+          <div class="type-delete-confirm">
+            <p class="muted">Delete ${t.name}? Its weekly times and upcoming sessions without bookings will be removed. Sessions that already have bookings are not deleted.</p>
+            <div class="btn-row">
+              <form method="post" action="/app/session-types/${t.id}/delete">
+                <button type="submit" class="danger">Delete</button>
+              </form>
+              <a class="action ghost" href="/app/session-types">Keep it</a>
+            </div>
+          </div>
+        </details>
+      </div>
     </div>`;
   });
 
@@ -1320,7 +1348,7 @@ async function renderSessionTypesPage(
 
   return page(
     'Session types',
-    html`${coachHeader('types')}
+    html`${coachAppHeader(coach, 'types')}
       <h1>Session types</h1>
       ${createdBanner}
       ${typeCards}
@@ -1344,8 +1372,36 @@ async function sendSessionTypesPage(
   state: SessionTypesViewState = {},
 ): Promise<void> {
   const db = getDb();
-  res.status(status).send(await renderSessionTypesPage(db, coachId, state));
+  const coach = res.locals.coach as CoachRow;
+  res.status(status).send(await renderSessionTypesPage(db, coachId, coach, state));
 }
+
+function renderAccountPage(coach: CoachRow): string {
+  const emailLine = coach.email.trim()
+    ? html`<p><strong>Email:</strong> ${coach.email}${coach.email_verified ? raw('') : html` <span class="muted">(not confirmed)</span>`}</p>`
+    : html`<p class="muted">No email on this account.</p>`;
+  const phoneLine = coach.phone
+    ? html`<p><strong>Mobile:</strong> ${coach.phone}</p>`
+    : html`<p class="muted">No mobile on this account yet.</p>`;
+  return page(
+    'Account',
+    html`${coachAppHeader(coach, 'schedule')}
+      <h1>Account</h1>
+      <div class="card">
+        <p><strong>Name:</strong> ${coach.name}</p>
+        ${emailLine}
+        ${phoneLine}
+        <p><strong>Time zone:</strong> ${coach.tz}</p>
+      </div>
+      <p class="muted"><a href="/app/schedule">Manage sign-in contacts on Schedule</a></p>
+      <p><a class="action ghost" href="/app/schedule">Back to Schedule</a></p>`,
+  );
+}
+
+coachRouter.get('/app/account', requireAuth, (req, res) => {
+  const coach = res.locals.coach as CoachRow;
+  res.status(200).send(renderAccountPage(coach));
+});
 
 coachRouter.get('/app/session-types', requireAuth, async (_req, res) => {
   const coachId = res.locals.coachId as number;
@@ -1423,7 +1479,7 @@ coachRouter.get('/app/session-types/:id/edit', requireAuth, async (req, res) => 
   res.status(200).send(
     page(
       'Locations',
-      html`${coachHeader('types')}
+      html`${coachAppHeader(res.locals.coach as CoachRow, 'types')}
         <h1>${t.name}</h1>
         <p class="muted">${formatTypeMeta(t.duration_min, t.capacity, t.price_cents)}</p>
         <p class="muted"><a href="/app/session-types">Back to session types</a></p>
@@ -1549,8 +1605,9 @@ coachRouter.get('/app/session-types/:id/generate-week', requireAuth, async (req,
   const kept = typeof req.query.kept === 'string' ? Number(req.query.kept) : 0;
   const addedRaw = typeof req.query.added === 'string' ? Number(req.query.added) : 0;
   const added = Number.isFinite(addedRaw) && addedRaw > 0 ? Math.floor(addedRaw) : 0;
+  const coach = res.locals.coach as CoachRow;
   res.status(200).send(
-    renderWeeklyTimes(typeRows.rows[0], await listWeeklySlots(db, typeId), kept, added, undefined, await weeklyPlaceFields(db, typeId)),
+    renderWeeklyTimes(coach, typeRows.rows[0], await listWeeklySlots(db, typeId), kept, added, undefined, await weeklyPlaceFields(db, typeId)),
   );
 });
 
@@ -1579,6 +1636,7 @@ sync();
 })();</script>`);
 
 function renderWeeklyTimes(
+  coach: CoachRow,
   type: { id: number; name: string; duration_min: number; capacity: number; price_cents: number },
   slots: Array<{ id: number; weekday: number; time_local: string; location_text: string | null }>,
   kept: number,
@@ -1590,7 +1648,7 @@ function renderWeeklyTimes(
   const addedTimes = added === 1 ? 'time' : 'times';
   return page(
     'Weekly times',
-    html`${coachHeader('types')}
+    html`${coachAppHeader(coach, 'types')}
       <p><a href="/app/session-types">Session types</a></p>
       <h1>Weekly times</h1>
       <p class="muted">${typeLine}. Sessions are created 8 weeks ahead and kept up to date. Existing bookings are never changed.</p>
@@ -1700,7 +1758,8 @@ coachRouter.post('/app/session-types/:id/generate-week', requireAuth, async (req
   const locationText = place.ok ? place.text : null;
   const current = await listWeeklySlots(db, typeId);
   const where = await weeklyPlaceFields(db, typeId);
-  const refuse = (message: string) => res.status(422).send(renderWeeklyTimes(typeRows.rows[0], current, 0, 0, message, where));
+  const coach = res.locals.coach as CoachRow;
+  const refuse = (message: string) => res.status(422).send(renderWeeklyTimes(coach, typeRows.rows[0], current, 0, 0, message, where));
   if (!place.ok) {
     refuse(place.error);
     return;
@@ -1747,7 +1806,6 @@ coachRouter.post('/app/session-types/:id/generate-week', requireAuth, async (req
   }
 
   await createWeeklySlots(db, typeId, tz, slots, new Date());
-  const coach = await findCoachById(db, coachId);
   if (coach) await notePublished(db, coach);
   res.redirect(303, `/app/session-types/${typeId}/generate-week?added=${slots.length}`);
 });
@@ -1772,7 +1830,7 @@ coachRouter.get('/app/session-types/:id/slots/:slotId/remove', requireAuth, asyn
   res.status(200).send(
     page(
       'Remove weekly time',
-      html`${coachHeader('types')}
+      html`${coachAppHeader(res.locals.coach as CoachRow, 'types')}
         <h1>Remove weekly time?</h1>
         <p>Stop running ${slot.name} on <strong>${slotLabel(slot)}${slot.location_text ? ` at ${slot.location_text}` : ''}</strong>?</p>
         <p class="muted">Upcoming sessions at this time with nobody booked are cancelled. Sessions that already have bookings stay on your schedule, and nobody is texted. Cancel those one at a time from the schedule if you need to.</p>
@@ -1833,7 +1891,7 @@ function renderSetupScreen(
   const submit = !draft ? 'Set it up' : questions.length > 0 ? 'Answer' : 'Update';
   return page(
     'Edit schedule',
-    html`${coachHeader('schedule')}
+    html`${coachAppHeader(coach, 'schedule')}
       <h1>Edit schedule</h1>
       ${hasSchedule
         ? html`<p class="muted">Set it up adds to your current schedule. Tap Publish when the preview looks right.</p>`
@@ -2043,7 +2101,7 @@ coachRouter.post('/app/schedule/public-page', requireAuth, async (req, res) => {
     res.status(422).send(
       page(
         'Schedule',
-        html`${coachHeader('schedule')}
+        html`${coachAppHeader(coach, 'schedule')}
           <h1>Coming up</h1>
           ${renderPublicPageEditCard(coach, 'Keep the description shorter.')}`,
       ),
@@ -2124,7 +2182,7 @@ coachRouter.get('/app/schedule', requireAuth, async (req, res) => {
     page(
       'Schedule',
       html`<div class="screen-main">
-          ${coachHeader('schedule')}
+          ${coachAppHeader(coach, 'schedule')}
           <h1>${weekLabel}</h1>
           ${paymentsBanner}
           ${req.query.published === '1' ? await ownPlacesNote(db, coachId) : raw('')}
@@ -2597,7 +2655,7 @@ coachRouter.get('/app/sessions/:id', requireAuth, async (req, res) => {
   res.status(200).send(
     page(
       session.name,
-      html`${coachHeader('schedule')}
+      html`${coachAppHeader(res.locals.coach as CoachRow, 'schedule')}
         <h1>${session.name}</h1>
         <p class="muted">${formatLocal(session.starts_at_utc, session.tz)}</p>
         ${notice ? html`<div class="card"><p>${notice}</p></div>` : raw('')}
@@ -2998,7 +3056,7 @@ coachRouter.get('/app/sessions/:id/cancel', requireAuth, async (req, res) => {
   res.status(200).send(
     page(
       'Cancel session',
-      html`${coachHeader('schedule')}
+      html`${coachAppHeader(res.locals.coach as CoachRow, 'schedule')}
         <h1>Cancel session</h1>
         <p>Cancel ${when}? ${preview.textable} ${preview.textable === 1 ? 'athlete' : 'athletes'} will get a text.</p>
         ${untextable > 0
@@ -3064,7 +3122,7 @@ coachRouter.get('/app/roster', requireAuth, async (_req, res) => {
   res.status(200).send(
     page(
       'Roster',
-      html`${coachHeader('roster')}
+      html`${coachAppHeader(res.locals.coach as CoachRow, 'roster')}
         <h1>Overflow roster</h1>
         ${members.length === 0
           ? html`<p class="muted">No roster members yet.</p>`
@@ -3343,7 +3401,7 @@ async function renderPaymentsPage(
   res.status(opts.status ?? 200).send(
     page(
       'Payments',
-      html`${coachHeader('payments')}
+      html`${coachAppHeader(coach, 'payments')}
         <h1>Payments</h1>
         ${confirm ? renderRefundConfirm(confirm, { action: '/app/payments/refund', keepHref: PAYMENTS_SCREEN, hidden: { target: confirmTarget } }) : raw('')}
         <h2>This week</h2>
