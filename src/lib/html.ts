@@ -315,11 +315,31 @@ export const POSTCARD_TOKENS_CSS = `
     color: var(--screen-ink);
     cursor: pointer;
   }
+  .screen-back {
+    display: inline-block;
+    margin: 0 0 12px;
+    font-family: ui-sans-serif, system-ui, sans-serif;
+    font-size: 0.95rem;
+    font-weight: 600;
+    color: var(--teal);
+    text-decoration: none;
+  }
+  .weekly-type-name { margin: 0 0 4px; }
+  .weekly-type-name strong { font-size: 1.05rem; }
+  .weekly-policy-note { margin: 0 0 12px; font-size: 0.85rem; }
   .weekday-row {
     display: flex;
-    align-items: flex-start;
+    align-items: center;
     gap: 8px;
     margin: 8px 0;
+    padding: 10px 12px;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    background: var(--card);
+  }
+  .weekday-row--has-saved,
+  .weekday-row:has(input[type="checkbox"]:checked:not(:disabled)) {
+    background: color-mix(in srgb, var(--teal) 10%, var(--card));
   }
   .weekday-row input[type="checkbox"] {
     width: var(--touch-min);
@@ -327,6 +347,7 @@ export const POSTCARD_TOKENS_CSS = `
     min-height: var(--touch-min);
     flex-shrink: 0;
     margin: 0;
+    accent-color: var(--teal);
   }
   .weekday-row .weekday-name {
     flex: 0 0 2.6rem;
@@ -343,8 +364,15 @@ export const POSTCARD_TOKENS_CSS = `
     margin: 0;
   }
   .weekday-times { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
-  .weekday-row:not(:has(input[type="checkbox"]:checked)) .weekday-times { display: none; }
-  .weekday-time { display: flex; gap: 8px; }
+  .weekday-row:not(:has(input[type="checkbox"]:checked)):not(.weekday-row--has-saved) .weekday-times { display: none; }
+  .weekday-time { display: flex; gap: 8px; align-items: center; }
+  .weekday-saved-time {
+    flex: 1;
+    font-family: ui-sans-serif, system-ui, sans-serif;
+    font-size: 0.95rem;
+    color: var(--screen-ink);
+    line-height: var(--touch-min);
+  }
   .weekday-add, .weekday-remove { width: auto; margin: 0; padding: 8px 12px; font-size: 0.9rem; align-self: flex-start; }
   .weekly-chips { list-style: none; display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; padding: 0; }
   .weekly-chip {

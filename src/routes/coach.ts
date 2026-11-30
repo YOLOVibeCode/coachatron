@@ -1589,10 +1589,22 @@ coachRouter.get('/app/session-types/:id/generate-week', requireAuth, async (req,
     return;
   }
   const kept = typeof req.query.kept === 'string' ? Number(req.query.kept) : 0;
-  const addedRaw = typeof req.query.added === 'string' ? Number(req.query.added) : 0;
-  const added = Number.isFinite(addedRaw) && addedRaw > 0 ? Math.floor(addedRaw) : 0;
+  const addedLabels =
+    typeof req.query.labels === 'string'
+      ? req.query.labels
+          .split(';')
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : [];
   res.status(200).send(
-    renderWeeklyTimes(typeRows.rows[0], await listWeeklySlots(db, typeId), kept, added, undefined, await weeklyPlaceFields(db, typeId)),
+    renderWeeklyTimes(
+      typeRows.rows[0],
+      await listWeeklySlots(db, typeId),
+      kept,
+      addedLabels,
+      undefined,
+      await weeklyPlaceFields(db, typeId),
+    ),
   );
 });
 
@@ -1600,19 +1612,53 @@ const WEEKLY_TIMES_ADD_SCRIPT = raw(`<script>(function(){
 var form=document.getElementById('weekly-times-form');
 if(!form)return;
 var btn=form.querySelector('button[type=submit]');
-function sync(){
+function dayFlag(i){
+var id='weekday-day-flag-'+i;
+var el=form.querySelector('#'+id);
+if(!el){
+el=document.createElement('input');
+el.type='hidden';
+el.className='weekday-day-flag';
+el.id=id;
+el.value='1';
+form.appendChild(el);
+}
+return el;
+}
+function dayActive(i){
+var day=form.querySelector('input[name="day_'+i+'"]:not([disabled])');
+if(day&&day.checked)return true;
+var box=form.querySelector('.weekday-times[data-day="'+i+'"]');
+if(!box||box.getAttribute('data-has-saved')!=='1')return false;
+var times=box.querySelectorAll('input[type="time"]');
+for(var t=0;t<times.length;t+=1){if(times[t].value)return true;}
+return false;
+}
+function countNew(){
 var n=0;
 for(var i=0;i<7;i+=1){
-var day=form.querySelector('input[name="day_'+i+'"]');
-if(!day||!day.checked)continue;
+if(!dayActive(i))continue;
+var box=form.querySelector('.weekday-times[data-day="'+i+'"]');
+if(!box)continue;
+var flag=box.getAttribute('data-has-saved')==='1'?dayFlag(i):null;
+if(flag)flag.name='day_'+i;
+else flag=null;
 var seen={};
-form.querySelectorAll('input[type=time]').forEach(function(t){
-if((t.name==='time_'+i||t.name.indexOf('time_'+i+'_')===0)&&t.value&&!seen[t.value]){seen[t.value]=1;n+=1;}
-});
+var times=box.querySelectorAll('input[type="time"][name^="time_'+i+'"]');
+for(var j=0;j<times.length;j+=1){
+var tm=times[j];
+if(!tm.value||seen[tm.value])continue;
+seen[tm.value]=1;n+=1;
 }
+if(flag&&n<1)flag.removeAttribute('name');
+}
+return n;
+}
+function sync(){
+var n=countNew();
 if(!btn)return;
-if(n<1){btn.disabled=true;btn.textContent='Choose a day and time';}
-else{btn.disabled=false;btn.textContent=n===1?'Add 1 time':'Add '+n+' times';}
+if(n<1){btn.disabled=true;btn.textContent='Tick a day to add times';}
+else{btn.disabled=false;btn.textContent='Add times';}
 }
 form.addEventListener('change',sync);
 form.addEventListener('input',sync);
@@ -1620,24 +1666,37 @@ form.addEventListener('click',sync);
 sync();
 })();</script>`);
 
+function weeklyAddedConfirmation(labels: string[]): string {
+  if (labels.length === 0) return '';
+  if (labels.length === 1) return `Added ${labels[0]}.`;
+  return `Added ${labels.join(', ')}.`;
+}
+
 function renderWeeklyTimes(
   type: { id: number; name: string; duration_min: number; capacity: number; price_cents: number },
   slots: Array<{ id: number; weekday: number; time_local: string; location_text: string | null }>,
   kept: number,
-  added = 0,
+  addedLabels: string[] = [],
   error?: string,
   where: SafeHtml = raw(''),
 ) {
-  const typeLine = `${type.name} · ${formatTypeMeta(type.duration_min, type.capacity, type.price_cents)}`;
-  const addedTimes = added === 1 ? 'time' : 'times';
+  const slotsByWeekday = new Map<number, typeof slots>();
+  for (const slot of slots) {
+    const onDay = slotsByWeekday.get(slot.weekday) ?? [];
+    onDay.push(slot);
+    slotsByWeekday.set(slot.weekday, onDay);
+  }
+  const addedNote = weeklyAddedConfirmation(addedLabels);
   return page(
     'Weekly times',
     html`${coachHeader('types')}
-      <p><a href="/app/session-types">Session types</a></p>
+      <a class="screen-back" href="/app/session-types">‹ Session types</a>
       <h1>Weekly times</h1>
-      <p class="muted">${typeLine}. Sessions are created 8 weeks ahead and kept up to date. Existing bookings are never changed.</p>
-      ${added > 0
-        ? html`<div class="card"><p><strong>Added ${added} weekly ${addedTimes}.</strong> <a href="/app/schedule">Schedule</a></p></div>`
+      <p class="weekly-type-name"><strong>${type.name}</strong></p>
+      <p class="muted">${formatTypeMeta(type.duration_min, type.capacity, type.price_cents)}</p>
+      <p class="muted weekly-policy-note">Sessions are created 8 weeks ahead and kept up to date. Existing bookings are never changed.</p>
+      ${addedNote
+        ? html`<div class="card weekly-added-note"><p><strong>${addedNote}</strong></p></div>`
         : raw('')}
       ${kept > 0
         ? html`<p class="muted">${kept} upcoming ${kept === 1 ? 'session has' : 'sessions have'} bookings and stayed. Cancel ${kept === 1 ? 'it' : 'them'} from the schedule if you need to.</p>`
@@ -1654,19 +1713,27 @@ function renderWeeklyTimes(
         : raw('')}
       <form id="weekly-times-form" method="post" action="/app/session-types/${type.id}/generate-week">
         <p class="muted">Tick each day you run it, then pick its start time.</p>
-        ${WEEKDAY_LABELS.map(
-          (label, i) =>
-            html`<div class="weekday-row">
-              <input type="checkbox" name="day_${i}" value="1" id="weekday-${type.id}-${i}" />
+        ${WEEKDAY_LABELS.map((label, i) => {
+          const existing = slotsByWeekday.get(i) ?? [];
+          const hasSaved = existing.length > 0;
+          return html`<div class="weekday-row${hasSaved ? ' weekday-row--has-saved' : ''}">
+              ${hasSaved
+                ? html`<input type="checkbox" checked disabled class="weekday-existing-check" id="weekday-${type.id}-${i}" aria-label="${label} (already saved)" />`
+                : html`<input type="checkbox" name="day_${i}" value="1" id="weekday-${type.id}-${i}" />`}
               <label class="weekday-name" for="weekday-${type.id}-${i}">${label}</label>
-              <div class="weekday-times" data-day="${i}" data-label="${label}">
-                <div class="weekday-time"><input type="time" name="time_${i}" aria-label="${label} start time" /></div>
-                <button type="button" class="ghost weekday-add" hidden>+ Add another time</button>
+              <div class="weekday-times" data-day="${i}" data-label="${label}"${hasSaved ? raw(' data-has-saved="1"') : raw('')}>
+                ${hasSaved
+                  ? existing.map(
+                      (slot) =>
+                        html`<div class="weekday-time weekday-time--saved"><span class="weekday-saved-time">${formatClock(slot.time_local)}</span></div>`,
+                    )
+                  : html`<div class="weekday-time"><input type="time" name="time_${i}" aria-label="${label} start time" /></div>`}
+                <button type="button" class="ghost weekday-add"${hasSaved ? raw('') : raw(' hidden')}>+ Add another time</button>
               </div>
-            </div>`,
-        )}
+            </div>`;
+        })}
         ${where}
-        <button type="submit" disabled>Choose a day and time</button>
+        <button type="submit" disabled>Tick a day to add times</button>
       </form>
       ${error ? html`<p class="error">${error}</p>` : raw('')}
       ${WEEKLY_TIMES_SCRIPT}
@@ -1742,7 +1809,7 @@ coachRouter.post('/app/session-types/:id/generate-week', requireAuth, async (req
   const locationText = place.ok ? place.text : null;
   const current = await listWeeklySlots(db, typeId);
   const where = await weeklyPlaceFields(db, typeId);
-  const refuse = (message: string) => res.status(422).send(renderWeeklyTimes(typeRows.rows[0], current, 0, 0, message, where));
+  const refuse = (message: string) => res.status(422).send(renderWeeklyTimes(typeRows.rows[0], current, 0, [], message, where));
   if (!place.ok) {
     refuse(place.error);
     return;
@@ -1791,7 +1858,9 @@ coachRouter.post('/app/session-types/:id/generate-week', requireAuth, async (req
   await createWeeklySlots(db, typeId, tz, slots, new Date());
   const coach = await findCoachById(db, coachId);
   if (coach) await notePublished(db, coach);
-  res.redirect(303, `/app/session-types/${typeId}/generate-week?added=${slots.length}`);
+  const labels = slots.map((s) => slotLabel({ weekday: s.weekday, time_local: s.timeLocal }));
+  const qs = new URLSearchParams({ added: String(slots.length), labels: labels.join('; ') });
+  res.redirect(303, `/app/session-types/${typeId}/generate-week?${qs.toString()}`);
 });
 
 coachRouter.get('/app/session-types/:id/slots/:slotId/remove', requireAuth, async (req, res) => {

@@ -75,6 +75,8 @@ test('weekly times page uses compact weekday rows', async () => {
       const html = await (await fetch(`${base}/app/session-types/${seed.sessionTypeId}/generate-week`, { headers: { cookie } })).text();
       assert.match(html, /class="weekday-row"/);
       assert.match(html, /class="weekday-name"/);
+      assert.match(html, /class="screen-back" href="\/app\/session-types">‹ Session types/);
+      assert.match(html, /Tick a day to add times/);
     });
   });
 });
