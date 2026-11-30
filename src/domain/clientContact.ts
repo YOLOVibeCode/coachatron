@@ -1,4 +1,5 @@
 import type { DbClient } from '../db/client.js';
+import { coachatronEmail } from '../lib/emailTemplate.js';
 import type { CoachRow } from './auth.js';
 import { canText, sendEmailMessage, sendText, type SendOutcome } from './outbound.js';
 
@@ -54,7 +55,7 @@ export async function sendClientQuestion(
   if (preferText && info.phone && canText(info.phone)) {
     return await sendText(db, {
       to: info.phone,
-      body: `${coach.name}: a parent asked:\n${body}`,
+      body: `${coach.name}: a client asked:\n${body}`,
       coachId: coach.id,
       template: 'client-question',
       visitor: 'always',
@@ -62,10 +63,14 @@ export async function sendClientQuestion(
   }
 
   if (!info.email) return 'refused';
+  const mail = coachatronEmail({
+    title: 'A client asked',
+    paragraphs: [trimmed, `Reply to: ${reply}`],
+  });
   return await sendEmailMessage(db, {
     to: info.email,
     subject,
-    text: body,
+    ...mail,
     coachId: coach.id,
     template: 'client-question',
   });

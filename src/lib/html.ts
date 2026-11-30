@@ -205,6 +205,10 @@ export const POSTCARD_TOKENS_CSS = `
   }
   .email-signin-row p.muted { margin: 0; flex: 1 1 12rem; }
   .email-signin-row form { margin: 0; flex: 0 0 auto; }
+  .calendar-feed-actions .btn-row { margin-top: 10px; }
+  .calendar-feed-actions .btn-row .ghost { flex: 1 1 auto; text-align: center; }
+  .calendar-private-note { margin: 10px 0 0; font-size: 0.85rem; }
+  .calendar-new-link { margin-top: 6px; display: inline-block; }
   .schedule-edit-wrap {
     flex-shrink: 0;
     position: sticky;
@@ -379,11 +383,31 @@ export const POSTCARD_TOKENS_CSS = `
     color: var(--screen-ink);
     cursor: pointer;
   }
+  .screen-back {
+    display: inline-block;
+    margin: 0 0 12px;
+    font-family: ui-sans-serif, system-ui, sans-serif;
+    font-size: 0.95rem;
+    font-weight: 600;
+    color: var(--teal);
+    text-decoration: none;
+  }
+  .weekly-type-name { margin: 0 0 4px; }
+  .weekly-type-name strong { font-size: 1.05rem; }
+  .weekly-policy-note { margin: 0 0 12px; font-size: 0.85rem; }
   .weekday-row {
     display: flex;
-    align-items: flex-start;
+    align-items: center;
     gap: 8px;
     margin: 8px 0;
+    padding: 10px 12px;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    background: var(--card);
+  }
+  .weekday-row--has-saved,
+  .weekday-row:has(input[type="checkbox"]:checked:not(:disabled)) {
+    background: color-mix(in srgb, var(--teal) 10%, var(--card));
   }
   .weekday-row input[type="checkbox"] {
     width: var(--touch-min);
@@ -391,6 +415,7 @@ export const POSTCARD_TOKENS_CSS = `
     min-height: var(--touch-min);
     flex-shrink: 0;
     margin: 0;
+    accent-color: var(--teal);
   }
   .weekday-row .weekday-name {
     flex: 0 0 2.6rem;
@@ -407,8 +432,15 @@ export const POSTCARD_TOKENS_CSS = `
     margin: 0;
   }
   .weekday-times { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
-  .weekday-row:not(:has(input[type="checkbox"]:checked)) .weekday-times { display: none; }
-  .weekday-time { display: flex; gap: 8px; }
+  .weekday-row:not(:has(input[type="checkbox"]:checked)):not(.weekday-row--has-saved) .weekday-times { display: none; }
+  .weekday-time { display: flex; gap: 8px; align-items: center; }
+  .weekday-saved-time {
+    flex: 1;
+    font-family: ui-sans-serif, system-ui, sans-serif;
+    font-size: 0.95rem;
+    color: var(--screen-ink);
+    line-height: var(--touch-min);
+  }
   .weekday-add, .weekday-remove { width: auto; margin: 0; padding: 8px 12px; font-size: 0.9rem; align-self: flex-start; }
   .weekly-chips { list-style: none; display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; padding: 0; }
   .weekly-chip {
@@ -431,10 +463,51 @@ export const POSTCARD_TOKENS_CSS = `
     text-decoration: none;
     font-size: 1.2rem;
   }
-  .type-card-actions { margin-top: 10px; }
+  .type-card-actions { margin-top: 10px; align-items: center; }
+  .type-card-actions > .action.ghost,
+  .type-card-actions details.type-edit { flex: 1 1 calc(50% - 4px); max-width: calc(50% - 4px); }
+  .type-card-actions details.type-edit > summary.action { display: block; text-align: center; width: 100%; box-sizing: border-box; }
+  .type-card-footer { display: flex; justify-content: flex-end; margin-top: 12px; }
+  .type-delete-trigger {
+    font-family: ui-sans-serif, system-ui, sans-serif;
+    font-size: 0.9rem;
+    font-weight: 600;
+    color: var(--alert);
+    background: transparent;
+    border: 0;
+    padding: 6px 0;
+    cursor: pointer;
+  }
+  details.type-delete { text-align: right; }
+  details.type-delete > summary.type-delete-trigger { list-style: none; }
+  details.type-delete > summary::-webkit-details-marker { display: none; }
+  .type-delete-confirm { text-align: left; margin-top: 8px; }
+  .card:has(details.type-edit[open]) .type-card-footer { display: none; }
+  .card:has(details.type-edit[open]) details.type-edit > summary { display: none; }
+  form.pricing-offer-form { width: 100%; box-sizing: border-box; }
+  form.pricing-offer-form .pricing-form-actions { margin-top: 16px; }
+  form.pricing-offer-form .pricing-per-session,
+  form.pricing-offer-form .pricing-pack-save { margin: 4px 0 0; font-size: 0.85rem; }
+  .pricing-price-field {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+  }
+  .pricing-price-field .pricing-price-prefix {
+    font-family: ui-sans-serif, system-ui, sans-serif;
+    font-size: 1rem;
+    font-weight: 600;
+    color: var(--screen-ink);
+    flex-shrink: 0;
+  }
+  .pricing-price-field input { flex: 1; min-width: 0; margin: 0; }
+  .weekly-chip-readonly { padding-right: 12px; cursor: default; }
   .payments-banner { margin-bottom: 12px; }
   .payments-banner p { margin: 0 0 8px; }
+  .payments-banner-lead { font-weight: 400; color: var(--screen-ink); }
   .payments-banner .action { margin-top: 8px; }
+  .money-card-hero-label { margin: 0 0 4px; font-size: 0.85rem; }
   .coach-header {
     display: flex;
     align-items: center;
@@ -450,30 +523,29 @@ export const POSTCARD_TOKENS_CSS = `
     position: relative;
   }
   .coach-account > summary {
-    list-style: none;
-    cursor: pointer;
     display: inline-flex;
     align-items: center;
     gap: 8px;
-    min-height: var(--touch-min);
-    padding: 6px 14px 6px 6px;
-    border: 2px solid var(--teal);
-    border-radius: 999px;
-    background: var(--card);
     font-family: ui-sans-serif, system-ui, sans-serif;
     font-weight: 600;
-    color: var(--screen-ink);
+    color: var(--teal);
+    cursor: pointer;
+    list-style: none;
+    border: 1px solid var(--teal);
+    border-radius: 999px;
+    padding: 6px 12px 6px 6px;
+    background: var(--card);
   }
   .coach-account > summary::-webkit-details-marker { display: none; }
   .coach-account-avatar {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 32px;
-    height: 32px;
-    border-radius: 50%;
+    width: 28px;
+    height: 28px;
+    border-radius: 999px;
     background: var(--teal);
-    color: #fff;
+    color: var(--teal-ink);
     font-size: 0.75rem;
     font-weight: 700;
     flex-shrink: 0;
@@ -482,45 +554,70 @@ export const POSTCARD_TOKENS_CSS = `
     position: absolute;
     right: 0;
     top: calc(100% + 6px);
-    z-index: 10;
+    z-index: 2;
     min-width: 12rem;
-    padding: 6px 0;
-    border-radius: 14px;
-    border: 1px solid var(--line);
     background: var(--card);
-    box-shadow: 0 8px 24px rgb(0 0 0 / 12%);
-  }
-  .coach-account-email {
-    margin: 0;
-    padding: 10px 14px;
-    font-size: 0.85rem;
-    border-bottom: 1px solid var(--line);
-  }
-  .coach-account-panel a {
-    display: block;
-    padding: 10px 14px;
-    min-height: var(--touch-min);
-    box-sizing: border-box;
-    color: var(--screen-ink);
-    text-decoration: none;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    box-shadow: 0 8px 24px rgba(44, 33, 28, 0.12);
+    padding: 10px 12px;
     font-family: ui-sans-serif, system-ui, sans-serif;
   }
-  .coach-account-panel a:hover, .coach-account-panel a:focus { background: color-mix(in srgb, var(--line) 40%, transparent); }
-  .coach-account-panel form { margin: 0; padding: 0 8px 8px; }
-  .coach-account-panel button[type="submit"] {
-    width: 100%;
-    margin-top: 0;
-    min-height: var(--touch-min);
+  .coach-account-email { margin: 0 0 8px; font-size: 0.85rem; color: var(--screen-muted); word-break: break-word; }
+  .coach-account-panel a { display: block; color: var(--teal); text-decoration: none; font-weight: 600; padding: 6px 0; }
+  .coach-account-panel form { margin: 0; }
+  .coach-pack-pill {
+    display: inline-block;
+    font-size: 0.8rem;
+    font-weight: 600;
+    padding: 2px 10px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    background: var(--page);
+    color: var(--muted);
+    margin-top: 6px;
   }
-  .calendar-feed-actions .btn-row { margin-top: 10px; }
-  .calendar-feed-actions .btn-row .ghost { flex: 1 1 auto; text-align: center; }
-  .calendar-private-note { margin: 10px 0 0; font-size: 0.85rem; }
-  .calendar-new-link { margin-top: 6px; display: inline-block; }
+  .coach-pack-save {
+    display: inline-block;
+    font-size: 0.8rem;
+    font-weight: 600;
+    padding: 2px 10px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--teal) 12%, var(--card));
+    color: var(--teal);
+    border: 1px solid color-mix(in srgb, var(--teal) 35%, var(--line));
+    margin-top: 6px;
+    margin-right: 6px;
+  }
+  .coach-account-panel button.ghost {
+    width: 100%;
+    text-align: left;
+    border: 0;
+    padding: 6px 0;
+    margin: 0;
+    background: transparent;
+    color: var(--teal);
+    font-weight: 600;
+  }
   .download-custom[hidden] { display: none; }
-  .download-btn-wrap { margin: 12px 0 0; }
-  .download-btn-desc { margin: 4px 0 0; font-size: 0.85rem; }
-  #download_feedback { min-height: 1.4em; margin-top: 12px; }
-  .download-refund-note { margin-top: 12px; font-size: 0.85rem; }
+  .download-rows { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; }
+  .download-row {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    align-items: stretch;
+  }
+  .download-row h3 { margin: 0; font-size: 1rem; font-weight: 600; }
+  .download-row-text .muted { margin: 2px 0 0; font-size: 0.85rem; }
+  .download-row button.ghost { width: 100%; margin-top: 0; }
+  #download_feedback { min-height: 1.4em; margin-top: 8px; }
+  .download-refund-note {
+    margin-top: 12px;
+    padding-top: 12px;
+    font-size: 0.85rem;
+    border-top: 1px solid var(--line);
+  }
+  h2 .week-dates { font-weight: 400; font-size: 0.85rem; }
   .page-link-compact { margin-bottom: 10px; }
   .page-link-share-note { margin-top: 6px; font-size: 0.85rem; }
   button[disabled], .action[aria-disabled="true"] {
@@ -583,6 +680,12 @@ export const POSTCARD_TOKENS_CSS = `
       border-radius: 0 0 18px 18px;
     }
     .card { padding: 14px 16px; border-radius: 16px; }
+    .download-row {
+      flex-direction: row;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .download-row button.ghost { width: auto; flex-shrink: 0; }
   }
   @media (min-width: 1024px) {
     :root { --shell-max: min(720px, 100%); }
@@ -614,30 +717,34 @@ export function coachNav(active?: CoachNavKey): SafeHtml {
   </nav>`;
 }
 
-export type CoachHeaderIdentity = { name: string; email: string };
+export type CoachAccountInfo = { name: string; email: string; phone: string | null };
 
+/** First two initials from the coach display name for the account pill. */
 export function coachInitials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
   if (parts.length === 0) return '?';
   if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
-  return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+  return `${parts[0][0] ?? ''}${parts[1][0] ?? ''}`.toUpperCase();
 }
 
-/** Account menu on coach screens: email, account details link, sign out. */
-export function coachAccountMenu(coach?: CoachHeaderIdentity): SafeHtml {
-  const initials = coach ? coachInitials(coach.name) : '';
-  const avatar = coach ? html`<span class="coach-account-avatar" aria-hidden="true">${initials}</span>` : raw('');
-  const email = coach?.email
-    ? html`<p class="coach-account-email muted">${coach.email}</p>`
-    : raw('');
-  const details = coach
-    ? html`<a href="/app/schedule#public-page">Account details</a>`
-    : raw('');
+function coachAccountContactLine(coach: CoachAccountInfo): string {
+  const email = coach.email.trim();
+  if (email) return email;
+  if (coach.phone) return coach.phone;
+  return '';
+}
+
+/** Sign out and account details on coach screens. */
+export function coachAccountMenu(coach: CoachAccountInfo): SafeHtml {
+  const contact = coachAccountContactLine(coach);
   return html`<details class="coach-account">
-    <summary>${avatar} Account ▾</summary>
+    <summary>
+      <span class="coach-account-avatar" aria-hidden="true">${coachInitials(coach.name)}</span>
+      Account ▾
+    </summary>
     <div class="coach-account-panel">
-      ${email}
-      ${details}
+      ${contact ? html`<p class="coach-account-email">${contact}</p>` : raw('')}
+      <a href="/app/account">Account details</a>
       <form method="post" action="/signout">
         <button type="submit" class="ghost">Sign out</button>
       </form>
@@ -646,7 +753,7 @@ export function coachAccountMenu(coach?: CoachHeaderIdentity): SafeHtml {
 }
 
 /** Top bar: main nav and account menu. */
-export function coachHeader(active: CoachNavKey, coach?: CoachHeaderIdentity): SafeHtml {
+export function coachHeader(active: CoachNavKey, coach: CoachAccountInfo): SafeHtml {
   return html`<div class="coach-header">${coachNav(active)}${coachAccountMenu(coach)}</div>`;
 }
 
@@ -687,12 +794,23 @@ export function oneTimeCodeNote(): SafeHtml {
 
 const SIGNIN_PAGE_CSS = `
   .signin-top { margin: 0 0 16px; font-size: 0.95rem; }
-  .signin-top a, .signin-home-bottom a { color: var(--teal); }
-  .signin-home-bottom { margin-top: 20px; font-size: 0.95rem; text-align: center; }
-  .signin-back { margin-top: 16px; }
-  .signin-actions { margin-top: 16px; display: flex; flex-direction: column; gap: 10px; align-items: stretch; }
+  .signin-top a { color: var(--teal); }
+  .signin-actions { margin-top: 20px; display: flex; flex-direction: column; gap: 12px; align-items: stretch; }
   .signin-actions form { margin: 0; }
-  .signin-actions .ghost { display: block; text-align: center; }
+  .signin-actions .text-link {
+    background: none;
+    border: none;
+    padding: 0;
+    font: inherit;
+    color: var(--teal);
+    text-decoration: underline;
+    cursor: pointer;
+    text-align: left;
+    min-height: var(--touch-min);
+  }
+  .signin-actions .text-link:disabled { opacity: 0.5; cursor: not-allowed; text-decoration: none; }
+  .signin-actions a.text-link { display: inline-block; line-height: var(--touch-min); }
+  .signin-sent { color: var(--good); font-size: 0.95rem; margin: 8px 0 0; }
   #contact-hint { min-height: 1.4em; }
 `;
 
@@ -705,8 +823,7 @@ export function signInPage(title: string, main: SafeHtml, chrome: SignInChromeOp
       <a href="/">Back to home</a>
     </header>
     <div class="signin-card">${main}</div>
-    ${back ? html`<p class="signin-back"><a class="action ghost" href="${back}">Back</a></p>` : raw('')}
-    <p class="signin-home-bottom"><a href="/">Back to home</a></p>`;
+    ${back ? html`<p class="signin-back"><a class="text-link" href="${back}">Back</a></p>` : raw('')}`;
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -753,10 +870,25 @@ export const CONTACT_HINT_SCRIPT = raw(`<script>
 })();
 </script>`);
 
+export const VERIFY_CODE_SCRIPT = raw(`<script>
+(function(){
+  var input=document.getElementById('code');
+  var form=input&&input.closest('form');
+  if(!input||!form)return;
+  function digits(v){return v.replace(/\\D/g,'').slice(0,6);}
+  function onInput(){
+    var v=digits(input.value);
+    if(input.value!==v)input.value=v;
+    if(v.length===6)form.requestSubmit();
+  }
+  input.addEventListener('input',onInput);
+})();
+</script>`);
+
 /** Who runs Coachatron, in the footer and at the top of the legal pages, so
  * a reviewer can tie the site to the business behind it. */
 export function operatorLine(): SafeHtml {
-  return html`<p class="operator">Coachatron is operated by Noctusoft, Inc. (<a href="https://noctusoft.com">https://noctusoft.com</a>)</p>`;
+  return html`<p class="operator">Coachatron is operated by <a href="https://noctusoft.com">Noctusoft, Inc.</a></p>`;
 }
 
 export function siteFooter(coachMessage?: { handle: string; name: string }): SafeHtml {

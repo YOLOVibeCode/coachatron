@@ -1210,6 +1210,7 @@ const CODE_NOT_SENT: Record<Exclude<SendOutcome, 'sent'> | 'failed', [number, st
 const CODE_GONE = {
   'used-up': 'That code had too many wrong tries. Ask for a new one.',
   none: 'That code has expired or was already used. Ask for a new one.',
+  expired: 'That code has expired. Send a new code.',
 } as const;
 
 /** Texts a code that proves the booking's phone, and stores it only once

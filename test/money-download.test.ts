@@ -582,7 +582,10 @@ test('for the same days, the payments file adds up to what Money shows as collec
       const money = await getPage(base, '/app/payments', cookie);
       if (mondayUtc(new Date()).getTime() === monday.getTime()) {
         const dollars = (c: number) => `$${(c / 100).toFixed(2)}`;
-        assert.ok(money.includes(`Paid by clients:</strong> ${dollars(summary.collectedThisWeekCents)}`), 'collected on the screen');
+        assert.ok(
+          money.includes(`Paid by clients</span><span>${dollars(summary.collectedThisWeekCents)}`),
+          'collected on the screen',
+        );
         assert.ok(money.includes(`Refunded: ${dollars(total(refundedRows, 'Refunded amount'))} (${refundedRows.length} payments)`), 'refunded on the screen');
       }
 
@@ -754,9 +757,12 @@ test('Money has a Download block: one range, custom dates, and a button for each
     assert.match(block, /<div id="download_custom" class="download-custom" hidden>/);
     assert.match(block, /<label for="download_from">From<\/label>\s*<input id="download_from" name="from" type="date" \/>/);
     assert.match(block, /<label for="download_to">To \(up to 366 days\)<\/label>\s*<input id="download_to" name="to" type="date" \/>/);
-    assert.match(block, /<button type="submit" class="ghost">Download payments<\/button>/);
+    assert.ok(block.includes('class="download-rows"'));
+    assert.ok(block.includes('<h3>Payments</h3>'));
+    assert.ok(block.includes('<h3>Bookings</h3>'));
+    assert.match(block, /<button type="submit" class="ghost">Download<\/button>/);
     assert.ok(block.includes('What clients paid, listed by the day they paid.'));
-    assert.match(block, /<button type="submit" class="ghost" formaction="\/app\/money\/download\/bookings\.csv">Download bookings<\/button>/);
+    assert.match(block, /<button type="submit" class="ghost" formaction="\/app\/money\/download\/bookings\.csv">Download<\/button>/);
     assert.ok(block.includes('Who booked what, listed by the day of the session.'));
     assert.match(block, /<p id="download_feedback" class="muted" role="status"><\/p>/);
     assert.match(block, /<script>/);

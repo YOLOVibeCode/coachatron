@@ -23,6 +23,9 @@ export const SIGNIN_CODE_LIMITS: LimitRule[] = [
   { bucket: 'code-ip-day', windowMs: DAY, max: 30 },
 ];
 
+/** At most one new sign-in code per contact per minute (resend from verify). */
+export const SIGNIN_RESEND_LIMITS: LimitRule[] = [{ bucket: 'code-resend-contact-1m', windowMs: MINUTE, max: 1 }];
+
 /** Sign-in code checks from one address. */
 export const CODE_CHECK_IP_LIMITS: LimitRule[] = [{ bucket: 'check-ip-10m', windowMs: 10 * MINUTE, max: 30 }];
 

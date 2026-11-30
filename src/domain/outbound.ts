@@ -15,6 +15,7 @@ import { hasActiveConsent } from './sms-consent.js';
 import { isOptedOut } from './cascade.js';
 import { revokeConsent } from './sms-consent.js';
 import { isUsOrCanada } from '../lib/phone.js';
+import { signInCodeEmailContent } from '../lib/emailTemplate.js';
 
 /** The only way Coachatron sends a text. SPEC.md §10: "The stop is there
  * for a loop." Every send is one segment, domestic, logged, and counted
@@ -453,12 +454,10 @@ export async function sendEmailMessage(db: DbClient, msg: OutboundEmail, now: Da
 /** A sign-in code by email. The code is in the subject so it shows in the
  * inbox preview, and the body has no link for click tracking to rewrite. */
 export function signInCodeEmail(code: string): { subject: string; text: string; html: string } {
+  const body = signInCodeEmailContent(code);
   return {
     subject: `Your Coachatron code: ${code}`,
-    text: `Your Coachatron sign-in code is ${code}. It expires in 10 minutes. If you didn't ask for it, ignore this email.`,
-    html: `<p style="font-family:system-ui,sans-serif;font-size:16px">Your Coachatron sign-in code is</p>
-<p style="font-family:system-ui,sans-serif;font-size:32px;font-weight:700;letter-spacing:4px">${code}</p>
-<p style="font-family:system-ui,sans-serif;font-size:14px;color:#6d5348">It expires in 10 minutes. If you didn't ask for it, ignore this email.</p>`,
+    ...body,
   };
 }
 
