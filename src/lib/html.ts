@@ -367,31 +367,97 @@ export const POSTCARD_TOKENS_CSS = `
     text-decoration: none;
     font-size: 1.2rem;
   }
-  .type-card-actions { margin-top: 10px; }
+  .type-card-actions { margin-top: 10px; align-items: center; }
+  .type-card-actions > .action.ghost,
+  .type-card-actions details.type-edit { flex: 1 1 calc(50% - 4px); max-width: calc(50% - 4px); }
+  .type-card-actions details.type-edit > summary.action { display: block; text-align: center; width: 100%; box-sizing: border-box; }
+  .type-card-footer { display: flex; justify-content: flex-end; margin-top: 12px; }
+  .type-delete-trigger {
+    font-family: ui-sans-serif, system-ui, sans-serif;
+    font-size: 0.9rem;
+    font-weight: 600;
+    color: var(--alert);
+    background: transparent;
+    border: 0;
+    padding: 6px 0;
+    cursor: pointer;
+  }
+  details.type-delete { text-align: right; }
+  details.type-delete > summary.type-delete-trigger { list-style: none; }
+  details.type-delete > summary::-webkit-details-marker { display: none; }
+  .type-delete-confirm { text-align: left; margin-top: 8px; }
+  .weekly-chip-readonly { padding-right: 12px; cursor: default; }
   .payments-banner { margin-bottom: 12px; }
   .payments-banner p { margin: 0 0 8px; }
   .payments-banner .action { margin-top: 8px; }
   .coach-header {
     display: flex;
-    align-items: flex-start;
+    align-items: center;
     justify-content: space-between;
     gap: 12px;
     margin-bottom: 8px;
+    flex-wrap: wrap;
   }
-  .coach-header .coach-nav { margin-bottom: 0; flex: 1 1 auto; }
+  .coach-header .coach-nav { margin-bottom: 0; flex: 1 1 auto; min-width: 0; }
   .coach-account {
     flex: 0 0 auto;
     font-size: 0.9rem;
+    position: relative;
   }
   .coach-account > summary {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
     font-family: ui-sans-serif, system-ui, sans-serif;
     font-weight: 600;
-    color: var(--screen-muted);
+    color: var(--teal);
     cursor: pointer;
     list-style: none;
+    border: 1px solid var(--teal);
+    border-radius: 999px;
+    padding: 6px 12px 6px 6px;
+    background: var(--card);
   }
   .coach-account > summary::-webkit-details-marker { display: none; }
-  .coach-account form { margin: 8px 0 0; }
+  .coach-account-avatar {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    border-radius: 999px;
+    background: var(--teal);
+    color: var(--teal-ink);
+    font-size: 0.75rem;
+    font-weight: 700;
+    flex-shrink: 0;
+  }
+  .coach-account-panel {
+    position: absolute;
+    right: 0;
+    top: calc(100% + 6px);
+    z-index: 2;
+    min-width: 12rem;
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    box-shadow: 0 8px 24px rgba(44, 33, 28, 0.12);
+    padding: 10px 12px;
+    font-family: ui-sans-serif, system-ui, sans-serif;
+  }
+  .coach-account-email { margin: 0 0 8px; font-size: 0.85rem; color: var(--screen-muted); word-break: break-word; }
+  .coach-account-panel a { display: block; color: var(--teal); text-decoration: none; font-weight: 600; padding: 6px 0; }
+  .coach-account-panel form { margin: 0; }
+  .coach-account-panel button.ghost {
+    width: 100%;
+    text-align: left;
+    border: 0;
+    padding: 6px 0;
+    margin: 0;
+    background: transparent;
+    color: var(--teal);
+    font-weight: 600;
+  }
   .download-custom[hidden] { display: none; }
   .download-btn-wrap { margin: 12px 0 0; }
   .download-btn-desc { margin: 4px 0 0; font-size: 0.85rem; }
@@ -490,19 +556,44 @@ export function coachNav(active?: CoachNavKey): SafeHtml {
   </nav>`;
 }
 
-/** Sign out on coach screens. */
-export function coachAccountMenu(): SafeHtml {
+export type CoachAccountInfo = { name: string; email: string; phone: string | null };
+
+/** First two initials from the coach display name for the account pill. */
+export function coachInitials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return '?';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0] ?? ''}${parts[1][0] ?? ''}`.toUpperCase();
+}
+
+function coachAccountContactLine(coach: CoachAccountInfo): string {
+  const email = coach.email.trim();
+  if (email) return email;
+  if (coach.phone) return coach.phone;
+  return '';
+}
+
+/** Sign out and account details on coach screens. */
+export function coachAccountMenu(coach: CoachAccountInfo): SafeHtml {
+  const contact = coachAccountContactLine(coach);
   return html`<details class="coach-account">
-    <summary>Account</summary>
-    <form method="post" action="/signout">
-      <button type="submit" class="ghost">Sign out</button>
-    </form>
+    <summary>
+      <span class="coach-account-avatar" aria-hidden="true">${coachInitials(coach.name)}</span>
+      Account ▾
+    </summary>
+    <div class="coach-account-panel">
+      ${contact ? html`<p class="coach-account-email">${contact}</p>` : raw('')}
+      <a href="/app/account">Account details</a>
+      <form method="post" action="/signout">
+        <button type="submit" class="ghost">Sign out</button>
+      </form>
+    </div>
   </details>`;
 }
 
 /** Top bar: main nav and account menu. */
-export function coachHeader(active: CoachNavKey): SafeHtml {
-  return html`<div class="coach-header">${coachNav(active)}${coachAccountMenu()}</div>`;
+export function coachHeader(active: CoachNavKey, coach: CoachAccountInfo): SafeHtml {
+  return html`<div class="coach-header">${coachNav(active)}${coachAccountMenu(coach)}</div>`;
 }
 
 export const SESSION_CREDITS_EXPLANATION =
@@ -636,7 +727,7 @@ export const VERIFY_CODE_SCRIPT = raw(`<script>
 /** Who runs Coachatron, in the footer and at the top of the legal pages, so
  * a reviewer can tie the site to the business behind it. */
 export function operatorLine(): SafeHtml {
-  return html`<p class="operator">Coachatron is operated by Noctusoft, Inc. (<a href="https://noctusoft.com">https://noctusoft.com</a>)</p>`;
+  return html`<p class="operator">Coachatron is operated by <a href="https://noctusoft.com">Noctusoft, Inc.</a></p>`;
 }
 
 export function siteFooter(coachMessage?: { handle: string; name: string }): SafeHtml {
