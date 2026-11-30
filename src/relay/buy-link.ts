@@ -5,8 +5,18 @@ import { connectProduct } from './seller.js';
 
 export type PayMode = 'dropin' | 'package' | 'plan';
 
-function storeBaseUrl(): string {
+/** The relay's public address: where a signed buy link opens, and the base
+ * of the hosted page a checkout the app asked for is paid on
+ * (`/pay/<checkout ref>`). Read at call time so tests can set it. */
+export function storeBaseUrl(): string {
   return (process.env.STORE_BASE_URL ?? process.env.RELAY_BASE_URL ?? 'https://store.noctusoft.com').replace(/\/$/, '');
+}
+
+/** Where the parent comes back to from the hosted payment page: their
+ * checkout page, marked ?paid=1. A signed buy link and a checkout the app
+ * asks the relay for both carry this one address. */
+export function checkoutReturnUrl(handle: string, checkoutToken: string): string {
+  return `${process.env.APP_BASE_URL ?? APP_BASE_URL}/c/${handle}/checkout/${checkoutToken}?paid=1`;
 }
 
 function signingSecret(): string {
@@ -35,7 +45,8 @@ export function parseBuyerRef(
   };
 }
 
-export function connectBuyUrl(args: {
+/** One purchase a parent is sent to the hosted payment page for. */
+export interface CheckoutPurchase {
   seller: string;
   amountCents: number;
   bookingId: number;
@@ -46,7 +57,9 @@ export function connectBuyUrl(args: {
   email: string;
   handle: string;
   description: string;
-}): string {
+}
+
+export function connectBuyUrl(args: CheckoutPurchase): string {
   const secret = signingSecret();
   if (!secret) throw new Error('RELAY_WEBHOOK_SECRET is not configured');
   const { url } = signConnectBuyLink({
@@ -58,7 +71,7 @@ export function connectBuyUrl(args: {
     user: buyerRef(args.bookingId, args.mode, args.itemId, args.amountCents),
     email: args.email,
     description: args.description,
-    returnUrl: `${process.env.APP_BASE_URL ?? APP_BASE_URL}/c/${args.handle}/checkout/${args.checkoutToken}?paid=1`,
+    returnUrl: checkoutReturnUrl(args.handle, args.checkoutToken),
     baseUrl: storeBaseUrl(),
   });
   return url;

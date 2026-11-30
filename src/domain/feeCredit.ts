@@ -1,0 +1,665 @@
+import { randomBytes } from 'node:crypto';
+import { inTransaction, type DbClient } from '../db/client.js';
+import { APP_FEE_BPS, appEnv, coachInviteStage } from '../config.js';
+import { postAlert } from '../lib/alerts.js';
+import { buyerRef, checkoutReturnUrl, storeBaseUrl, type CheckoutPurchase } from '../relay/buy-link.js';
+import { createSellerCheckout, SellerError, type SellerCheckout } from '../relay/seller.js';
+import { FEE_CHECKOUT_LIMITS, takeRequest } from './requestLimits.js';
+
+/** A lower Coachatron fee at checkout (SPEC.md §9.6).
+ *
+ * A coach can hold fee credit (`fee_credit`). When a parent pays a coach who
+ * has some to use, the app reserves part of it (`fee_checkout`), asks the
+ * relay's authenticated charge route for that checkout with a lower
+ * application fee, and sends the parent to the relay's page for it. In any
+ * doubt the parent pays through the signed buy link at the standard fee, as
+ * every parent did before, so paying is never held up by this.
+ *
+ * Nothing here is money. Fee credit only lowers the fee Coachatron takes
+ * from a payment made to the coach's own payment account: it is never paid
+ * out, moved or held for anyone, and at least 1 cent of fee stays on every
+ * payment. */
+
+const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
+
+/** How long a reservation nobody paid keeps counting. The payment provider
+ * keeps a hosted checkout open for 24 hours, and the relay can take a few
+ * hours more to deliver its paid event. */
+export const FEE_HOLD_MS = 30 * HOUR_MS;
+/** How long a checkout the parent was sent to is offered again on a second
+ * tap: less than the 24 hours the hosted page stays open. */
+export const FEE_REUSE_MS = 23 * HOUR_MS;
+/** A rate reading confirms the relay's default fee for this long. */
+export const RATE_READING_MAX_AGE_MS = 30 * DAY_MS;
+/** While the newest reading disagrees, a new one is taken at most this often. */
+export const RATE_READING_RETRY_MS = DAY_MS;
+/** A rate reading is a checkout of at least this much. Fees are rounded
+ * down to whole cents, so a smaller amount says too little about the rate. */
+export const RATE_READING_MIN_CENTS = 2000;
+/** Checkouts the app asks the relay for, for one booking, whatever became
+ * of them. Past it the parent pays through the signed buy link. */
+export const FEE_CHECKOUTS_PER_BOOKING = 3;
+/** How long a checkout waits for another one of the same coach to finish
+ * reserving, before it gives up and the signed buy link is used. */
+const RESERVE_WAIT_MS = 3000;
+
+/** The fee at the standard rate, rounded down, as the relay works it out. */
+export function standardFeeCents(amountCents: number): number {
+  return Math.floor((amountCents * APP_FEE_BPS) / 10000);
+}
+
+// ---- What a coach can use ----
+
+/** Whether this deployment is production, where test and live money are
+ * kept apart. */
+function inProduction(): boolean {
+  return appEnv() === 'production';
+}
+
+/**
+ * What a coach can use right now, in whole cents. Worked out each time from
+ * the rows and never stored:
+ *
+ * - credit that can be used by now, leaving out a row whose payment is
+ *   refunded (it counts again if that refund turns out to have failed), and,
+ *   in production, an `invite` row that did not come from live money;
+ * - less what checkouts have reserved (`held`, until `held_until`, whether
+ *   test or live) or spent (`spent`, unless that payment is refunded).
+ *
+ * A refund that is asked for, on its way or failed changes nothing: only a
+ * refund that went through does, for as long as it stands. Never below 0.
+ */
+export async function availableFeeCredit(db: DbClient, coachId: number, now: Date): Promise<number> {
+  const result = await db.query<{ cents: number }>(
+    `select greatest(
+       coalesce((
+         select sum(c.amount_cents) from fee_credit c
+         where c.coach_id = $1 and c.usable_at <= $2
+           and (c.payment_ref is null
+                or not exists (select 1 from refund r where r.payment_ref = c.payment_ref and r.status = 'refunded'))
+           and (not $3::boolean or c.source <> 'invite' or c.live is true)
+       ), 0)
+       - coalesce((
+         select sum(k.use_cents) from fee_checkout k
+         where k.coach_id = $1
+           and ((k.status = 'held' and k.held_until > $2)
+             or (k.status = 'spent'
+                 and not exists (select 1 from refund r where r.payment_ref = k.payment_ref and r.status = 'refunded')))
+       ), 0),
+       0)::int as cents`,
+    [coachId, now.toISOString(), inProduction()],
+  );
+  return Number(result.rows[0]?.cents ?? 0);
+}
+
+// ---- The plan for one checkout ----
+
+export interface FeePlan {
+  /** The fee at the standard rate. */
+  fullFeeCents: number;
+  /** The fee to ask the relay for, in basis points. Never 0. */
+  feeBps: number;
+  /** The fee the relay takes at that rate. Never below 1 cent. */
+  feeCents: number;
+  /** How much of the coach's fee credit the checkout uses. */
+  useCents: number;
+}
+
+/**
+ * How much less a checkout of `amountCents` takes when the coach can use
+ * `availableCents`, in whole cents. The relay takes a rate, not an amount,
+ * and rounds the fee down, so the rate asked for is the lowest one whose fee
+ * is still at least the fee aimed at: the checkout never uses more than the
+ * coach has, and at least 1 cent of fee always stays.
+ *
+ * Null when nothing would come off. Above $100 one basis point is more than
+ * a cent, so a small credit cannot lower some amounts.
+ *
+ * $35.00 with 60 cents to use: the standard fee is 175, the fee aimed at
+ * 115, the rate 329 basis points, the fee 115, and 60 cents are used.
+ */
+export function planFeeCheckout(amountCents: number, availableCents: number): FeePlan | null {
+  if (!Number.isInteger(amountCents) || amountCents <= 0) return null;
+  if (!Number.isInteger(availableCents) || availableCents <= 0) return null;
+  const full = standardFeeCents(amountCents);
+  const target = Math.max(full - Math.min(availableCents, full), 1);
+  const bps = Math.ceil((target * 10000) / amountCents);
+  const fee = Math.floor((amountCents * bps) / 10000);
+  const use = full - fee;
+  if (use <= 0) return null;
+  return { fullFeeCents: full, feeBps: bps, feeCents: fee, useCents: use };
+}
+
+// ---- The checkout ----
+
+/** A relay ref for a hosted checkout: the only text that goes into the
+ * address a parent is sent to. */
+function isCheckoutRef(value: string | null): value is string {
+  return value !== null && /^ns_chk_[a-z0-9]{8,}$/.test(value);
+}
+
+function isOrderRef(value: string | null): value is string {
+  return value !== null && /^ns_ord_[a-z0-9]{8,}$/.test(value);
+}
+
+/** The relay's own page for a checkout it made. The address is built here
+ * from the ref; the one the relay answers with is never used. */
+function hostedCheckoutUrl(checkoutRef: string): string {
+  return `${storeBaseUrl()}/pay/${checkoutRef}`;
+}
+
+/** The transaction lock that lets one checkout at a time read what a coach
+ * can use and reserve from it: this number with the coach's id. Any fixed
+ * number works; it only has to be the same everywhere, and differ from the
+ * other two-number locks (INVITE_LOCK_CLASS in invites.ts). */
+const FEE_CREDIT_LOCK_CLASS = 7_316_046;
+
+/** Call inside a transaction: waits for any other checkout of the same
+ * coach that is reserving, and holds until the transaction ends. */
+async function lockCoachFeeCredit(tx: DbClient, coachId: number): Promise<void> {
+  await tx.query('select pg_advisory_xact_lock($1::int, $2::int)', [FEE_CREDIT_LOCK_CLASS, coachId]);
+}
+
+type RateStanding =
+  /** The newest reading is recent and is the standard rate. */
+  | 'confirmed'
+  /** There is no reading, or the newest is too old: the next checkout large enough is one. */
+  | 'unread'
+  /** The newest reading is not the standard rate, and is too recent to take another. */
+  | 'paused'
+  /** It is not the standard rate, and old enough to take another. */
+  | 'retry';
+
+/** What the newest rate reading says. A reading is a checkout asked for
+ * without a fee, of RATE_READING_MIN_CENTS or more, that the relay answered:
+ * its fee is the fee the relay takes by default. Any coach's reading counts
+ * for every coach, since the rate is one number for the environment. */
+async function rateStanding(db: DbClient, now: Date): Promise<RateStanding> {
+  const result = await db.query<{ amount_cents: number; fee_cents: number | null; answered_at: string | Date }>(
+    `select amount_cents, fee_cents, answered_at from fee_checkout
+     where fee_bps is null and amount_cents >= $1 and answered_at is not null
+     order by answered_at desc, id desc limit 1`,
+    [RATE_READING_MIN_CENTS],
+  );
+  const newest = result.rows[0];
+  if (!newest) return 'unread';
+  const age = now.getTime() - new Date(newest.answered_at).getTime();
+  if (age > RATE_READING_MAX_AGE_MS) return 'unread';
+  if (newest.fee_cents === standardFeeCents(newest.amount_cents)) return 'confirmed';
+  return age > RATE_READING_RETRY_MS ? 'retry' : 'paused';
+}
+
+/** One purchase to try a checkout of the app's own for. */
+export interface FeeCheckoutRequest extends CheckoutPurchase {
+  /** The coach being paid. */
+  coachId: number;
+  /** The visitor's address, for the per-address limit (clientKey). */
+  clientKey: string;
+}
+
+interface Reserved {
+  id: number;
+  idemKey: string;
+  /** Null for a rate reading, which reserves nothing. */
+  plan: FeePlan | null;
+}
+
+/** Reads what the coach can use and reserves from it, one checkout at a
+ * time for the coach. Null when the booking has had its checkouts, or
+ * nothing is left to use. */
+async function reserve(
+  db: DbClient,
+  args: FeeCheckoutRequest,
+  row: { buyerRef: string; live: boolean; reading: boolean },
+  now: Date,
+): Promise<Reserved | null> {
+  return inTransaction(db, async (tx) => {
+    // A checkout never waits long behind another one: past this the
+    // statement fails, and the parent pays through the signed buy link.
+    await tx.query(`set local lock_timeout = '${RESERVE_WAIT_MS}ms'`);
+    await lockCoachFeeCredit(tx, args.coachId);
+    const made = await tx.query<{ n: number }>('select count(*)::int as n from fee_checkout where booking_id = $1', [args.bookingId]);
+    if (Number(made.rows[0]?.n ?? 0) >= FEE_CHECKOUTS_PER_BOOKING) return null;
+    const available = await availableFeeCredit(tx, args.coachId, now);
+    if (available <= 0) return null;
+    const plan = row.reading ? null : planFeeCheckout(args.amountCents, available);
+    if (!row.reading && !plan) return null;
+    const idemKey = randomBytes(16).toString('hex');
+    const inserted = await tx.query<{ id: number }>(
+      `insert into fee_checkout
+         (coach_id, booking_id, buyer_ref, amount_cents, full_fee_cents, fee_bps, use_cents, status, idem_key, live, held_until, created_at)
+       values ($1, $2, $3, $4, $5, $6, $7, 'held', $8, $9, $10, $11)
+       returning id`,
+      [
+        args.coachId,
+        args.bookingId,
+        row.buyerRef,
+        args.amountCents,
+        standardFeeCents(args.amountCents),
+        plan?.feeBps ?? null,
+        plan?.useCents ?? 0,
+        idemKey,
+        row.live,
+        new Date(now.getTime() + FEE_HOLD_MS).toISOString(),
+        now.toISOString(),
+      ],
+    );
+    return { id: inserted.rows[0].id, idemKey, plan };
+  });
+}
+
+/** A relay code as it may be logged and sent in an alert: only a code made
+ * of letters, digits and underscores, and not a long one. Anything else is
+ * not a code, and none of it is passed on. */
+function plainCode(code: string): string {
+  return /^[A-Za-z0-9_]{1,60}$/.test(code) ? code : '';
+}
+
+/** Whether a failed call ran out of time (AbortSignal.timeout). */
+function timedOut(err: unknown): boolean {
+  return (err as { name?: unknown } | null)?.name === 'TimeoutError';
+}
+
+/** The relay made no checkout for this row, or did not say. A 400 or 422
+ * means none exists, so the reservation ends at once. After anything else
+ * (no answer in time, a network error, any other status) a checkout may
+ * exist, so the row stays reserved until `held_until`; it is never offered
+ * to a parent. Every case but a slow relay raises the alert: with the
+ * status and the relay's code when it answered, and with nothing when it
+ * could not be reached. */
+async function checkoutNotMade(db: DbClient, rowId: number, err: unknown): Promise<void> {
+  if (!(err instanceof SellerError)) {
+    console.error(`fee-checkout: the relay did not answer for checkout row ${rowId}:`, err instanceof Error ? err.message : err);
+    if (!timedOut(err)) postAlert('fee_checkout_refused');
+    return;
+  }
+  const code = plainCode(err.code);
+  console.error(`fee-checkout: the relay refused checkout row ${rowId}: ${err.status} ${code}`);
+  postAlert('fee_checkout_refused', { status: err.status, code });
+  if (err.status === 400 || err.status === 422) {
+    await db.query("update fee_checkout set status = 'void' where id = $1 and status = 'held'", [rowId]);
+  }
+}
+
+/** Keeps the relay's answer on the row and says whether the parent may be
+ * sent to the checkout: its ref has the right shape, it charges the amount
+ * asked for, in the mode of the coach's payment account, and (when a fee
+ * was asked for) takes exactly that fee. The refs are kept whatever the
+ * outcome, so a payment made through the checkout can still be matched. */
+async function keepAnswer(
+  db: DbClient,
+  reserved: Reserved,
+  answer: SellerCheckout,
+  asked: { amountCents: number; live: boolean },
+  now: Date,
+): Promise<string | null> {
+  const failed: string[] = [];
+  if (!isCheckoutRef(answer.checkoutRef)) failed.push('ref');
+  if (answer.amountCents !== asked.amountCents) failed.push('amount');
+  if (answer.mode !== (asked.live ? 'live' : 'test')) failed.push('mode');
+  // A reading takes whatever fee the relay answers. That fee is the reading.
+  const expectedFeeCents = reserved.plan ? reserved.plan.feeCents : standardFeeCents(asked.amountCents);
+  if (reserved.plan && answer.feeCents !== expectedFeeCents) failed.push('fee');
+  await db.query(
+    `update fee_checkout
+     set checkout_ref = coalesce(checkout_ref, $2), order_ref = coalesce(order_ref, $3), fee_cents = $4, answered_at = $5, checked = $6
+     where id = $1`,
+    [
+      reserved.id,
+      isCheckoutRef(answer.checkoutRef) ? answer.checkoutRef : null,
+      isOrderRef(answer.orderRef) ? answer.orderRef : null,
+      answer.feeCents,
+      now.toISOString(),
+      failed.length === 0,
+    ],
+  );
+  if (answer.feeCents !== expectedFeeCents) {
+    // Only the two fees and the amount: nothing about the coach or the parent.
+    postAlert('fee_rate_mismatch', {
+      expected_cents: expectedFeeCents,
+      answered_cents: answer.feeCents ?? 'none',
+      amount_cents: asked.amountCents,
+    });
+  }
+  if (failed.length > 0 || !isCheckoutRef(answer.checkoutRef)) {
+    console.error(`fee-checkout: the relay's answer for checkout row ${reserved.id} did not pass its check (${failed.join(', ')})`);
+    // A fee that differs has raised its own alert above. Anything else the
+    // app could not use is raised as a checkout that was not given.
+    if (failed.some((check) => check !== 'fee')) postAlert('fee_checkout_refused');
+    return null;
+  }
+  return hostedCheckoutUrl(answer.checkoutRef);
+}
+
+async function tryFeeCheckout(db: DbClient, args: FeeCheckoutRequest, now: Date): Promise<string | null> {
+  // 1. Only while the lower fee is switched on. In production only for a
+  // coach whose payment account is known to be a live one.
+  if (coachInviteStage() !== 'credit') return null;
+  const account = await db.query<{ test_mode: boolean | null }>('select test_mode from coach_payments where coach_id = $1', [args.coachId]);
+  const live = account.rows[0]?.test_mode === false;
+  if (inProduction() && !live) return null;
+
+  // 2. A second tap on the same purchase goes back to the checkout the
+  // first one was sent to. The buyer ref names the booking, the way to pay,
+  // the item and the amount, so another way to pay never reuses it.
+  const purchase = buyerRef(args.bookingId, args.mode, args.itemId, args.amountCents);
+  const again = await db.query<{ checkout_ref: string }>(
+    `select checkout_ref from fee_checkout
+     where booking_id = $1 and buyer_ref = $2 and live = $3 and status = 'held' and checked
+       and checkout_ref is not null and answered_at > $4
+     order by id desc limit 1`,
+    [args.bookingId, purchase, live, new Date(now.getTime() - FEE_REUSE_MS).toISOString()],
+  );
+  if (again.rows[0]) return hostedCheckoutUrl(again.rows[0].checkout_ref);
+
+  // 3. Only a checkout for a coach who has something to use leaves the
+  // signed buy link.
+  const available = await availableFeeCredit(db, args.coachId, now);
+  if (available <= 0) return null;
+
+  // 4. The rate guard. A lower fee is worked out from the standard rate, so
+  // it is asked for only while a recent reading shows the relay still takes
+  // that rate by default. Without one, a checkout large enough is sent
+  // without a fee and becomes the reading. While the newest reading
+  // disagrees nothing is reduced, and one checkout a day is a new reading.
+  const standing = await rateStanding(db, now);
+  if (standing === 'paused') return null;
+  const reading = standing !== 'confirmed';
+  if (reading && args.amountCents < RATE_READING_MIN_CENTS) return null;
+
+  // 5. Nothing would come off this amount: nothing is reserved or asked.
+  if (!reading && !planFeeCheckout(args.amountCents, available)) return null;
+
+  // 6. Reserve, then ask the relay once, outside any transaction.
+  if (!(await takeRequest(db, FEE_CHECKOUT_LIMITS, args.clientKey, now))) return null;
+  const reserved = await reserve(db, args, { buyerRef: purchase, live, reading }, now);
+  if (!reserved) return null;
+  let answer: SellerCheckout;
+  try {
+    answer = await createSellerCheckout(args.seller, {
+      userId: purchase,
+      email: args.email,
+      returnUrl: checkoutReturnUrl(args.handle, args.checkoutToken),
+      idempotencyKey: reserved.idemKey,
+      amountCents: args.amountCents,
+      description: args.description,
+      ...(reserved.plan ? { feeBps: reserved.plan.feeBps } : {}),
+      live,
+    });
+  } catch (err) {
+    // 9. No checkout to send the parent to.
+    await checkoutNotMade(db, reserved.id, err);
+    return null;
+  }
+
+  // 7 and 8. Check the answer, then send the parent to the relay's page.
+  return keepAnswer(db, reserved, answer, { amountCents: args.amountCents, live }, now);
+}
+
+/**
+ * Where to send a parent to pay for this purchase when the coach's fee
+ * credit lowers the fee: the relay's page for a checkout the app asked for.
+ * Null means "use the signed buy link", which is the answer in every case of
+ * doubt: the lower fee is off, the coach has nothing to use, the rate is
+ * unconfirmed, the relay refused or was slow, or its answer did not check
+ * out. It never throws, so it cannot keep a parent from paying.
+ */
+export async function feeCreditCheckoutUrl(db: DbClient, args: FeeCheckoutRequest, now: Date): Promise<string | null> {
+  try {
+    return await tryFeeCheckout(db, args, now);
+  } catch (err) {
+    console.error('fee-checkout: not made, the signed buy link is used:', err instanceof Error ? err.message : err);
+    return null;
+  }
+}
+
+// ---- The fee a payment took ----
+
+/** What a paid event says about a payment, for its fee record. */
+export interface PaidFeeFacts {
+  /** The coach who was paid. */
+  coachId: number;
+  paymentRef: string;
+  /** What was paid. Null when the event named no amount. */
+  amountCents: number | null;
+  /** The booking the payment names; each child's booking when it is read
+   * back from the bookings a payment bought. */
+  bookingIds: number[];
+  /** The event's refs.checkoutId and refs.orderId. */
+  checkoutRef: string | null;
+  orderRef: string | null;
+  /** The event's mode is live. */
+  live: boolean;
+  /** The event carried refs.paymentId. */
+  fromPaymentId: boolean;
+  paidAt: Date;
+}
+
+interface MatchedCheckout {
+  id: number;
+  amount_cents: number;
+  fee_cents: number | null;
+}
+
+/** The checkout the app asked for that this payment was made through: by
+ * its checkout ref, else by its order ref, and only the same coach's. */
+async function matchCheckout(db: DbClient, facts: PaidFeeFacts): Promise<MatchedCheckout | null> {
+  for (const [column, ref] of [
+    ['checkout_ref', facts.checkoutRef],
+    ['order_ref', facts.orderRef],
+  ] as const) {
+    if (!ref) continue;
+    const found = await db.query<MatchedCheckout>(
+      `select id, amount_cents, fee_cents from fee_checkout where coach_id = $1 and ${column} = $2 order by id limit 1`,
+      [facts.coachId, ref],
+    );
+    if (found.rows[0]) return found.rows[0];
+  }
+  return null;
+}
+
+interface FeeRecord {
+  amountCents: number;
+  feeCents: number | null;
+  source: 'checkout' | 'rate' | 'unknown';
+  feeCheckoutId: number | null;
+}
+
+/** One row per payment: a second event for the same payment changes
+ * nothing, except that a fee saved as unknown is filled in once an event
+ * says which checkout was paid. Today no payment gives anyone fee credit,
+ * so that is settled as the row is written. */
+async function writePaymentFee(db: DbClient, facts: PaidFeeFacts, record: FeeRecord, now: Date): Promise<void> {
+  await db.query(
+    `insert into payment_fee
+       (payment_ref, coach_id, amount_cents, fee_cents, fee_source, live, from_payment_id, fee_checkout_id, paid_at,
+        credit_decided_at, recorded_at)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10)
+     on conflict (payment_ref) do update set
+       fee_cents = excluded.fee_cents, fee_source = excluded.fee_source, fee_checkout_id = excluded.fee_checkout_id
+     where payment_fee.fee_source = 'unknown' and excluded.fee_source = 'checkout'`,
+    [
+      facts.paymentRef,
+      facts.coachId,
+      record.amountCents,
+      record.feeCents,
+      record.source,
+      facts.live,
+      facts.fromPaymentId,
+      record.feeCheckoutId,
+      facts.paidAt.toISOString(),
+      now.toISOString(),
+    ],
+  );
+}
+
+async function settle(db: DbClient, facts: PaidFeeFacts, now: Date): Promise<void> {
+  const matched = await matchCheckout(db, facts);
+  if (matched) {
+    // Paid through a checkout the app asked for: its reservation is spent,
+    // whatever state it was in (reserved, lapsed or void), and the fee is
+    // the one the relay answered for it.
+    await db.query(
+      "update fee_checkout set status = 'spent', payment_ref = coalesce(payment_ref, $2), settled_at = coalesce(settled_at, $3) where id = $1",
+      [matched.id, facts.paymentRef, now.toISOString()],
+    );
+    await writePaymentFee(
+      db,
+      facts,
+      { amountCents: facts.amountCents ?? matched.amount_cents, feeCents: matched.fee_cents, source: 'checkout', feeCheckoutId: matched.id },
+      now,
+    );
+    return;
+  }
+  // Nothing to record for a payment of no known amount.
+  if (facts.amountCents === null) return;
+  const atStandardRate: FeeRecord = {
+    amountCents: facts.amountCents,
+    feeCents: standardFeeCents(facts.amountCents),
+    source: 'rate',
+    feeCheckoutId: null,
+  };
+  if (!facts.checkoutRef && !facts.orderRef) {
+    // The event does not say which checkout was paid. When the booking has
+    // one with a lower fee that could be it, the fee is not guessed.
+    const open = await db.query(
+      `select 1 from fee_checkout
+       where coach_id = $1 and booking_id = any($2::int[]) and fee_bps is not null and checkout_ref is not null and status <> 'spent'
+       limit 1`,
+      [facts.coachId, facts.bookingIds],
+    );
+    if (open.rows.length > 0) {
+      await writePaymentFee(db, facts, { amountCents: facts.amountCents, feeCents: null, source: 'unknown', feeCheckoutId: null }, now);
+      postAlert('fee_checkout_unmatched');
+      return;
+    }
+  }
+  // Paid through the signed buy link, which takes the standard rate. A
+  // reservation made for the same booking is left to lapse.
+  await writePaymentFee(db, facts, atStandardRate, now);
+}
+
+/**
+ * Records the fee Coachatron took from a payment, once (`payment_fee`), and
+ * marks the checkout it was made through as spent. Called for every paid
+ * event, whether or not the lower fee is switched on.
+ *
+ * It never throws: the record is for Coachatron's books, and failing to
+ * write it must not stop the payment from booking. A record that was not
+ * written is written later by the tick (repairPaymentFees).
+ */
+export async function settlePaidFee(db: DbClient, facts: PaidFeeFacts, now: Date): Promise<void> {
+  try {
+    await settle(db, facts, now);
+  } catch (err) {
+    console.error('payment-fee: the fee was not recorded:', err instanceof Error ? err.message : err);
+    postAlert('fee_settle_failed');
+  }
+}
+
+/** The hosted checkout expired unpaid: a reservation still standing for it
+ * ends now, not at `held_until`. A spent one is left alone. */
+export async function voidExpiredCheckout(db: DbClient, checkoutRef: string): Promise<void> {
+  await db.query("update fee_checkout set status = 'void' where checkout_ref = $1 and status = 'held'", [checkoutRef]);
+}
+
+/** Fee records are repaired for payments received this recently. */
+const REPAIR_WINDOW_MS = 7 * DAY_MS;
+/** Payments repaired in one tick. */
+const REPAIR_BATCH = 20;
+
+/**
+ * The tick's repair: a payment whose paid event was handled by this code
+ * (`payment_receipt.mode` is set) but has no fee record gets one, settled
+ * exactly as its event would have settled it, from the refs kept with the
+ * receipt. The coach and the amount come from the bookings the payment is
+ * on, or from the payment kept for the coach when it booked nothing. A
+ * payment whose coach or amount cannot be found is left alone. Returns how
+ * many were looked at.
+ */
+export async function repairPaymentFees(db: DbClient, now: Date): Promise<number> {
+  const due = await db.query<{
+    payment_ref: string;
+    paid_at: string | Date;
+    checkout_ref: string | null;
+    order_ref: string | null;
+    mode: string;
+    from_payment_id: boolean | null;
+    coach_id: number;
+    amount_cents: number;
+    booking_ids: number[] | null;
+  }>(
+    `select pr.payment_ref, pr.paid_at, pr.checkout_ref, pr.order_ref, pr.mode, pr.from_payment_id,
+            coalesce(paid.coach_id, kept.coach_id) as coach_id,
+            coalesce(paid.amount_cents, kept.amount_cents) as amount_cents,
+            coalesce(paid.booking_ids, kept.booking_ids) as booking_ids
+     from payment_receipt pr
+     left join lateral (
+       select min(st.coach_id) as coach_id, sum(b.gross_cents)::int as amount_cents, array_agg(b.id order by b.id) as booking_ids
+       from booking b
+       join session s on s.id = b.session_id
+       join session_type st on st.id = s.session_type_id
+       where b.charge_id = pr.payment_ref
+     ) paid on true
+     left join lateral (
+       select pa.coach_id, pa.amount_cents, case when pa.booking_id is null then null else array[pa.booking_id] end as booking_ids
+       from payment_attention pa
+       where pa.payment_ref = pr.payment_ref and pa.coach_id is not null
+       order by pa.id limit 1
+     ) kept on true
+     where pr.mode is not null and pr.recorded_at > $1
+       and not exists (select 1 from payment_fee f where f.payment_ref = pr.payment_ref)
+       and coalesce(paid.coach_id, kept.coach_id) is not null
+       and coalesce(paid.amount_cents, kept.amount_cents) is not null
+     order by pr.recorded_at, pr.payment_ref
+     limit ${REPAIR_BATCH}`,
+    [new Date(now.getTime() - REPAIR_WINDOW_MS).toISOString()],
+  );
+  for (const row of due.rows) {
+    await settlePaidFee(
+      db,
+      {
+        coachId: row.coach_id,
+        paymentRef: row.payment_ref,
+        amountCents: row.amount_cents,
+        bookingIds: row.booking_ids ?? [],
+        checkoutRef: row.checkout_ref,
+        orderRef: row.order_ref,
+        live: row.mode === 'live',
+        fromPaymentId: row.from_payment_id === true,
+        paidAt: new Date(row.paid_at),
+      },
+      now,
+    );
+  }
+  return due.rows.length;
+}
+
+// ---- What the coach's screens say ----
+
+/** A payment that was charged less than the standard fee: the checkout it
+ * was made through used some fee credit. `k` is the fee_checkout alias. */
+export function feeWasReducedSql(k: string): string {
+  return `(${k}.status = 'spent' and ${k}.use_cents > 0)`;
+}
+
+/** Whether this payment was charged less than the standard fee, so no
+ * screen says "5%" about it. */
+export async function paymentFeeWasReduced(db: DbClient, paymentRef: string): Promise<boolean> {
+  const result = await db.query(`select 1 from fee_checkout k where k.payment_ref = $1 and ${feeWasReducedSql('k')} limit 1`, [paymentRef]);
+  return result.rows.length > 0;
+}
+
+/** Whether any payment to this coach that still stands was charged less
+ * than the standard fee. A refunded one cannot be refunded again. */
+export async function coachHasReducedFeePayment(db: DbClient, coachId: number): Promise<boolean> {
+  const result = await db.query(
+    `select 1 from fee_checkout k
+     where k.coach_id = $1 and ${feeWasReducedSql('k')}
+       and not exists (select 1 from refund r where r.payment_ref = k.payment_ref and r.status = 'refunded')
+     limit 1`,
+    [coachId],
+  );
+  return result.rows.length > 0;
+}

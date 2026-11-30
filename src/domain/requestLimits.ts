@@ -73,6 +73,17 @@ export function bookingMoveKey(bookingId: number): string {
   return `booking:${bookingId}`;
 }
 
+/** Checkouts the app asks the relay for itself, from one address: a
+ * checkout with a lower fee, or a rate reading (SPEC.md §9.6). Each one is a
+ * call to the relay and can keep some of a coach's fee credit reserved for
+ * up to 30 hours. Past these the parent pays through the signed buy link at
+ * the standard fee, so paying is never refused. A second tap on the same
+ * purchase reuses its checkout and is not counted. */
+export const FEE_CHECKOUT_LIMITS: LimitRule[] = [
+  { bucket: 'fee-checkout-ip-hour', windowMs: HOUR, max: 10 },
+  { bucket: 'fee-checkout-ip-day', windowMs: DAY, max: 30 },
+];
+
 /** A parent messaging a coach from the public page, from one address. */
 export const CLIENT_MESSAGE_LIMITS: LimitRule[] = [
   { bucket: 'client-msg-ip-hour', windowMs: HOUR, max: 5 },

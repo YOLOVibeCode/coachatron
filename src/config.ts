@@ -69,10 +69,14 @@ function envCount(name: string, fallback: number): number {
   return raw !== '' && Number.isInteger(n) && n >= 0 ? n : fallback;
 }
 
-/** Coach invite links (SPEC.md §9.6), from COACH_INVITE_LINKS: unset, blank
- * or any other value is 'off' (no link works and no coach sees the block),
- * "on" turns the links on, and "credit" is reserved for a later change and
- * behaves like "on" for now. Read at call time so tests can set it. */
+/** Coach invite links and the lower fee at checkout (SPEC.md §9.6), from
+ * COACH_INVITE_LINKS: unset, blank or any other value is 'off' (no link
+ * works and no coach sees the block), "on" turns the links on, and "credit"
+ * also lets a checkout take a lower fee for a coach who holds fee credit
+ * (src/domain/feeCredit.ts). For the links themselves "credit" is the same
+ * as "on". Only new reservations look at "credit": recording a payment's
+ * fee and reading what was recorded do not. Read at call time so tests can
+ * set it. */
 export type CoachInviteStage = 'off' | 'on' | 'credit';
 
 export function coachInviteStage(): CoachInviteStage {

@@ -75,6 +75,7 @@ import {
   CONTACT_HINT_SCRIPT,
   VERIFY_CODE_SCRIPT,
   PLATFORM_FEE_DISCLOSURE,
+  PLATFORM_FEE_DISCLOSURE_LOWERED,
   SESSION_CREDITS_EXPLANATION,
   html,
   oneTimeCodeNote,
@@ -103,6 +104,7 @@ import { clockTime, dollarsToCents, LIMITS, rowId, wholeNumber } from '../lib/in
 import { canWaive, CREDIT_WITHDRAWN_SQL, waiveBooking } from '../domain/policy.js';
 import { registerPricingRoutes } from './pricingPage.js';
 import { summarizeMoney } from '../domain/money.js';
+import { paymentFeeWasReduced } from '../domain/feeCredit.js';
 import { moneyDownloadRouter, renderDownloadBlock } from './moneyExport.js';
 import { namesList } from '../domain/bookingMessages.js';
 import { describeAttention, listPaymentAttention, type AttentionItem } from '../domain/paymentAttention.js';
@@ -2908,6 +2910,7 @@ coachRouter.get('/app/sessions/:id', requireAuth, async (req, res) => {
     Number.isInteger(confirmId) && confirmId > 0 && bookings.rows.some((b) => b.id === confirmId)
       ? await checkRefund(db, coachId, { bookingId: confirmId })
       : null;
+  const confirmFeeLowered = await refundFeeLowered(db, confirm);
   const notice = refundNotice(req.query.notice);
 
   res.status(200).send(
@@ -2921,6 +2924,7 @@ coachRouter.get('/app/sessions/:id', requireAuth, async (req, res) => {
           ? renderRefundConfirm(confirm, {
               action: `/app/sessions/${sessionId}/bookings/${confirmId}/refund`,
               keepHref: `/app/sessions/${sessionId}`,
+              feeLowered: confirmFeeLowered,
             })
           : raw('')}
         ${reach ? renderCancelReach(reach) : raw('')}
@@ -3116,6 +3120,13 @@ function creditPurchaseLink(block: Extract<RefundBlock, { kind: 'paid_with_credi
     : html`<a class="action ghost" href="${PAYMENTS_SCREEN}?refund=b${block.purchaseBookingId}#refund">See the payment the credit came from</a>`;
 }
 
+/** Whether the payment a refund confirmation is about was charged less than
+ * the standard fee. A payment that cannot be refunded here shows no fee
+ * sentence, so nothing is read for it. */
+async function refundFeeLowered(db: DbClient, check: Refundability | null): Promise<boolean> {
+  return check !== null && check.ok && (await paymentFeeWasReduced(db, check.plan.paymentRef));
+}
+
 const PLAN_KIND: Record<string, string> = {
   'drop-in': 'drop-in',
   package: 'package',
@@ -3125,7 +3136,12 @@ const PLAN_KIND: Record<string, string> = {
 
 /** The step before a refund is sent (screens 3 and 7): what it refunds and
  * what else it changes, or why this payment cannot be refunded here. */
-function renderRefundConfirm(check: Refundability, opts: { action: string; keepHref: string; hidden?: Record<string, string> }) {
+function renderRefundConfirm(
+  check: Refundability,
+  /** `feeLowered`: Coachatron took less than its standard fee from this
+   * payment (SPEC.md §9.6), so the confirmation does not name the rate. */
+  opts: { action: string; keepHref: string; hidden?: Record<string, string>; feeLowered?: boolean },
+) {
   if (!check.ok) {
     return html`<div class="card" id="refund">
       <p><strong>Refund</strong></p>
@@ -3159,7 +3175,8 @@ function renderRefundConfirm(check: Refundability, opts: { action: string; keepH
     effects.push(`The ${plan.creditsWithdrawn} unused session ${plan.creditsWithdrawn === 1 ? 'credit' : 'credits'} it bought ${plan.creditsWithdrawn === 1 ? 'is' : 'are'} withdrawn.`);
   }
   if (plan.kind === 'kept-payment') effects.push('This payment booked nothing, so nothing else changes.');
-  effects.push(`The whole ${amount} goes back to the card it came from. Coachatron's ${APP_FEE_BPS / 100}% fee is returned with it; Stripe keeps its card processing fee.`);
+  const feeReturned = opts.feeLowered ? "Coachatron's fee on this payment is returned with it" : `Coachatron's ${APP_FEE_BPS / 100}% fee is returned with it`;
+  effects.push(`The whole ${amount} goes back to the card it came from. ${feeReturned}; Stripe keeps its card processing fee.`);
   effects.push(
     plan.reachable
       ? 'The client is told by text if they chose texts, and by email if they gave one.'
@@ -3665,10 +3682,13 @@ async function renderPaymentsPage(
   const attentionRefs = new Set(attention.flatMap((a) => (a.payment_ref ? [a.payment_ref] : [])));
   const needing = refundList.filter((r) => needsAttention(r) && !attentionRefs.has(r.payment_ref));
   const confirm = opts.refund ? await checkRefund(db, coach.id, opts.refund) : null;
+  const confirmFeeLowered = await refundFeeLowered(db, confirm);
   const confirmTarget = opts.refund ? ('bookingId' in opts.refund ? `b${opts.refund.bookingId}` : `a${opts.refund.attentionId}`) : '';
 
   const formatDollars = (cents: number) => `$${(cents / 100).toFixed(2)}`;
-  const receiveCents = netAfterPlatformFee(summary.collectedThisWeekCents);
+  // What came off Coachatron's fee this week reached the coach as well.
+  const feeOffCents = summary.feeReducedThisWeekCents;
+  const receiveCents = netAfterPlatformFee(summary.collectedThisWeekCents) + feeOffCents;
   const now = new Date();
   const nextWeekNetCents = netAfterPlatformFee(summary.nextWeekCents);
   const nextWeekDates = formatCoachWeekHeading(now, coach.tz, 1);
@@ -3682,18 +3702,19 @@ async function renderPaymentsPage(
       'Payments',
       html`${coachAppHeader(coach, 'payments')}
         <h1>Payments</h1>
-        ${confirm ? renderRefundConfirm(confirm, { action: '/app/payments/refund', keepHref: PAYMENTS_SCREEN, hidden: { target: confirmTarget } }) : raw('')}
+        ${confirm ? renderRefundConfirm(confirm, { action: '/app/payments/refund', keepHref: PAYMENTS_SCREEN, hidden: { target: confirmTarget }, feeLowered: confirmFeeLowered }) : raw('')}
         ${renderPaymentsPageTopBanner(payments, notice, error)}
         <h2>This week <span class="muted">· ${weekDates}</span></h2>
         <div class="card">
           <p class="muted money-card-hero-label">You receive, after fees</p>
-          <p class="money-figure">${formatDollars(receiveCents)}</p>
+          <p class="money-figure">${formatDollars(receiveCents)}</p>${feeOffCents > 0 ? html`
+          <p class="muted">Includes ${formatDollars(feeOffCents)} off Coachatron's fee.</p>` : raw('')}
           <div class="meta"><span>Paid by clients</span><span>${formatDollars(summary.collectedThisWeekCents)}</span></div>
           <div class="meta"><span>Sessions booked</span><span>${summary.bookedThisWeekCount} · ${formatDollars(summary.bookedThisWeekCents)}</span></div>
           ${summary.refundedThisWeekCount > 0
             ? html`<p class="muted">Refunded: ${formatDollars(summary.refundedThisWeekCents)} (${summary.refundedThisWeekCount} ${summary.refundedThisWeekCount === 1 ? 'payment' : 'payments'}). Refunded bookings are not counted above.</p>`
             : raw('')}
-          <p class="muted">${PLATFORM_FEE_DISCLOSURE}</p>
+          <p class="muted">${feeOffCents > 0 ? PLATFORM_FEE_DISCLOSURE_LOWERED : PLATFORM_FEE_DISCLOSURE}</p>
         </div>
         <h2>Session credits held by clients</h2>
         <div class="card">

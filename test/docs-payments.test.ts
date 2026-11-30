@@ -81,16 +81,46 @@ test('docs and the coach terms draft state the platform fee the app is configure
   assert.match(read('docs/legal/marketplace-terms.md'), new RegExp(`${percent} \\(${APP_FEE_BPS} basis points\\)`));
 });
 
-test('docs say the fee is one rate per environment and a per-coach rate needs a relay change', () => {
+test('docs say the fee is one rate per environment, that a lower fee on one payment needs no relay change, and that a per-coach rate is not built', () => {
   const cut = section(read('SPEC.md'), '### 9.3 Our cut');
   assert.match(cut, /one number per environment/);
   assert.match(cut, /every coach in that environment at once/);
-  assert.match(cut, /per-coach or per-transaction-type fee needs a relay change/);
+  assert.match(cut, /A lower fee on one payment needs no relay change/);
+  assert.match(cut, /authenticated charge route takes another rate for one checkout/);
+  assert.match(cut, /A rate of a coach's own, or one by transaction type, is still\s+not built/);
   const platform = section(read('docs/PLATFORM.md'), '### 1.1 Adding Coachatron as a product');
   assert.match(platform, /one rate per environment/);
   assert.match(platform, /every coach in that environment at\s+once/);
-  assert.match(platform, /per-coach\s+rate[^.]*needs a relay change/);
-  assert.match(read('docs/legal/marketplace-terms.md'), /needs a relay change\s+before it can be offered/);
+  assert.match(platform, /a lower fee on one payment\s+needs no relay change/);
+  assert.match(platform, /A per-coach rate as such[^.]*is not\s+built/);
+  const note = read('docs/legal/marketplace-terms.md');
+  assert.match(note, /\[Attorney: the relay can take a lower fee on a single payment/);
+  assert.match(note, /A lower or waived rate for one coach as such is still not built/);
+  // What these three places said before the app asked the relay for a
+  // checkout itself is no longer true anywhere.
+  for (const doc of ['SPEC.md', 'docs/PLATFORM.md', 'docs/legal/marketplace-terms.md', 'README.md', 'AGENTS.md']) {
+    assert.doesNotMatch(read(doc), /fee needs a relay change|rate[^.]*needs a relay change|needs a relay change\s+before it can be offered/, `${doc} still says a lower fee needs a relay change`);
+    assert.doesNotMatch(read(doc), /authenticated checkout call, which Coachatron does not make/, `${doc} still says the app makes no authenticated checkout call`);
+  }
+});
+
+test('docs name the signed buy link as the default and the relay charge route for a checkout with a lower fee', () => {
+  const architecture = section(read('SPEC.md'), '### 9.1 Architecture');
+  assert.match(architecture, /Checkout is by default a signed relay buy link/);
+  assert.match(architecture, /`POST \/connect\/coachatron\/recipients\/:seller\/charge`/);
+  assert.match(architecture, /`\/pay\/<checkout ref>`/);
+  assert.doesNotMatch(architecture, /Coachatron never sends the fee/);
+  const invites = section(read('SPEC.md'), '### 9.6 Coach invites');
+  assert.match(invites, /\*\*Not built yet\.\*\* How a coach gets fee credit/);
+  assert.match(invites, /At least 1 cent of fee\s+stays on every payment/);
+  assert.match(invites, /never paid out, moved or held for anyone/);
+  assert.match(invites, /stops counting while\s+that payment is refunded/);
+  assert.match(invites, /nothing gives a coach fee credit/);
+  const platform = read('docs/PLATFORM.md');
+  assert.match(platform, /\| Pay at a lower fee \| `POST …\/recipients\/:seller\/charge`/);
+  assert.match(platform, /`marketplace\.checkout\.expired`/);
+  assert.doesNotMatch(platform, /The app never sends it/);
+  assert.match(section(platform, '### 2.2 From publish to a paid booking'), /\*\*A lower fee at checkout\*\*/);
 });
 
 test('docs describe refunds as built and name the relay refund route and events', () => {

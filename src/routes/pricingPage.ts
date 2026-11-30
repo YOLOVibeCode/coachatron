@@ -40,6 +40,7 @@ import {
   type BookingPolicy,
 } from '../domain/policy.js';
 import { CANCEL_GIVES_HINT_SCRIPT, cancelGivesField } from './cancelRefund.js';
+import { coachHasReducedFeePayment } from '../domain/feeCredit.js';
 import {
   getClientContactChannel,
   parseClientContactChannel,
@@ -465,7 +466,13 @@ function renderPackCard(
   </div>`;
 }
 
-function renderPolicySection(policy: BookingPolicy, contactChannel: ClientContactChannel, state: PricingViewState): SafeHtml {
+function renderPolicySection(
+  policy: BookingPolicy,
+  contactChannel: ClientContactChannel,
+  state: PricingViewState,
+  /** A payment to the coach was charged less than the standard fee. */
+  feeLowered: boolean,
+): SafeHtml {
   const hours = policy.cancelWindowHours;
   const children = policy.childrenPerBooking;
   const editing = state.openPolicyEdit || Boolean(state.policyError);
@@ -476,7 +483,7 @@ function renderPolicySection(policy: BookingPolicy, contactChannel: ClientContac
       <input id="cancel_window_hours" name="cancel_window_hours" type="number" inputmode="numeric" min="0" max="${MAX_CANCEL_WINDOW_HOURS}" required value="${hours}" />
       <label for="children_per_booking">People per booking</label>
       <input id="children_per_booking" name="children_per_booking" type="number" inputmode="numeric" min="1" max="${MAX_CHILDREN_PER_BOOKING}" required value="${children}" />
-      ${cancelGivesField(policy)}
+      ${cancelGivesField(policy, { feeLowered })}
       <label for="client_contact_channel">How clients reach you with a question</label>
       <select id="client_contact_channel" name="client_contact_channel">
         ${CONTACT_CHANNEL_OPTIONS.map(([value, label]) =>
@@ -513,6 +520,7 @@ async function renderPricingPage(coach: CoachAccountInfo, coachId: number, state
   const policy = await getBookingPolicy(db, coachId);
   const contactChannel = await getClientContactChannel(db, coachId);
   const dropInCents = await minDropInPriceCents(db, coachId);
+  const feeLowered = await coachHasReducedFeePayment(db, coachId);
 
   const combined = [
     ...packagesList.map((row) => ({ kind: 'package' as const, row, name: row.name, id: row.id })),
@@ -534,7 +542,7 @@ async function renderPricingPage(coach: CoachAccountInfo, coachId: number, state
       <p class="muted">Pay once, book them one at a time.</p>
       ${packageCreateBlock}
       ${combined.length === 0 ? html`<p class="muted">No packs yet.</p>` : packCards}
-      ${renderPolicySection(policy, contactChannel, state)}
+      ${renderPolicySection(policy, contactChannel, state, feeLowered)}
       ${PRICING_PER_SESSION_SCRIPT}`,
   );
 }

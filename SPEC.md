@@ -198,6 +198,10 @@ one-field-per-screen.
    checked: it books the spot only when the amount matches and the session is
    still open with room. Any other payment is kept, and the coach sees it on
    Money under "Payments to resolve" (§7.4).)*
+   *(Updated 2026-11-30: the signed buy link is the default. When the coach
+   holds fee credit, the app asks the relay for the checkout with a lower
+   Coachatron fee, and the parent pays on the relay's hosted page for it,
+   which opens the same Stripe page at the same price (§9.6).)*
 5. Gets an SMS + email confirmation with a manage link (reschedule/cancel within
    the coach's cancellation window, §9.5). *(Implemented 2026-11-03: a text
    when the parent chose texts, an email when they gave an address, and the
@@ -429,17 +433,24 @@ How the relay sets up each coach's account (`stripe/adapter.js` in the relay):
   terms (v1) on the Money screen, a relay link opens Stripe's form for identity
   and bank details, then returns to `/app/money`.
 - **Platform fee: 500 bps (5%)**, held on the relay's Connect row for the
-  product (§9.3). Coachatron never sends the fee; the relay applies it.
+  product (§9.3). A signed buy link carries no fee, and the relay applies the
+  row's. Coachatron names a fee only to ask for a lower one on a single
+  checkout, when the coach holds fee credit (§9.6).
 
-Checkout is a signed relay buy link (`GET /buy/connect/coachatron/:seller`)
-that opens Stripe's hosted page. Coachatron hears back through signed store
-events at `/webhooks/store` and holds no Stripe key, id, or card data.
+Checkout is by default a signed relay buy link
+(`GET /buy/connect/coachatron/:seller`) that opens Stripe's hosted page. A
+checkout with a lower fee is asked for through the relay's authenticated
+charge route (`POST /connect/coachatron/recipients/:seller/charge`) and paid
+on the relay's hosted page for it (`/pay/<checkout ref>`), which opens the
+same Stripe page. Coachatron hears back through signed store events at
+`/webhooks/store` and holds no Stripe key, id, or card data.
 
 Connect Hub (mounted at `/connect/:productKey/*`) also covers a
 runtime-enforced versioned seller agreement, refunds, and seller
 subscriptions. **Build against it; do not call Stripe or any processor
-directly.** Coachatron uses the agreement, onboarding, seller status, and the
-one-time buy link, and the seller refund today: a plan is sold as a one-time
+directly.** Coachatron uses the agreement, onboarding, seller status, the
+one-time buy link, the seller refund, and the seller charge route for a
+checkout with a lower fee (§9.6) today: a plan is sold as a one-time
 pack, charged once (§9.2), and a coach refunds a whole payment from Money or
 Session detail (§9.4). The legal steps (attorney review of
 the marketplace terms, parent terms, and payments privacy notice) have no
@@ -461,6 +472,8 @@ for two children with one phone draws from one pool.
 **Locked 2026-09-22: free to the coach, 5% application fee on each transaction**,
 on top of Stripe's processing (its standard US online card rate, 2.9% + 30¢,
 when this was written), which Stripe takes from the coach's account.
+*(Updated 2026-11-30: 5% is the standard fee and the most a payment takes. A
+payment to a coach who holds fee credit can take less, §9.6.)*
 
 The rate is the ease. A coach has a bookable link in five minutes, a parent
 pays with no account, and a full session texts the next coach. On a $35
@@ -482,12 +495,16 @@ bookings — at 5%, that is the crossover, and letting them switch themselves
 is how a growing coach stays. Like zero-rating a pilot coach, this needs a
 per-coach rate, which is not built.
 
-A per-coach or per-transaction-type fee needs a relay change first.
-Coachatron's buy links carry no fee, and the relay gives a public buy link the
-Connect row's rate; it takes another rate (up to `app_fee_bps_max`) only on an
-authenticated checkout call, which Coachatron does not make. Detail in
-`docs/PLATFORM.md` §1.1. *(Updated 2026-11-03: this said the fee was
-configurable per coach and per transaction type from day one.)*
+A lower fee on one payment needs no relay change. Coachatron's buy links
+carry no fee, and the relay gives a public buy link the Connect row's rate;
+its authenticated charge route takes another rate for one checkout (`feeBps`,
+up to `app_fee_bps_max`), and Coachatron calls it to apply fee credit a coach
+holds (§9.6). A rate of a coach's own, or one by transaction type, is still
+not built: nothing in Coachatron sets one, and every payment without fee
+credit takes the row's rate. Detail in `docs/PLATFORM.md` §1.1. *(Updated
+2026-11-03: this said the fee was configurable per coach and per transaction
+type from day one. Updated 2026-11-30: it then said any other fee needed a
+relay change first.)*
 
 ### 9.4 Refunds
 
@@ -641,8 +658,30 @@ unset, the link's address is not found and no coach sees anything new.
   or unsetting the switch stops the codes at once. A link that reached the
   wrong hands therefore cannot use up the app-wide ceiling on texts to
   people who are not signed in (`docs/PLATFORM.md` §4.5).
-- **Not built yet.** A later change will lower Coachatron's fee for the
-  inviting coach.
+- **Not built yet.** How a coach gets fee credit. The lower fee at checkout
+  below is built, but nothing gives a coach fee credit to use with it, so an
+  invite changes no fee yet.
+
+**A lower fee at checkout.** *(Built 2026-11-30, behind the same switch:
+`COACH_INVITE_LINKS=credit`.)* A coach can hold **fee credit** (`fee_credit`).
+It is not money: it only lowers the fee Coachatron takes from payments
+clients make to that coach. It is never paid out, moved or held for anyone,
+and Coachatron still never holds, receives or transfers funds (§3, P5). When
+a parent pays a coach who has fee credit to use, the app reserves some of
+it, asks the relay for that checkout with a lower fee (§9.1), and sends the
+parent to the relay's hosted page for it, at the same price: on $35.00 with
+60 cents to use, the fee is $1.15 in place of $1.75. At least 1 cent of fee
+stays on every payment. In any doubt (the switch is not `credit`, the coach
+has nothing to use, the relay refuses, is slow, or answers anything but what
+was asked for) the parent pays through the signed buy link at the standard
+fee, so paying is never blocked, and with no fee credit anywhere the app
+behaves as it did. Credit that came from a payment stops counting while
+that payment is refunded, and credit spent on a payment that is refunded can
+be used again. The fee Coachatron took is recorded for every payment
+(`payment_fee`), with the switch set or not. In a week that includes a
+payment at a lower fee, "You receive, after fees" on Payments includes what
+came off and one line says so, and no screen says 5% about a payment that
+was charged less. No new screen. Detail in `docs/PLATFORM.md` §2.2.
 
 ---
 
@@ -773,9 +812,9 @@ receipt, 0039 setup draft warnings, 0040 texts consent prompt dismissed, 0041 on
 session type name per coach, 0042 client contact channel on the public page,
 0043 coach public bio and sessions place, 0044 session listing note and
 hide-from-public, 0045 the text assistant's review link. 0046 is coach
-invite links, §9.6.)*
+invite links and 0047 the lower fee at checkout, §9.6.)*
 
-Added since the sketch (migrations 0013–0046): `request_limit` (fixed-window
+Added since the sketch (migrations 0013–0047): `request_limit` (fixed-window
 counts per client address, phone, or email) and `otp_code.attempts`;
 `coach.email_verified_at`; `coach_payments` (whether the coach can take
 charges, and the payment texts owed) and `payments_link`;
@@ -814,6 +853,12 @@ web forms' visitor ceiling).
 Migration 0046 adds `coach_invite` (a coach's invite link: one row per
 coach, kept when the link is replaced or turned off) and `coach_inviter`
 (who invited whom, with a check that pins `level` to 1) (§9.6).
+Migration 0047 adds `fee_credit` (the fee credit a coach holds: a ledger,
+with a check that pins `level` to 1), `fee_checkout` (one row per checkout
+the app asks the relay for: what it reserves, and whether it was paid),
+`payment_fee` (the fee Coachatron took from each payment), and the checkout
+and order refs, the mode and whether the event named a payment on
+`payment_receipt` (§9.6).
 
 Two column names predate the move to Stripe and were kept: `square_merchant_id`
 is unused (a coach reaches their Stripe account through
@@ -821,7 +866,9 @@ is unused (a coach reaches their Stripe account through
 `square_subscription_id` holds the relay's opaque payment reference for a plan
 purchase made before migration 0027; nothing writes `subscription` now. `booking.charge_id` holds the same kind of reference. Coachatron
 stores no Stripe id. `coach.fee_bps` (default 500) is stored but not sent to
-the relay; the Connect row sets the fee (§9.3).
+the relay; the Connect row sets the fee (§9.3), and a lower fee on one
+checkout is worked out from the coach's fee credit, not from this column
+(§9.6).
 
 ---
 

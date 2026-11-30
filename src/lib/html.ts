@@ -712,6 +712,12 @@ export const SESSION_CREDITS_EXPLANATION =
 export const PLATFORM_FEE_DISCLOSURE =
   `Coachatron keeps ${APP_FEE_BPS / 100}% of each payment, plus the card company's processing fee from your account.`;
 
+/** The same line for a week in which Coachatron took less than that from a
+ * payment (SPEC.md §9.6): the rate is then the most it keeps, not what it
+ * kept from each. */
+export const PLATFORM_FEE_DISCLOSURE_LOWERED =
+  `Coachatron keeps up to ${APP_FEE_BPS / 100}% of each payment, plus the card company's processing fee from your account.`;
+
 export function smsConsentCheckbox(): SafeHtml {
   return html`<label class="sms-consent">
     <input type="checkbox" name="sms_consent" value="1" />
