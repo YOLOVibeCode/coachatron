@@ -582,7 +582,10 @@ test('for the same days, the payments file adds up to what Money shows as collec
       const money = await getPage(base, '/app/payments', cookie);
       if (mondayUtc(new Date()).getTime() === monday.getTime()) {
         const dollars = (c: number) => `$${(c / 100).toFixed(2)}`;
-        assert.ok(money.includes(`Paid by clients:</strong> ${dollars(summary.collectedThisWeekCents)}`), 'collected on the screen');
+        assert.ok(
+          money.includes(`Paid by clients</span><span>${dollars(summary.collectedThisWeekCents)}`),
+          'collected on the screen',
+        );
         assert.ok(money.includes(`Refunded: ${dollars(total(refundedRows, 'Refunded amount'))} (${refundedRows.length} payments)`), 'refunded on the screen');
       }
 

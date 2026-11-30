@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { freshDb } from './helpers/db.js';
 import { seedCoachWithSession } from './helpers/fixtures.js';
 import { createWeeklySlots, ensureSlotSessions, zonedParts, zonedTimeToUtc } from '../src/domain/scheduling.js';
-import { formatConfirmWhen, formatLocal, formatTimeRange, NOT_A_TIME } from '../src/lib/time.js';
+import { formatConfirmWhen, formatLocal, formatTimeRange, formatWeekRangeLabel, NOT_A_TIME } from '../src/lib/time.js';
+import { weekWindowUtc } from '../src/lib/week.js';
 import type { DbClient } from '../src/db/client.js';
 
 /** Clock times on the days the clocks change, and weekly times that are
@@ -95,6 +96,13 @@ test('the same weekly time added twice keeps one weekly time and one session a d
   ]);
   assert.equal(await ensureSlotSessions(db, first, tz, now), 0);
   assert.equal((await slotStarts(db, seed.sessionTypeId)).length, starts.length);
+});
+
+test('formatWeekRangeLabel shows inclusive calendar days in the coach zone', () => {
+  const tz = 'America/Chicago';
+  const now = new Date('2026-11-30T18:00:00.000Z');
+  const { from, to } = weekWindowUtc(now, tz, 0);
+  assert.equal(formatWeekRangeLabel(from, to, tz), 'Nov 30 – Dec 6');
 });
 
 test('a value that is not a date is worded as an unknown time instead of throwing', () => {
