@@ -24,7 +24,12 @@ test('signing out ends that session on the server and clears the cookie', async 
     await withServer(async (base) => {
       const money = await (await fetch(`${base}/app/payments`, { headers: { cookie: `cx_session=${here}` } })).text();
       assert.match(money, /<details class="coach-account">/);
-      assert.match(money, /<form method="post" action="\/signout">/);
+      assert.match(money, /coach-account-avatar/);
+      assert.match(money, /Account/);
+      assert.match(money, /href="\/app\/account">Account details</);
+      const accountAt = money.indexOf('class="coach-account"');
+      const signOutAt = money.indexOf('<form method="post" action="/signout">');
+      assert.ok(accountAt >= 0 && signOutAt > accountAt, 'Sign out lives inside the account menu');
       assert.match(money, />Sign out</);
 
       const out = await signOut(base, `cx_session=${here}`);

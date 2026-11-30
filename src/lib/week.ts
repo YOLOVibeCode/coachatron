@@ -52,3 +52,23 @@ export function weekWindowUtc(now: Date, tz: string, weekOffset: number): { from
   const to = addWeeksUtc(thisStart, tz, weekOffset + 1);
   return { from, to };
 }
+
+function formatShortDay(year: number, month: number, day: number, tz: string): string {
+  const noon = zonedTimeToUtc(year, month, day, 12, 0, tz);
+  return new Intl.DateTimeFormat('en-US', { timeZone: tz, month: 'short', day: 'numeric' }).format(noon);
+}
+
+/** Monday–Sunday inclusive, e.g. `Dec 7 – Dec 13`. */
+export function formatCoachWeekRange(now: Date, tz: string, weekOffset: number): string {
+  const { from, to } = weekWindowUtc(now, tz, weekOffset);
+  const start = localDateParts(from, tz);
+  const endExclusive = localDateParts(to, tz);
+  const end = addCalendarDays(endExclusive.year, endExclusive.month, endExclusive.day, -1);
+  return `${formatShortDay(start.year, start.month, start.day, tz)} – ${formatShortDay(end.year, end.month, end.day, tz)}`;
+}
+
+/** e.g. `Next week · Dec 7 – Dec 13`. */
+export function formatCoachWeekHeading(now: Date, tz: string, weekOffset: number): string {
+  const label = weekOffset === 1 ? 'Next week' : 'This week';
+  return `${label} · ${formatCoachWeekRange(now, tz, weekOffset)}`;
+}

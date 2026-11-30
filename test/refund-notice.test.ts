@@ -37,7 +37,8 @@ test('the parent is told of the refund by text with consent and by email they ga
     const mail = relay.emails.filter((e) => e.to === 'parent@example.com' && /^Refund from/.test(e.subject));
     assert.equal(mail.length, 1);
     assert.equal(mail[0].subject, 'Refund from Jamie Coach: $35');
-    assert.match(mail[0].text, /That booking is cancelled\. Your bank may take a few days to show the refund\./);
+    assert.match(mail[0].text, /That booking is cancelled/);
+    assert.match(mail[0].text, /Your bank may take a few days to show the refund/);
     assert.equal((await refundRow(db, 'ns_pay_told')).parent_told, 'text+email');
   });
 });

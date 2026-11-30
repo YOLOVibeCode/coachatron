@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import type { DbClient } from '../db/client.js';
 import { APP_BASE_URL, appBaseUrlIsHttps, OTP_DAILY_MAX_PER_CONTACT } from '../config.js';
-import { escapeHtml } from '../lib/html.js';
+import { coachatronEmail } from '../lib/emailTemplate.js';
 import { createOtp, newOtpCode, normalizeEmail, type Contact } from './auth.js';
 import { sendEmailMessage, sendText, type SendOutcome } from './outbound.js';
 
@@ -91,13 +91,14 @@ export function mySessionsCodeText(code: string): string {
 
 export function mySessionsLinkEmail(link: string): { subject: string; text: string; html: string } {
   const lasts = `It works once and expires in ${MY_SESSIONS_LINK_MINUTES} minutes. If you didn't ask for it, ignore this email.`;
-  const p = (inner: string) => `<p style="font-family:system-ui,sans-serif;font-size:16px">${inner}</p>`;
+  const body = coachatronEmail({
+    title: 'Your sessions',
+    paragraphs: ['Open this link to see your sessions and session credits.', lasts],
+    ctas: [{ href: link, label: 'See my sessions' }],
+  });
   return {
     subject: 'Your link to see your Coachatron sessions',
-    text: `Open this link to see your sessions and session credits:\n${link}\n\n${lasts}\n\nCoachatron`,
-    html: `${p('Open this link to see your sessions and session credits:')}
-${p(`<a href="${escapeHtml(link)}">See my sessions</a>`)}
-${p(escapeHtml(lasts))}`,
+    ...body,
   };
 }
 
