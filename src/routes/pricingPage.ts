@@ -43,6 +43,7 @@ import {
   setClientContactChannel,
   type ClientContactChannel,
 } from '../domain/clientContact.js';
+import { minDropInPriceCents } from '../domain/publicCoachPage.js';
 
 const CONTACT_CHANNEL_OPTIONS: Array<[ClientContactChannel, string]> = [
   ['coachatron', 'Coachatron message (we text or email you)'],
@@ -52,9 +53,9 @@ const CONTACT_CHANNEL_OPTIONS: Array<[ClientContactChannel, string]> = [
 
 const PACKAGE_EXPIRY_PRESETS = [
   { value: '', label: 'Never' },
-  { value: '30', label: 'After 30 days' },
-  { value: '60', label: 'After 60 days' },
-  { value: '90', label: 'After 90 days' },
+  { value: '30', label: '30 days' },
+  { value: '60', label: '60 days' },
+  { value: '90', label: '90 days' },
 ] as const;
 
 const DUPLICATE_PACKAGE_MSG =
@@ -63,18 +64,36 @@ const DUPLICATE_PLAN_MSG =
   'You already have an active one-time pack with this name or the same number of sessions and price.';
 
 const PRICING_PER_SESSION_SCRIPT = raw(`<script>(function(){
+  function formatDollars(cents){
+    if(cents%100===0)return '$'+(cents/100);
+    return '$'+(cents/100).toFixed(2);
+  }
   function bindForm(form){
     if(!form||form.dataset.perSessionBound)return;
     form.dataset.perSessionBound='1';
     var credits=form.querySelector('[name="credits"],[name="credits_per_month"]');
     var price=form.querySelector('[name="price_dollars"]');
     var out=form.querySelector('.pricing-per-session');
+    var saveOut=form.querySelector('.pricing-pack-save');
     if(!credits||!price||!out)return;
+    var dropIn=parseInt(form.getAttribute('data-drop-in-cents')||'',10);
     function update(){
       var n=parseFloat(credits.value),d=parseFloat(price.value);
-      if(!n||!d||n<1){out.textContent='';return;}
-      var per=(d/n).toFixed(2);
-      out.textContent=n+' sessions for $'+d.toFixed(2)+' is $'+per+' per session';
+      if(!n||!d||n<1){
+        out.textContent='';
+        if(saveOut)saveOut.textContent='';
+        return;
+      }
+      var priceCents=Math.round(d*100);
+      var perCents=Math.floor(priceCents/n);
+      out.textContent=formatDollars(perCents)+' per session';
+      if(saveOut){
+        if(!isNaN(dropIn)&&dropIn>0&&perCents<dropIn){
+          saveOut.textContent='Save '+formatDollars(dropIn-perCents)+' compared with booking one at a time';
+        } else {
+          saveOut.textContent='';
+        }
+      }
     }
     credits.addEventListener('input',update);
     price.addEventListener('input',update);
@@ -216,10 +235,28 @@ function readPlanBody(body: Record<string, unknown>): {
   };
 }
 
+function renderPackDeleteFooter(packName: string, deleteAction: string): SafeHtml {
+  return html`<div class="type-card-footer">
+    <details class="type-delete">
+      <summary class="type-delete-trigger">Delete</summary>
+      <div class="type-delete-confirm">
+        <p class="muted">Delete ${packName}? Clients who already bought it keep their remaining credits.</p>
+        <div class="btn-row">
+          <form method="post" action="${deleteAction}">
+            <button type="submit" class="danger">Delete</button>
+          </form>
+          <a class="action ghost" href="/app/pricing">Keep it</a>
+        </div>
+      </div>
+    </details>
+  </div>`;
+}
+
 function renderPackageForm(
   action: string,
   submitLabel: string,
   idPrefix: string,
+  dropInCents: number | null,
   values?: PackageFormValues,
   errors?: OfferFieldErrors,
   cancelHref = '/app/pricing',
@@ -233,19 +270,24 @@ function renderPackageForm(
   );
   const customExpiry =
     expVal && !PACKAGE_EXPIRY_PRESETS.some((p) => p.value === expVal)
-      ? html`<option value="${expVal}" selected>After ${expVal} days</option>`
+      ? html`<option value="${expVal}" selected>${expVal} days</option>`
       : raw('');
-  return html`<form class="pricing-offer-form" method="post" action="${action}">
-    <label for="${idPrefix}name">Package name</label>
+  const dropInAttr = dropInCents != null && dropInCents > 0 ? String(dropInCents) : '';
+  return html`<form class="pricing-offer-form" method="post" action="${action}" data-drop-in-cents="${dropInAttr}">
+    <label for="${idPrefix}name">Pack name</label>
     <input id="${idPrefix}name" name="name" required placeholder="e.g. 10-session pack" value="${values?.name ?? ''}" />
     ${fieldErr(errors, 'name')}
     <label for="${idPrefix}credits">Number of sessions</label>
     <input id="${idPrefix}credits" name="credits" type="number" inputmode="numeric" min="${LIMITS.credits.min}" max="${LIMITS.credits.max}" required placeholder="e.g. 10" value="${values?.credits ?? ''}" />
     ${fieldErr(errors, 'credits')}
-    <label for="${idPrefix}price_dollars">Price (in dollars, charged once)</label>
-    <input id="${idPrefix}price_dollars" name="price_dollars" type="number" inputmode="decimal" min="${(LIMITS.priceCents.min / 100).toFixed(2)}" max="${LIMITS.priceCents.max / 100}" step="0.01" required placeholder="e.g. 150" value="${values?.priceDollars ?? ''}" />
+    <label for="${idPrefix}price_dollars">Price</label>
+    <span class="pricing-price-field">
+      <span class="pricing-price-prefix" aria-hidden="true">$</span>
+      <input id="${idPrefix}price_dollars" name="price_dollars" type="number" inputmode="decimal" min="${(LIMITS.priceCents.min / 100).toFixed(2)}" max="${LIMITS.priceCents.max / 100}" step="0.01" required placeholder="150" value="${values?.priceDollars ?? ''}" />
+    </span>
     ${fieldErr(errors, 'price_dollars')}
     <p class="muted pricing-per-session" aria-live="polite"></p>
+    <p class="muted pricing-pack-save" aria-live="polite"></p>
     <label for="${idPrefix}expires_days">Credits expire</label>
     <select id="${idPrefix}expires_days" name="expires_days">
       ${PACKAGE_EXPIRY_PRESETS.map(
@@ -256,9 +298,10 @@ function renderPackageForm(
       )}
       ${customExpiry}
     </select>
+  <p class="muted">Unused sessions stay as credits until a client books or they expire.</p>
     ${fieldErr(errors, 'expires_days')}
     ${fieldErr(errors, '_form')}
-    <div class="btn-row">
+    <div class="btn-row pricing-form-actions">
       <button type="submit">${submitLabel}</button>
       <a class="action ghost" href="${cancelHref}">Cancel</a>
     </div>
@@ -360,6 +403,7 @@ async function renderPricingPage(coach: CoachAccountInfo, coachId: number, state
   const plansList = await getPlansForCoach(db, coachId);
   const policy = await getBookingPolicy(db, coachId);
   const contactChannel = await getClientContactChannel(db, coachId);
+  const dropInCents = await minDropInPriceCents(db, coachId);
 
   const packageCards = packagesList.map((p) => {
     const editing = state.openEditPackageId === p.id;
@@ -373,28 +417,30 @@ async function renderPricingPage(coach: CoachAccountInfo, coachId: number, state
             expiresDays: packageExpirySelectValue(p.expires_days),
           };
     const editErrors = editing && state.packageEdit ? state.packageEdit.errors : undefined;
+  const editForm = renderPackageForm(
+      `/app/pricing/package/${p.id}/edit`,
+      'Save changes',
+      `pkg-edit-${p.id}-`,
+      dropInCents,
+      editValues,
+      editErrors,
+    );
+    if (editing) {
+      return html`<div class="card">
+        <strong>${p.name}</strong>
+        ${editForm}
+      </div>`;
+    }
     return html`<div class="card">
       <strong>${p.name}</strong>
       <div class="meta"><span>${packageMetaLine(p)}</span></div>
       <div class="btn-row type-card-actions">
-        <details class="pricing-edit"${editing ? raw(' open') : raw('')}>
+        <details class="type-edit">
           <summary class="action ghost">Edit</summary>
-          ${renderPackageForm(
-            `/app/pricing/package/${p.id}/edit`,
-            'Save changes',
-            `pkg-edit-${p.id}-`,
-            editValues,
-            editErrors,
-          )}
+          ${editForm}
         </details>
       </div>
-      <details>
-        <summary class="ghost" style="margin-top:8px;font-family:ui-sans-serif,system-ui,sans-serif;font-size:0.9rem;color:var(--alert);cursor:pointer;">Delete</summary>
-        <p class="muted">Remove ${p.name}? Clients who already bought it keep their credits.</p>
-        <form method="post" action="/app/pricing/package/${p.id}/delete">
-          <button type="submit" class="ghost">Yes, remove this package</button>
-        </form>
-      </details>
+      ${renderPackDeleteFooter(p.name, `/app/pricing/package/${p.id}/delete`)}
     </div>`;
   });
 
@@ -409,24 +455,37 @@ async function renderPricingPage(coach: CoachAccountInfo, coachId: number, state
             priceDollars: String(p.price_cents / 100),
           };
     const editErrors = editing && state.planEdit ? state.planEdit.errors : undefined;
+    const editForm = renderPlanForm(`/app/pricing/plan/${p.id}/edit`, 'Save changes', `plan-edit-${p.id}-`, editValues, editErrors);
+    if (editing) {
+      return html`<div class="card">
+        <strong>${p.name}</strong>
+        ${editForm}
+      </div>`;
+    }
     return html`<div class="card">
       <strong>${p.name}</strong>
       <div class="meta"><span>${planMetaLine(p)}</span></div>
       <div class="btn-row type-card-actions">
-        <details class="pricing-edit"${editing ? raw(' open') : raw('')}>
+        <details class="type-edit">
           <summary class="action ghost">Edit</summary>
-          ${renderPlanForm(`/app/pricing/plan/${p.id}/edit`, 'Save changes', `plan-edit-${p.id}-`, editValues, editErrors)}
+          ${editForm}
         </details>
       </div>
-      <details>
-        <summary class="ghost" style="margin-top:8px;font-family:ui-sans-serif,system-ui,sans-serif;font-size:0.9rem;color:var(--alert);cursor:pointer;">Delete</summary>
-        <p class="muted">Remove ${p.name}? Clients who already bought it keep their credits.</p>
-        <form method="post" action="/app/pricing/plan/${p.id}/delete">
-          <button type="submit" class="ghost">Yes, remove this pack</button>
-        </form>
-      </details>
+      ${renderPackDeleteFooter(p.name, `/app/pricing/plan/${p.id}/delete`)}
     </div>`;
   });
+
+  const packageCreateBlock = html`<details class="type-create"${state.openCreatePackage ? raw(' open') : raw('')}>
+    <summary>+ New session pack</summary>
+    ${renderPackageForm(
+      '/app/pricing/package',
+      'Save pack',
+      'pkg-create-',
+      dropInCents,
+      state.packageCreate?.values,
+      state.packageCreate?.errors,
+    )}
+  </details>`;
 
   return page(
     'Pricing',
@@ -435,31 +494,12 @@ async function renderPricingPage(coach: CoachAccountInfo, coachId: number, state
       <p class="muted">${SESSION_CREDITS_EXPLANATION}</p>
       <h2>Session packages</h2>
       <p class="muted">Prepaid sessions clients buy up front. You can set credits to expire after a set number of days.</p>
+      ${packageCreateBlock}
       ${packagesList.length === 0 ? html`<p class="muted">No packages yet.</p>` : packageCards}
-      <details class="pricing-create"${state.openCreatePackage ? raw(' open') : raw('')}>
-        <summary>+ New package</summary>
-        ${renderPackageForm(
-          '/app/pricing/package',
-          'Create package',
-          'pkg-create-',
-          state.packageCreate?.values,
-          state.packageCreate?.errors,
-        )}
-      </details>
 
       <h2>One-time packs</h2>
       <p class="muted">Charged once when a client buys. Session credits from the pack never expire.</p>
       ${plansList.length === 0 ? html`<p class="muted">No one-time packs yet.</p>` : planCards}
-      <details class="pricing-create"${state.openCreatePlan ? raw(' open') : raw('')}>
-        <summary>+ New one-time pack</summary>
-        ${renderPlanForm(
-          '/app/pricing/plan',
-          'Create pack',
-          'plan-create-',
-          state.planCreate?.values,
-          state.planCreate?.errors,
-        )}
-      </details>
       ${renderPolicySection(policy, contactChannel, state)}
       ${PRICING_PER_SESSION_SCRIPT}`,
   );
