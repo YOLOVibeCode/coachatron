@@ -1,0 +1,52 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { freshDb } from './helpers/db.js';
+import { withServer } from './helpers/server.js';
+import { withRelay } from './helpers/relay.js';
+import { createCoach, createCoachSession } from '../src/domain/auth.js';
+
+function post(base: string, path: string, body: Record<string, string>): Promise<Response> {
+  return fetch(`${base}${path}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams(body),
+    redirect: 'manual',
+  });
+}
+
+test('verify step: short code, resend notice, and resend cooldown', async () => {
+  await withRelay(async () => {
+    await freshDb();
+    await withServer(async (base) => {
+      const first = await post(base, '/signin/otp', { contact: 'pat@example.com' });
+      assert.equal(first.status, 303);
+
+      const short = await post(base, '/signin/verify', { to: 'pat@example.com', code: '12' });
+      assert.equal(short.status, 422);
+      assert.match(await short.text(), /Enter all 6 digits/);
+
+      const once = await post(base, '/signin/otp', { contact: 'pat@example.com', resend: '1' });
+      assert.equal(once.status, 303);
+      assert.match(once.headers.get('location') ?? '', /sent=1/);
+
+      const tooSoon = await post(base, '/signin/otp', { contact: 'pat@example.com', resend: '1' });
+      assert.equal(tooSoon.status, 429);
+      assert.match(await tooSoon.text(), /Wait about a minute/);
+
+      const page = await (await fetch(`${base}/signin/verify?to=pat%40example.com&sent=1`)).text();
+      assert.match(page, /Code sent/);
+    });
+  });
+});
+
+test('coach app pages include Contact in the footer', async () => {
+  const db = await freshDb();
+  await createCoach(db, { phone: '+15550008888', email: 'footer@example.com', name: 'Footer', tz: 'America/Chicago' });
+  const cookie = `cx_session=${await createCoachSession(db, (await db.query<{ id: number }>('select id from coach limit 1')).rows[0].id)}`;
+  await withServer(async (base) => {
+    for (const path of ['/app/schedule', '/app/types', '/app/pricing', '/app/roster', '/app/payments']) {
+      const html = await (await fetch(`${base}${path}`, { headers: { cookie } })).text();
+      assert.match(html, /mailto:support@coachatron\.com">Contact</, path);
+    }
+  });
+});

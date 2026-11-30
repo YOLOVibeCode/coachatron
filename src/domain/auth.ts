@@ -4,7 +4,7 @@ import { toE164 } from '../lib/phone.js';
 import { OTP_MAX_ATTEMPTS } from '../config.js';
 import { CoachInviteRequired, signupAllowed } from './invites.js';
 
-const OTP_TTL_MINUTES = 10;
+export const OTP_TTL_MINUTES = 10;
 const SESSION_TTL_DAYS = 30;
 
 export function normalizePhone(raw: string): string | null {
@@ -113,7 +113,7 @@ export type OtpCheck =
   | { ok: true; id: number; smsConsent: boolean }
   /** wrong: try again. used-up: too many wrong tries, ask for a new code.
    * none: no live code (expired, used, or never sent). */
-  | { ok: false; reason: 'wrong' | 'used-up' | 'none' };
+  | { ok: false; reason: 'wrong' | 'used-up' | 'none' | 'expired' };
 
 /** Checks a code against the one live code for this phone or email and
  * purpose. Does not consume it: callers call consumeOtp once the whole
@@ -136,7 +136,11 @@ export async function checkOtp(db: DbClient, target: string | Contact, code: str
     [contactValue(contact), OTP_MAX_ATTEMPTS, purpose],
   );
   const row = taken.rows[0];
-  if (!row) return { ok: false, reason: (await hasLiveOtp(db, contact, purpose)) ? 'used-up' : 'none' };
+  if (!row) {
+    if (await hasLiveOtp(db, contact, purpose)) return { ok: false, reason: 'used-up' };
+    if (await hasExpiredOtp(db, contact, purpose)) return { ok: false, reason: 'expired' };
+    return { ok: false, reason: 'none' };
+  }
   const given = Buffer.from(hashCode(code), 'hex');
   const stored = Buffer.from(row.code_hash, 'hex');
   if (given.length === stored.length && crypto.timingSafeEqual(given, stored)) {
@@ -166,6 +170,14 @@ export async function hasLiveOtp(db: DbClient, target: string | Contact, purpose
     [contactValue(contact), purpose],
   );
   return live.rows.length > 0;
+}
+
+async function hasExpiredOtp(db: DbClient, contact: Contact, purpose: OtpPurpose): Promise<boolean> {
+  const expired = await db.query<{ id: number }>(
+    `select id from otp_code where ${otpColumn(contact)} = $1 and purpose = $2 and consumed_at is null and expires_at <= now() order by id desc limit 1`,
+    [contactValue(contact), purpose],
+  );
+  return expired.rows.length > 0;
 }
 
 export async function createCoachSession(db: DbClient, coachId: number): Promise<string> {

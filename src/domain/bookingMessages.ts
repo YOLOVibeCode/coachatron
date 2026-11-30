@@ -1,6 +1,6 @@
 import type { DbClient } from '../db/client.js';
 import { APP_BASE_URL, MOVED_CONFIRMATIONS_DAILY_MAX_PER_CONTACT } from '../config.js';
-import { escapeHtml } from '../lib/html.js';
+import { coachatronEmail } from '../lib/emailTemplate.js';
 import { formatCoachDollars, formatConfirmWhen } from '../lib/time.js';
 import { PLACEHOLDER_EMAIL_DOMAIN } from '../relay/buy-link.js';
 import { normalizeEmail } from './auth.js';
@@ -158,14 +158,8 @@ async function emailParent(
   }
 }
 
-function emailLink(link: string, linkLabel: string): string {
-  return `<p style="font-family:system-ui,sans-serif;font-size:16px"><a href="${escapeHtml(link)}">${escapeHtml(linkLabel)}</a></p>`;
-}
-
-function emailHtml(paragraphs: string[], link: string, linkLabel: string): string {
-  const p = (text: string) => `<p style="font-family:system-ui,sans-serif;font-size:16px">${escapeHtml(text)}</p>`;
-  return `${paragraphs.map(p).join('\n')}
-${emailLink(link, linkLabel)}`;
+function bookingEmail(title: string, paragraphs: string[], ctas: { href: string; label: string }[]): { text: string; html: string } {
+  return coachatronEmail({ title, paragraphs, ctas });
 }
 
 /** Sent when a booking becomes booked, by any way of paying, or when the
@@ -198,14 +192,20 @@ export async function sendBookingConfirmation(
   const line = moved
     ? `${d.athlete_name}'s ${d.session_name} with ${d.coach_name} moved from ${moved} to ${when}${place}.`
     : `${d.athlete_name} is booked for ${d.session_name} with ${d.coach_name}: ${when}${place}.`;
+  const booked = bookingEmail(
+    `${moved ? 'Session moved' : 'You are booked'}`,
+    [line, 'See, move or cancel this booking here.'],
+    [
+      { href: link, label: 'Manage this booking' },
+      { href: mySessionsUrl(), label: 'See all your sessions' },
+    ],
+  );
   const email = await emailParent(
     db,
     d,
     {
       subject: `${moved ? 'Moved' : 'Booked'}: ${d.session_name}, ${when}`,
-      text: `${line}\n\nSee, move or cancel this booking: ${link}\n\nSee all your sessions: ${mySessionsUrl()}\n\nCoachatron`,
-      html: `${emailHtml([line, 'See, move or cancel this booking here:'], link, 'Manage this booking')}
-${emailLink(mySessionsUrl(), 'See all your sessions')}`,
+      ...booked,
     },
     template,
     cap,
@@ -229,13 +229,13 @@ export async function sendSessionCancelledEmail(
   if (credit === 'drop-in') lines.push(`Your payment is now 1 session credit with ${d.coach_name}, for another session.`);
   if (credit === 'credit-back') lines.push(`Your session credit with ${d.coach_name} is back, for another session.`);
   const link = manageUrl(d.manage_token);
+  const cancelled = bookingEmail('Session cancelled', lines, [{ href: link, label: 'See your booking' }]);
   return emailParent(
     db,
     d,
     {
       subject: `Cancelled: ${d.session_name}, ${when}`,
-      text: `${lines.join(' ')}\n\nYour booking: ${link}\n\nCoachatron`,
-      html: emailHtml(lines, link, 'See your booking'),
+      ...cancelled,
     },
     'session-cancelled',
   );
@@ -288,13 +288,13 @@ export async function sendRefundNotice(
     );
   }
   lines.push('Your bank may take a few days to show the refund.');
+  const refundMail = bookingEmail(`Refund from ${d.coach_name}`, lines, [{ href: link, label: 'See your booking' }]);
   const email = await emailParent(
     db,
     d,
     {
       subject: `Refund from ${d.coach_name}: ${amount}`,
-      text: `${lines.join(' ')}\n\nYour booking: ${link}\n\nCoachatron`,
-      html: emailHtml(lines, link, 'See your booking'),
+      ...refundMail,
     },
     'refund-notice',
   );
@@ -317,13 +317,13 @@ export async function sendPaymentCredited(db: DbClient, bookingId: number, credi
     'payment-credited',
   );
   const line = `${d.session_name} on ${when} was cancelled by ${d.coach_name} before your payment came through, so it is now ${amount} with ${d.coach_name} for another session.`;
+  const credited = bookingEmail('Payment became session credit', [line], [{ href: link, label: 'See your booking' }]);
   const email = await emailParent(
     db,
     d,
     {
       subject: `Your payment is now ${amount} with ${d.coach_name}`,
-      text: `${line}\n\nYour booking: ${link}\n\nCoachatron`,
-      html: emailHtml([line], link, 'See your booking'),
+      ...credited,
     },
     'payment-credited',
   );
