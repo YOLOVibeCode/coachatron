@@ -121,7 +121,7 @@ Noctusoft relay already has it: email, SMS, inbound routing, and marketplace
 payments on Stripe Connect. Also the design for SMS natural-language control
 (Slice 2 — Slice 1 ships the `Y`/`N`/`STOP`/`HELP` keyword layer only).
 
-📄 **[docs/legal/](docs/legal/)** — drafts for attorney review, not in effect: coach marketplace terms (v1), parent terms, payments privacy.
+📄 **[docs/legal/](docs/legal/)** — drafts for attorney review, not in effect: coach marketplace terms (v1), parent terms, payments privacy, coach invite rules (v1).
 
 ## Design constraints
 
