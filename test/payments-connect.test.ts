@@ -144,7 +144,7 @@ test('once onboarding enables charges the Money screen says payments are connect
       relay.enableCharges('coachatron', coach.handle);
       const page = await moneyPage(base, cookie, '?seller=connected');
       assert.match(page, /Payments are connected\./);
-      assert.match(page, /Paid by clients:/);
+      assert.match(page, /Paid by clients/);
       assert.match(page, /aria-current="page">Payments<\/a>/);
       assert.doesNotMatch(page, /name="agree"/);
       assert.doesNotMatch(page, /id="page-link"/);

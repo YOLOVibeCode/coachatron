@@ -145,11 +145,11 @@ test('money screen shows correct summaries after various bookings', async () => 
     assert.equal(moneyRes.status, 200);
 
     const htmlText = await moneyRes.text();
-    assert.ok(htmlText.includes('This week'));
-    assert.ok(htmlText.includes('Sessions booked:'));
+    assert.match(htmlText, /<h2>This week <span class="muted">· /);
+    assert.match(htmlText, /money-card-hero-label">You receive, after fees/);
+    assert.match(htmlText, /<div class="meta"><span>Paid by clients<\/span><span>\$105\.00<\/span><\/div>/);
+    assert.match(htmlText, /<div class="meta"><span>Sessions booked<\/span><span>3 · \$105\.00<\/span><\/div>/);
     assert.ok(htmlText.includes('$105.00')); // 3 x $35
-    assert.ok(htmlText.includes('Paid by clients:'));
-    assert.ok(htmlText.includes('You receive, after fees:'));
     assert.ok(htmlText.includes('Session credits held by clients'));
     assert.ok(htmlText.includes('<p><strong>9</strong></p>'));
     assert.ok(htmlText.includes('If every spot next week is booked'));
