@@ -398,7 +398,10 @@ inside existing screens or have no screen.)*
   (`/app/money/download/payments.csv`, `.../bookings.csv`), RFC 4180 with a
   byte-order mark and a formula guard, at most 50,000 rows and 20 downloads
   an hour per coach. Totals match Money for the same range. Coachatron's fee
-  appears only where the app holds the actual fee.
+  is not in either file: a fee is recorded for each payment (`payment_fee`,
+  §9.6), but only for a checkout the app asked the relay for is it the fee
+  the relay answered. For a signed buy link it is worked out from the
+  standard rate.
 
 ### 8.3 Slice 3 — only if pulled
 

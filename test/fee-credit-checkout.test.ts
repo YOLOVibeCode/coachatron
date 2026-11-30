@@ -602,6 +602,63 @@ test('a second tap on the same purchase goes back to the same checkout with no s
   });
 });
 
+test("a checkout is offered again only while the coach's payment account is in the mode it was made in", async () => {
+  await scene(CREDIT, async ({ relay, db, base }) => {
+    const seed = await payableCoach(db, relay, { creditCents: 500 });
+    await rateReading(db);
+    const key = await startBooking(base, seed);
+    const inTest = hostedRef(await tap(base, seed, key), relay);
+    assert.equal(relay.charges[0].modeHeader, 'test');
+
+    // The relay now reports the account as a live one. The second tap on the
+    // same purchase does not go back to the test checkout: a new one is
+    // asked for, in live mode.
+    await db.query('update coach_payments set test_mode = false where coach_id = $1', [seed.coach.id]);
+    const inLive = hostedRef(await tap(base, seed, key), relay);
+    assert.notEqual(inLive, inTest);
+    assert.equal(relay.charges.length, 2, 'a second call to the relay');
+    assert.equal(relay.charges[1].modeHeader, 'live');
+    assert.equal(relay.charges[1].userId, relay.charges[0].userId, 'for the same purchase');
+    const rows = (await feeCheckouts(db)).slice(1);
+    assert.deepEqual(
+      rows.map((r) => [r.live, r.checked, r.checkout_ref]),
+      [
+        [false, true, inTest],
+        [true, true, inLive],
+      ],
+    );
+
+    // Each is offered again while the account is in its mode, with no call.
+    assert.equal(hostedRef(await tap(base, seed, key), relay), inLive);
+    await db.query('update coach_payments set test_mode = true where coach_id = $1', [seed.coach.id]);
+    assert.equal(hostedRef(await tap(base, seed, key), relay), inTest);
+    assert.equal(relay.charges.length, 2);
+  });
+});
+
+test('fee credit too small to lower an amount leaves the signed buy link: nothing is reserved, asked or counted', async () => {
+  await scene(CREDIT, async ({ relay, db, base }) => {
+    const seed = await payableCoach(db, relay, { creditCents: 2 });
+    const packageId = await seedPackage(db, seed.coach.id, 10, 30000);
+    await rateReading(db);
+    const key = await startBooking(base, seed);
+    // $300.00: one basis point is 3 cents, so 2 cents cannot come off.
+    assert.equal(planFeeCheckout(30000, 2), null);
+    assertBuyLink(await tap(base, seed, key, { mode: 'package', package_id: String(packageId) }), 'nothing can come off');
+    assert.equal(relay.charges.length, 0, 'the relay is not asked');
+    assert.equal((await feeCheckouts(db)).filter((r) => r.coach_id === seed.coach.id).length, 0, 'no row is made');
+    const counted = await db.query("select 1 from request_limit where bucket like 'fee-checkout-%'");
+    assert.equal(counted.rows.length, 0, 'and the tap is not counted against the address');
+    assert.equal(await usable(db, seed.coach.id), 2);
+
+    // The same 2 cents do come off the coach's $35.00 session.
+    assert.deepEqual(planFeeCheckout(3500, 2), { fullFeeCents: 175, feeBps: 495, feeCents: 173, useCents: 2 });
+    hostedRef(await tap(base, seed, key, { mode: 'dropin' }), relay);
+    assert.deepEqual([relay.charges[0].feeBps, relay.charges[0].feeCents], [495, 173]);
+    assert.equal(await usable(db, seed.coach.id), 0);
+  });
+});
+
 test('a drop-in tap followed by a package tap opens the package\'s own checkout, and each is reused only for itself', async () => {
   await scene(CREDIT, async ({ relay, db, base }) => {
     const seed = await payableCoach(db, relay, { creditCents: 5000 });
@@ -955,6 +1012,10 @@ test('an answer with the wrong fee, amount, mode or ref shape falls back to the 
       assert.equal(row.checked, false, what);
       assert.equal(row.use_cents, 174, what);
       assert.notEqual(row.answered_at, null, what);
+      // The fee the relay answered is kept whatever the check says: it is
+      // what a person reads after the alert, and what a payment made
+      // through this checkout is recorded with.
+      assert.equal(row.fee_cents, what === 'fee' ? 116 : what === 'no fee' ? null : 1, what);
       // The refs are kept when they are refs, so a payment through it can still be matched.
       assert.equal(row.checkout_ref, check === 'ref' ? null : call.checkoutRef, what);
       assert.equal(row.order_ref, call.orderRef, what);
@@ -1250,11 +1311,180 @@ test('a paid event that names no checkout: the standard rate when the booking ha
     row = (await feeCheckouts(db)).find((r) => r.checkout_ref === ref)!;
     assert.deepEqual([fee?.fee_cents, fee?.fee_source, fee?.fee_checkout_id], [115, 'checkout', row.id]);
     assert.deepEqual([row.status, row.payment_ref], ['spent', 'ns_pay_unsure']);
+  });
+});
 
-    // Another coach's checkout is never matched, and a record that is not unknown is not rewritten.
-    await postStorePaid(base, { userId: plainUser, amountCents: 3500, paymentId: 'ns_pay_bare', checkoutId: charge.checkoutRef, orderId: null, eventId: 'rel_evt_bare_2', sellerKey: plain.coach.handle });
-    assert.deepEqual([(await paymentFee(db, 'ns_pay_bare'))?.fee_cents, (await paymentFee(db, 'ns_pay_bare'))?.fee_source], [175, 'rate']);
-    assert.equal((await feeCheckouts(db)).filter((r) => r.payment_ref === 'ns_pay_bare').length, 0);
+test('a paid event that names no checkout is recorded as unknown only when its own booking has an answered lower-fee checkout nobody has paid', async (t) => {
+  quiet(t);
+  await scene({ ...CREDIT, ...SLACK }, async ({ relay, db, base, alerts }) => {
+    const seed = await payableCoach(db, relay, { creditCents: 60, capacity: 12 });
+    /** A paid event for this purchase that carries neither a checkout ref nor an order ref. */
+    const bare = (userId: string, paymentId: string) => postStorePaid(base, { userId, amountCents: 3500, paymentId, checkoutId: null, orderId: null });
+    const recorded = async (paymentId: string) => {
+      const fee = await paymentFee(db, paymentId);
+      return [fee?.amount_cents, fee?.fee_cents, fee?.fee_source, fee?.fee_checkout_id];
+    };
+    const atTheStandardRate = [3500, 175, 'rate', null];
+    const unmatchedAlerts = async () => {
+      await alertsSettled();
+      return alerts.filter((text) => text.includes('fee_checkout_unmatched'));
+    };
+
+    // 1. The booking's only checkout is the rate reading. It asks for no fee
+    // of its own, so it is not a lower-fee checkout the parent may have paid.
+    const first = await startBooking(base, seed);
+    hostedRef(await tap(base, seed, first), relay);
+    assert.equal(relay.charges[0].feeBps, undefined, 'the reading');
+    await alertsFromHere(alerts);
+    assert.equal((await bare(relay.charges[0].userId, 'ns_pay_bare_reading')).status, 200);
+    assert.deepEqual(await recorded('ns_pay_bare_reading'), atTheStandardRate);
+    assert.deepEqual(await unmatchedAlerts(), []);
+    assert.equal((await feeCheckouts(db))[0].status, 'held', 'the reading is not marked paid: the event did not name it');
+
+    // 2. The relay never answered the booking's lower-fee row with a
+    // checkout, so the parent cannot have paid through one.
+    const second = await startBooking(base, seed);
+    relay.chargeNext = { status: 503, code: 'UNAVAILABLE' };
+    const link = await tap(base, seed, second);
+    assertBuyLink(link, 'a 503');
+    let rows = await feeCheckouts(db);
+    assert.deepEqual([rows[1].fee_bps, rows[1].checkout_ref, rows[1].status], [329, null, 'held']);
+    await alertsFromHere(alerts);
+    assert.equal((await bare(buyerFromLocation(link), 'ns_pay_bare_no_checkout')).status, 200);
+    assert.deepEqual(await recorded('ns_pay_bare_no_checkout'), atTheStandardRate);
+    assert.deepEqual(await unmatchedAlerts(), []);
+
+    // 3. The booking's lower-fee checkout is already paid: a second payment
+    // for the same booking cannot be that checkout again.
+    await grantFeeCredit(db, seed.coach.id, 60);
+    const third = await startBooking(base, seed);
+    hostedRef(await tap(base, seed, third), relay);
+    assert.equal((await payHosted(base, relay, 'ns_pay_third_checkout')).status, 200);
+    rows = await feeCheckouts(db);
+    assert.deepEqual([rows[2].fee_bps, rows[2].status, rows[2].payment_ref], [329, 'spent', 'ns_pay_third_checkout']);
+    await alertsFromHere(alerts);
+    assert.equal((await bare(relay.charges.at(-1)!.userId, 'ns_pay_third_again')).status, 200);
+    assert.deepEqual(await recorded('ns_pay_third_again'), atTheStandardRate);
+    assert.deepEqual(await unmatchedAlerts(), []);
+
+    // 4. Another booking of the same coach has a lower-fee checkout open;
+    // this one has none.
+    await grantFeeCredit(db, seed.coach.id, 60);
+    const open = await startBooking(base, seed);
+    const openRef = hostedRef(await tap(base, seed, open), relay);
+    const openCharge = relay.charges.at(-1)!;
+    const fourth = await startBooking(base, seed);
+    const fourthLink = await tap(base, seed, fourth);
+    assertBuyLink(fourthLink, 'nothing left to use');
+    await alertsFromHere(alerts);
+    assert.equal((await bare(buyerFromLocation(fourthLink), 'ns_pay_bare_other_booking')).status, 200);
+    assert.deepEqual(await recorded('ns_pay_bare_other_booking'), atTheStandardRate);
+    assert.deepEqual(await unmatchedAlerts(), []);
+    assert.equal((await bookingByKey(db, fourth)).status, 'booked');
+
+    // The booking that does have one open, answered and unpaid: nobody can say.
+    await alertsFromHere(alerts);
+    assert.equal((await bare(openCharge.userId, 'ns_pay_bare_open')).status, 200);
+    assert.deepEqual(await recorded('ns_pay_bare_open'), [3500, null, 'unknown', null]);
+    const openRow = (await feeCheckouts(db)).find((r) => r.checkout_ref === openRef)!;
+    assert.deepEqual([openRow.status, openRow.payment_ref], ['held', null]);
+    assert.deepEqual(await unmatchedAlerts(), ['Coachatron fee_checkout_unmatched']);
+  });
+});
+
+test("a paid event never settles another coach's checkout, a fee already recorded is not rewritten, and an unknown one stays unknown until an event names its checkout", async (t) => {
+  quiet(t);
+  await scene(CREDIT, async ({ relay, db, base }) => {
+    const seed = await payableCoach(db, relay, { creditCents: 60, capacity: 6 });
+    await rateReading(db);
+    const key = await startBooking(base, seed);
+    const ref = hostedRef(await tap(base, seed, key), relay);
+    const charge = relay.charges.at(-1)!;
+    const ownRow = async () => (await feeCheckouts(db)).find((r) => r.checkout_ref === ref)!;
+    const recorded = async (paymentId: string) => {
+      const fee = await paymentFee(db, paymentId);
+      return [fee?.coach_id, fee?.amount_cents, fee?.fee_cents, fee?.fee_source, fee?.fee_checkout_id];
+    };
+
+    // Another coach's payment arrives naming this coach's unpaid checkout,
+    // by both of its refs. It is recorded for the coach who was paid, at the
+    // standard rate, and the reservation it named is left as it was.
+    const other = await payableCoach(db, relay);
+    const otherKey = await startBooking(base, other);
+    const otherUser = buyerFromLocation(await tap(base, other, otherKey));
+    const theirs = await postStorePaid(base, { userId: otherUser, amountCents: 3500, paymentId: 'ns_pay_theirs', checkoutId: ref, orderId: charge.orderRef, sellerKey: other.coach.handle });
+    assert.equal(theirs.status, 200);
+    assert.equal((await bookingByKey(db, otherKey)).status, 'booked');
+    assert.deepEqual(await recorded('ns_pay_theirs'), [other.coach.id, 3500, 175, 'rate', null]);
+    let row = await ownRow();
+    assert.deepEqual([row.status, row.payment_ref, row.settled_at], ['held', null, null], "the other coach's payment did not spend it");
+    assert.equal(await usable(db, seed.coach.id), 0, 'the 60 cents are still reserved, not spent');
+
+    // The parent pays this coach through a signed buy link instead: the
+    // fee is recorded at the standard rate. A later event for the same
+    // payment that names the coach's own checkout does not rewrite it.
+    const link = { userId: charge.userId, amountCents: 3500, paymentId: 'ns_pay_by_link' };
+    assert.equal((await postStorePaid(base, { ...link, checkoutId: 'ns_chk_fromthebuylink02', orderId: 'ns_ord_fromthebuylink02' })).status, 200);
+    assert.deepEqual(await recorded('ns_pay_by_link'), [seed.coach.id, 3500, 175, 'rate', null]);
+    const first = await paymentFee(db, 'ns_pay_by_link');
+    assert.equal((await postStorePaid(base, { ...link, checkoutId: ref, orderId: charge.orderRef, eventId: 'rel_evt_by_link_2' })).status, 200);
+    assert.deepEqual(await recorded('ns_pay_by_link'), [seed.coach.id, 3500, 175, 'rate', null], 'written once');
+    assert.equal(String((await paymentFee(db, 'ns_pay_by_link'))?.credit_decided_at), String(first?.credit_decided_at));
+    // The checkout that event named is marked paid, as for any event that names one.
+    row = await ownRow();
+    assert.deepEqual([row.status, row.payment_ref], ['spent', 'ns_pay_by_link']);
+
+    // A record saved as unknown is completed only by an event that names a
+    // checkout of the app's own: one that names another checkout, or none
+    // again, leaves it unknown.
+    await grantFeeCredit(db, seed.coach.id, 60);
+    const next = await startBooking(base, seed);
+    const nextRef = hostedRef(await tap(base, seed, next), relay);
+    const nextCharge = relay.charges.at(-1)!;
+    const unsure = { userId: nextCharge.userId, amountCents: 3500, paymentId: 'ns_pay_still_unsure' };
+    assert.equal((await postStorePaid(base, { ...unsure, checkoutId: null, orderId: null })).status, 200);
+    assert.deepEqual(await recorded('ns_pay_still_unsure'), [seed.coach.id, 3500, null, 'unknown', null]);
+    assert.equal((await postStorePaid(base, { ...unsure, checkoutId: 'ns_chk_notoneofours001', orderId: 'ns_ord_notoneofours001', eventId: 'rel_evt_unsure_other' })).status, 200);
+    assert.deepEqual(await recorded('ns_pay_still_unsure'), [seed.coach.id, 3500, null, 'unknown', null], 'not turned into the standard rate');
+    assert.equal((await postStorePaid(base, { ...unsure, checkoutId: null, orderId: null, eventId: 'rel_evt_unsure_bare' })).status, 200);
+    assert.deepEqual(await recorded('ns_pay_still_unsure'), [seed.coach.id, 3500, null, 'unknown', null]);
+    const nextRow = (await feeCheckouts(db)).find((r) => r.checkout_ref === nextRef)!;
+    assert.deepEqual([nextRow.status, nextRow.payment_ref], ['held', null], 'and nothing is marked paid');
+    // Until one names it.
+    assert.equal((await postStorePaid(base, { ...unsure, checkoutId: nextRef, orderId: nextCharge.orderRef, eventId: 'rel_evt_unsure_named' })).status, 200);
+    assert.deepEqual(await recorded('ns_pay_still_unsure'), [seed.coach.id, 3500, 115, 'checkout', nextRow.id]);
+  });
+});
+
+test('the fee a paid event carries is never read: a signed buy link is recorded at the standard rate and a lower-fee checkout at the fee the relay answered for it', async () => {
+  await scene(CREDIT, async ({ relay, db, base }) => {
+    const seed = await payableCoach(db, relay, { creditCents: 60, capacity: 4 });
+    await rateReading(db);
+    // The relay sends no fee on a paid event today. Were it to send one, the record would not follow it.
+    const plain = await payableCoach(db, relay);
+    const plainKey = await startBooking(base, plain);
+    const plainUser = buyerFromLocation(await tap(base, plain, plainKey));
+    assert.equal((await postStorePaid(base, { userId: plainUser, amountCents: 3500, paymentId: 'ns_pay_fee_link', sellerKey: plain.coach.handle, feeCents: 999 })).status, 200);
+    const byLink = await paymentFee(db, 'ns_pay_fee_link');
+    assert.deepEqual([byLink?.fee_cents, byLink?.fee_source], [175, 'rate']);
+
+    const key = await startBooking(base, seed);
+    hostedRef(await tap(base, seed, key), relay);
+    const charge = relay.charges.at(-1)!;
+    const paid = await postStorePaid(base, {
+      userId: charge.userId,
+      amountCents: 3500,
+      paymentId: 'ns_pay_fee_checkout',
+      checkoutId: charge.checkoutRef,
+      orderId: charge.orderRef,
+      sellerKey: charge.sellerKey,
+      feeCents: 999,
+    });
+    assert.equal(paid.status, 200);
+    const byCheckout = await paymentFee(db, 'ns_pay_fee_checkout');
+    assert.deepEqual([byCheckout?.fee_cents, byCheckout?.fee_source], [115, 'checkout']);
+    assert.equal((await bookingByKey(db, key)).status, 'booked');
+    assert.equal((await db.query('select 1 from payment_fee where fee_cents = 999')).rows.length, 0);
   });
 });
 
@@ -1418,54 +1648,64 @@ test('while spending is paused a checkout under $20 is never the new reading', a
   });
 });
 
-test('the rate guard reads the clock it is given: 30 days, 24 hours and 23 hours are counted from the time passed in', async () => {
-  await scene(CREDIT, async ({ relay, db, base }) => {
-    const seed = await payableCoach(db, relay, { creditCents: 100_000 });
-    const key = await startBooking(base, seed, { contact_email: 'clock@example.com' });
-    const booking = await bookingByKey(db, key);
-    const request = (mode: 'dropin' | 'package', amountCents: number, itemId?: number): FeeCheckoutRequest => ({
-      coachId: seed.coach.id,
-      seller: seed.coach.handle,
-      amountCents,
-      bookingId: booking.id,
-      checkoutToken: key,
-      mode,
-      itemId,
-      email: 'clock@example.com',
-      handle: seed.coach.handle,
-      description: 'Goalkeeper Group',
-      clientKey: 'test-address',
+test('the rate guard reads the clock it is given: 30 days, 24 hours and 23 hours are counted from the time passed in, whatever day the test runs on', async () => {
+  // A time long past and one far ahead: everything below is counted from
+  // it, the fee credit included, so nothing depends on today's date.
+  for (const start of ['2021-03-01T12:00:00Z', '2041-03-01T12:00:00Z']) {
+    await scene(CREDIT, async ({ relay, db, base }) => {
+      const t0 = new Date(start);
+      const at = (ms: number) => new Date(t0.getTime() + ms);
+      const seed = await payableCoach(db, relay);
+      await grantFeeCredit(db, seed.coach.id, 100_000, { usableAt: at(-HOUR_MS) });
+      const key = await startBooking(base, seed, { contact_email: 'clock@example.com' });
+      const booking = await bookingByKey(db, key);
+      const request = (mode: 'dropin' | 'package', amountCents: number, itemId?: number): FeeCheckoutRequest => ({
+        coachId: seed.coach.id,
+        seller: seed.coach.handle,
+        amountCents,
+        bookingId: booking.id,
+        checkoutToken: key,
+        mode,
+        itemId,
+        email: 'clock@example.com',
+        handle: seed.coach.handle,
+        description: 'Goalkeeper Group',
+        clientKey: 'test-address',
+      });
+
+      // The credit cannot be used before its time, on the clock given.
+      assert.equal(await availableFeeCredit(db, seed.coach.id, at(-HOUR_MS - 1000)), 0);
+      assert.equal(await feeCreditCheckoutUrl(db, request('dropin', 3500), at(-HOUR_MS - 1000)), null);
+      assert.equal(relay.charges.length, 0);
+
+      // The reading, at t0.
+      const reading = await feeCreditCheckoutUrl(db, request('dropin', 3500), t0);
+      assert.match(reading ?? '', HOSTED_PAGE, start);
+      assert.equal(relay.charges[0].feeBps, undefined);
+      const rows = await feeCheckouts(db);
+      assert.equal(new Date(rows[0].created_at).toISOString(), t0.toISOString());
+      assert.equal(new Date(rows[0].answered_at!).toISOString(), t0.toISOString());
+      assert.equal(new Date(rows[0].held_until).toISOString(), at(30 * HOUR_MS).toISOString());
+
+      // Reused up to 23 hours, then not.
+      assert.equal(await feeCreditCheckoutUrl(db, request('dropin', 3500), at(23 * HOUR_MS - 1000)), reading);
+      assert.equal(relay.charges.length, 1);
+      // Confirmed for 30 days: another purchase is reduced on day 30, and is a new reading after it.
+      const reduced = await feeCreditCheckoutUrl(db, request('package', 30000, 1), at(30 * DAY_MS));
+      assert.match(reduced ?? '', HOSTED_PAGE);
+      assert.equal(relay.charges[1].feeBps, 1, 'a fee of 3 cents on $300.00');
+      assert.equal(relay.charges[1].userId, buyerRef(booking.id, 'package', 1, 30000));
+      const stale = await feeCreditCheckoutUrl(db, request('package', 30000, 2), at(30 * DAY_MS + 1000));
+      assert.match(stale ?? '', HOSTED_PAGE);
+      assert.equal(relay.charges[2].feeBps, undefined, 'the reading at t0 is too old now');
+      // The booking has had its three.
+      assert.equal(await feeCreditCheckoutUrl(db, request('package', 30000, 3), at(30 * DAY_MS + 2000)), null);
+      assert.equal(relay.charges.length, 3);
+      // What is reserved at each moment: the $14.97 from the second, for 30 hours.
+      assert.equal(await availableFeeCredit(db, seed.coach.id, at(30 * DAY_MS + 30 * HOUR_MS - 1000)), 100_000 - 1497);
+      assert.equal(await availableFeeCredit(db, seed.coach.id, at(30 * DAY_MS + 30 * HOUR_MS)), 100_000);
     });
-    const t0 = new Date('2027-03-01T12:00:00Z');
-    const at = (ms: number) => new Date(t0.getTime() + ms);
-
-    // The reading, at t0.
-    const reading = await feeCreditCheckoutUrl(db, request('dropin', 3500), t0);
-    assert.match(reading ?? '', HOSTED_PAGE);
-    assert.equal(relay.charges[0].feeBps, undefined);
-    const rows = await feeCheckouts(db);
-    assert.equal(new Date(rows[0].created_at).toISOString(), t0.toISOString());
-    assert.equal(new Date(rows[0].answered_at!).toISOString(), t0.toISOString());
-    assert.equal(new Date(rows[0].held_until).toISOString(), at(30 * HOUR_MS).toISOString());
-
-    // Reused up to 23 hours, then not.
-    assert.equal(await feeCreditCheckoutUrl(db, request('dropin', 3500), at(23 * HOUR_MS - 1000)), reading);
-    assert.equal(relay.charges.length, 1);
-    // Confirmed for 30 days: another purchase is reduced on day 30, and is a new reading after it.
-    const reduced = await feeCreditCheckoutUrl(db, request('package', 30000, 1), at(30 * DAY_MS));
-    assert.match(reduced ?? '', HOSTED_PAGE);
-    assert.equal(relay.charges[1].feeBps, 1, 'a fee of 3 cents on $300.00');
-    assert.equal(relay.charges[1].userId, buyerRef(booking.id, 'package', 1, 30000));
-    const stale = await feeCreditCheckoutUrl(db, request('package', 30000, 2), at(30 * DAY_MS + 1000));
-    assert.match(stale ?? '', HOSTED_PAGE);
-    assert.equal(relay.charges[2].feeBps, undefined, 'the reading at t0 is too old now');
-    // The booking has had its three.
-    assert.equal(await feeCreditCheckoutUrl(db, request('package', 30000, 3), at(30 * DAY_MS + 2000)), null);
-    assert.equal(relay.charges.length, 3);
-    // What is reserved at each moment: the $14.97 from the second, for 30 hours.
-    assert.equal(await availableFeeCredit(db, seed.coach.id, at(30 * DAY_MS + 30 * HOUR_MS - 1000)), 100_000 - 1497);
-    assert.equal(await availableFeeCredit(db, seed.coach.id, at(30 * DAY_MS + 30 * HOUR_MS)), 100_000);
-  });
+  }
 });
 
 // ---- What a coach can use ----
@@ -1808,6 +2048,49 @@ test('the tick repair settles a payment for several children, a kept payment and
   });
 });
 
+test('the tick repair does not guess either: a payment that named no checkout, for a booking with an answered lower-fee checkout, is recorded as unknown', async (t) => {
+  quiet(t);
+  await scene({ ...CREDIT, ...SLACK }, async ({ relay, db, base, alerts }) => {
+    const seed = await payableCoach(db, relay, { creditCents: 60 });
+    await rateReading(db);
+    const key = await startBooking(base, seed);
+    const ref = hostedRef(await tap(base, seed, key), relay);
+    const charge = relay.charges.at(-1)!;
+
+    // The fee record cannot be written when the event arrives.
+    const query = db.query.bind(db);
+    const transaction = db.transaction!.bind(db);
+    let refuse = true;
+    const refusing = (run: DbClient['query']) =>
+      (async (sql: string, params?: unknown[]) => {
+        if (refuse && /payment_fee/.test(sql)) throw new Error('database unavailable');
+        return run(sql, params);
+      }) as DbClient['query'];
+    db.query = refusing(query);
+    db.transaction = <T>(fn: (tx: DbClient) => Promise<T>) => transaction((tx) => fn({ query: refusing(tx.query.bind(tx)) }));
+    const paid = await postStorePaid(base, { userId: charge.userId, amountCents: 3500, paymentId: 'ns_pay_bare_unrecorded', checkoutId: null, orderId: null });
+    assert.equal(paid.status, 200);
+    refuse = false;
+    assert.equal((await bookingByKey(db, key)).status, 'booked');
+    assert.equal(await paymentFee(db, 'ns_pay_bare_unrecorded'), null);
+    const receipt = (await db.query('select checkout_ref, order_ref, mode, from_payment_id from payment_receipt where payment_ref = $1', ['ns_pay_bare_unrecorded'])).rows[0];
+    assert.deepEqual(receipt, { checkout_ref: null, order_ref: null, mode: 'test', from_payment_id: true });
+
+    // The tick settles it as the event would have: the booking it paid for
+    // has a lower-fee checkout that may be the one, so the fee is not
+    // worked out from the standard rate.
+    await alertsFromHere(alerts);
+    assert.equal(await repairPaymentFees(db, new Date()), 1);
+    const fee = await paymentFee(db, 'ns_pay_bare_unrecorded');
+    assert.deepEqual([fee?.coach_id, fee?.amount_cents, fee?.fee_cents, fee?.fee_source, fee?.fee_checkout_id], [seed.coach.id, 3500, null, 'unknown', null]);
+    const row = (await feeCheckouts(db)).find((r) => r.checkout_ref === ref)!;
+    assert.deepEqual([row.status, row.payment_ref], ['held', null], 'nothing is marked spent');
+    await alertsSettled();
+    assert.deepEqual(alerts, ['Coachatron fee_checkout_unmatched']);
+    assert.equal(await repairPaymentFees(db, new Date()), 0, 'a record that says unknown is a record: it is not looked at again');
+  });
+});
+
 test('the tick repair leaves alone a receipt from before this code, one older than 7 days, and one whose coach cannot be found; on an empty database it does nothing', async () => {
   const empty = await freshDb();
   assert.equal(await repairPaymentFees(empty, new Date()), 0);
@@ -1983,6 +2266,59 @@ test('Payments counts what came off a payment once however many children it paid
   });
 });
 
+test('what came off a fee is on Payments only while its payment is counted in "Paid by clients": not once the booking reads refunded, whatever became of the refund', async (t) => {
+  quiet(t);
+  await scene(CREDIT, async ({ relay, db, base }) => {
+    const seed = await payableCoach(db, relay, { creditCents: 60, capacity: 6 });
+    await rateReading(db);
+    const cookie = await coachCookie(db, seed.coach.id);
+    const key = await startBooking(base, seed);
+    hostedRef(await tap(base, seed, key), relay);
+    assert.equal((await payHosted(base, relay, 'ns_pay_counted')).status, 200);
+    const booking = await bookingByKey(db, key);
+    await intoThisWeek(db, seed);
+    const week = async () => {
+      const summary = await summarizeMoney(db, seed.coach.id, new Date());
+      return [summary.collectedThisWeekCents, summary.feeReducedThisWeekCents];
+    };
+    assert.deepEqual(await week(), [3500, 60]);
+    assert.match(readable(await paymentsHtml(base, cookie)), /Includes \$0\.60 off Coachatron's fee\./);
+
+    // The coach refunds it and the refund goes through: the booking reads
+    // refunded and the payment is out of the week.
+    const sent = await postForm(base, '/app/payments/refund', cookie, { target: `b${booking.id}` });
+    assert.equal(sent.status, 303);
+    assert.equal((await bookingByKey(db, key)).status, 'refunded');
+    assert.deepEqual(await week(), [0, 0]);
+
+    // Then the refund fails after all. The booking still reads refunded and
+    // the payment is still not in "Paid by clients", so what came off its
+    // fee is not added to the figure either, and no line says it was.
+    const refundId = relay.refunds[0].refundRef;
+    const failed = await postPaymentEvent(base, { type: 'marketplace.purchase.refund_failed', paymentId: 'ns_pay_counted', refundId, amountCents: 3500, sellerKey: seed.coach.handle });
+    assert.equal(failed.status, 200);
+    assert.deepEqual((await db.query("select status from refund where payment_ref = 'ns_pay_counted'")).rows, [{ status: 'failed' }]);
+    assert.equal((await bookingByKey(db, key)).status, 'refunded');
+    assert.deepEqual(await week(), [0, 0]);
+    const page = readable(await paymentsHtml(base, cookie));
+    assert.match(page, /<p class="money-figure">\$0\.00<\/p>\n {10}<div class="meta"><span>Paid by clients<\/span><span>\$0\.00<\/span><\/div>/);
+    assert.doesNotMatch(page, /off Coachatron's fee|up to 5%/);
+    // The fee credit itself reads the refund, not the booking: spent again.
+    assert.equal(await usable(db, seed.coach.id), 0);
+
+    // The same for a cancelled booking whose payment did not stay with the coach.
+    await db.query("delete from refund where payment_ref = 'ns_pay_counted'");
+    await db.query("update booking set status = 'cancelled' where id = $1", [booking.id]);
+    await db.query("insert into refund (coach_id, payment_ref, status) values ($1, 'ns_pay_counted', 'requested')", [seed.coach.id]);
+    assert.deepEqual(await week(), [0, 0]);
+    assert.doesNotMatch(readable(await paymentsHtml(base, cookie)), /off Coachatron's fee|up to 5%/);
+    // A late cancel leaves the payment with the coach: it is back in the
+    // week, and what came off its fee with it.
+    await db.query('update booking set late_cancel = true where id = $1', [booking.id]);
+    assert.deepEqual(await week(), [3500, 60]);
+  });
+});
+
 test('with no payment at a lower fee the Payments page is byte for byte the same, whatever fee rows exist', async () => {
   // The switch is unset throughout: the screens read what is recorded.
   await scene({ ...CREDIT, COACH_INVITE_LINKS: undefined }, async ({ relay, db, base }) => {
@@ -2079,8 +2415,23 @@ test("the Pricing screen's note on refunds names 5% unless a payment that stands
     const standard = "The full payment returns to the client's card, including Coachatron's 5% fee. The card company keeps its own processing fee.</p>";
     const lowered = "The full payment returns to the client's card, including Coachatron's fee. The card company keeps its own processing fee.</p>";
     assert.doesNotMatch(lowered, NOT_SAID);
-    const pricing = async () => (await fetch(`${base}/app/pricing?edit_policy=1`, { headers: { cookie } })).text();
+    const pricingFor = async (as: string) => (await fetch(`${base}/app/pricing?edit_policy=1`, { headers: { cookie: as } })).text();
+    const pricing = () => pricingFor(cookie);
     assert.ok((await pricing()).includes(standard), 'the words as they were, apostrophes and all');
+
+    // Another coach was paid at a lower fee. That changes their note, not this coach's.
+    const other = await payableCoach(db, relay);
+    const theirs = await seedBookedSession(db, other.sessionId, 'Sam', '+15550001111');
+    await db.query("update booking set charge_id = 'ns_pay_policy_theirs', gross_cents = 3500 where id = $1", [theirs]);
+    await db.query(
+      `insert into fee_checkout (coach_id, booking_id, buyer_ref, amount_cents, full_fee_cents, fee_bps, fee_cents, use_cents, status, idem_key, live, held_until, payment_ref)
+       values ($1, $2, 'booking:1:dropin:amt3500', 3500, 175, 329, 115, 60, 'spent', 'k-policy-theirs', false, now(), 'ns_pay_policy_theirs')`,
+      [other.coach.id, theirs],
+    );
+    assert.ok((await pricingFor(await coachCookie(db, other.coach.id))).includes(lowered), "the other coach's own note");
+    const mine = await pricing();
+    assert.ok(mine.includes(standard), "this coach's note still names 5%");
+    assert.ok(!mine.includes(lowered));
 
     // A payment through the rate reading was charged the standard fee: nothing changes.
     hostedRef(await tap(base, seed, await startBooking(base, seed)), relay);
@@ -2089,7 +2440,7 @@ test("the Pricing screen's note on refunds names 5% unless a payment that stands
     // Nor does a reservation that nobody has paid.
     const key = await startBooking(base, seed);
     hostedRef(await tap(base, seed, key), relay);
-    assert.equal((await feeCheckouts(db))[1].use_cents, 60);
+    assert.equal((await feeCheckouts(db)).at(-1)!.use_cents, 60);
     assert.ok((await pricing()).includes(standard));
     // A payment at a lower fee does.
     assert.equal((await payHosted(base, relay, 'ns_pay_policy')).status, 200);
