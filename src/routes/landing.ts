@@ -304,7 +304,7 @@ landingRouter.get('/start/:token', async (req, res) => {
     res.status(410).send(gonePage());
     return;
   }
-  res.status(200).send(renderStartForm(token, {}, undefined, inviteNotice(await visitorInvite(req))));
+  res.status(200).send(renderStartForm(token, {}, undefined, inviteNotice(await visitorInvite(req), { start: token })));
 });
 
 landingRouter.post('/start/:token', async (req, res) => {
@@ -322,7 +322,7 @@ landingRouter.post('/start/:token', async (req, res) => {
   // A coach's invite link this person opened, if it still works. A coach
   // who already has an account needs none.
   const invite = existing ? null : await visitorInvite(req);
-  const notice = inviteNotice(invite);
+  const notice = inviteNotice(invite, { start: token });
   if (!existing && !name) {
     res.status(422).send(renderStartForm(token, { name, email, tz }, 'Enter your name.', notice));
     return;

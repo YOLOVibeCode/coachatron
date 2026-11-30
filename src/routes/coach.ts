@@ -743,7 +743,7 @@ coachRouter.get('/signin/confirm-phone', async (req, res) => {
     res.redirect(303, '/signin/profile');
     return;
   }
-  res.status(200).send(renderConfirmPhoneForm(pending, {}, undefined, inviteNotice(await visitorInvite(req))));
+  res.status(200).send(renderConfirmPhoneForm(pending, {}, undefined, inviteNotice(await visitorInvite(req), 'confirm')));
 });
 
 coachRouter.post('/signin/confirm-phone', async (req, res) => {
@@ -755,7 +755,7 @@ coachRouter.post('/signin/confirm-phone', async (req, res) => {
   const code = field(req.body, 'code');
   const db = getDb();
   const invite = await visitorInvite(req);
-  const notice = inviteNotice(invite);
+  const notice = inviteNotice(invite, 'confirm');
   const phoneContact: Contact = { kind: 'phone', phone: pending.confirmPhone };
   if (!(await takeCodeCheck(db, req, phoneContact))) {
     res.status(429).send(renderConfirmPhoneForm(pending, { code }, TOO_MANY_TRIES, notice));
@@ -810,7 +810,7 @@ coachRouter.get('/signin/profile', async (req, res) => {
     res.redirect(303, '/signin');
     return;
   }
-  res.status(200).send(renderProfileForm(pending, {}, undefined, inviteNotice(await visitorInvite(req))));
+  res.status(200).send(renderProfileForm(pending, {}, undefined, inviteNotice(await visitorInvite(req), 'profile')));
 });
 
 async function attachPrimaryToExisting(
@@ -836,7 +836,7 @@ coachRouter.post('/signin/profile', async (req, res) => {
   // A coach's invite link this person opened, if it still works.
   const invite = await visitorInvite(req);
   const again = (status: number, error: string) => {
-    res.status(status).send(renderProfileForm(pending, values, error, inviteNotice(invite)));
+    res.status(status).send(renderProfileForm(pending, values, error, inviteNotice(invite, 'profile')));
   };
 
   if (!name) {

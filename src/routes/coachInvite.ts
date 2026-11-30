@@ -22,6 +22,7 @@ import {
 } from '../domain/invites.js';
 import { appBaseUrl } from '../domain/payments.js';
 import { clientKey, takeRequest } from '../domain/requestLimits.js';
+import { isStartToken } from '../domain/startLink.js';
 import { clearCookie, parseCookies, serializeCookie } from '../lib/cookies.js';
 import { html, page, raw, type SafeHtml } from '../lib/html.js';
 
@@ -44,6 +45,36 @@ export function inviteLinkUrl(code: string): string {
 /** Signs a person up without the invite they hold: it clears the cookie. */
 const WITHOUT_INVITE = '/i/none';
 
+/** The sign-up forms past the sign-in page that show the invite line, each
+ * by the word "Sign up without this invite" carries for it. The address
+ * comes back to that form, so a person part of the way through keeps the
+ * phone or email they have already proved. */
+const STEP_FORMS = { profile: '/signin/profile', confirm: '/signin/confirm-phone' } as const;
+
+/** Where the invite line is shown: the sign-in page, one of the forms
+ * above, or the start form, with its start link's token. */
+export type InviteNoticePlace = 'signin' | keyof typeof STEP_FORMS | { start: string };
+
+/** The address "Sign up without this invite" has on that form. */
+function withoutInviteHref(place: InviteNoticePlace): string {
+  if (place === 'signin') return WITHOUT_INVITE;
+  if (typeof place === 'string') return `${WITHOUT_INVITE}?step=${place}`;
+  return isStartToken(place.start) ? `${WITHOUT_INVITE}?start=${place.start}` : WITHOUT_INVITE;
+}
+
+/** Where that address goes on to: the start form when `start` is shaped
+ * like a start link's token, else one of the two forms above when `step`
+ * is exactly its word, else sign-in. Nowhere else: the query is whatever
+ * was sent, and a list of values, another path or another site's address
+ * is none of these. */
+function formWithoutInvite(query: Request['query']): string {
+  const { start, step } = query;
+  if (isStartToken(start)) return `/start/${start}`;
+  // Only the two words themselves: "constructor" and the like name no form.
+  if (typeof step === 'string' && Object.hasOwn(STEP_FORMS, step)) return STEP_FORMS[step as keyof typeof STEP_FORMS];
+  return '/signin';
+}
+
 /** The invite this visitor holds, if it still works. The database is read
  * only when invite links are on and the request carries the cookie, so a
  * page that shows this needs no database for anyone else. */
@@ -54,13 +85,14 @@ export async function visitorInvite(req: Request): Promise<FoundInvite | null> {
 
 /** The line a sign-up form shows a person whose invite can let them in:
  * who invited them. Where anyone may sign up, it also offers to go on
- * without the invite. Nothing for no invite, or one that cannot let in
- * more coaches (usableInvite): that one is not recorded either. */
-export function inviteNotice(invite: FoundInvite | null): SafeHtml | null {
+ * without the invite, back on the form it is shown on (`shownOn`). Nothing
+ * for no invite, or one that cannot let in more coaches (usableInvite):
+ * that one is not recorded either. */
+export function inviteNotice(invite: FoundInvite | null, shownOn: InviteNoticePlace = 'signin'): SafeHtml | null {
   const usable = usableInvite(invite);
   if (!usable) return null;
   return html`<p class="muted invite-notice">${shownCoachName(usable.inviterName)} invited you to Coachatron.${
-    coachInvitesOn() ? raw('') : html` <a href="${WITHOUT_INVITE}">Sign up without this invite</a>`
+    coachInvitesOn() ? raw('') : html` <a href="${withoutInviteHref(shownOn)}">Sign up without this invite</a>`
   }</p>`;
 }
 
@@ -287,8 +319,9 @@ export function coachInviteRoutes(requireAuth: RequestHandler): Router {
   router.get('/i/:code', async (req, res) => {
     const code = String(req.params.code);
     if (code === 'none') {
+      // "Sign up without this invite": back to the form it was pressed on.
       res.setHeader('Set-Cookie', clearCookie(INVITE_COOKIE));
-      res.redirect(303, '/signin');
+      res.redirect(303, formWithoutInvite(req.query));
       return;
     }
     const db = getDb();

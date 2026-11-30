@@ -1566,10 +1566,166 @@ test('/i/none drops the invite: it clears the cookie and goes to sign-in, withou
         assert.equal(res.status, 303);
         assert.equal(res.headers.get('location'), '/signin');
         assert.deepEqual(res.headers.getSetCookie(), ['cx_invite=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0']);
+        // The same when it says which form to go back to.
+        for (const [query, back] of [
+          ['?step=profile', '/signin/profile'],
+          ['?step=confirm', '/signin/confirm-phone'],
+          [`?start=${'0123456789abcdef'.repeat(2)}`, `/start/${'0123456789abcdef'.repeat(2)}`],
+        ]) {
+          const to = await fetch(`${base}/i/none${query}`, { headers: { cookie: holding('a'.repeat(22)) }, redirect: 'manual' });
+          assert.equal(to.status, 303, query);
+          assert.equal(to.headers.get('location'), back, query);
+          assert.deepEqual(to.headers.getSetCookie(), ['cx_invite=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0'], query);
+        }
       });
     });
   } finally {
     setDb(db);
+  }
+});
+
+// "Sign up without this invite" shows while sign-up is open to everyone. A
+// person who presses it part of the way through has already proved a phone
+// or an email, so it comes back to the form they were on.
+test('signing up without the invite comes back to the form the person was on: no second code, and nobody is recorded as having invited them', async () => {
+  setComplete(fakeComplete({ coach_timezone: null, session_types: [], weekly: [], packages: [], plans: [] }));
+  try {
+    await withRelay(async (relay) => {
+      const db = await freshDb();
+      const dana = await payableCoach(db, relay, 'Dana Lopez');
+      const invited = holding(await linkOf(db, dana.id));
+      const token = await createStartLink(db, '+15558009112', 'Tuesdays at 6, 60 min, 8 kids, $35');
+      assert.match(token, /^[0-9a-f]{32}$/, "a start link's token: 16 random bytes in hex");
+      await withEnv(OPEN, async () => {
+        await withServer(async (base) => {
+          /** Where the line's link points, on a form that shows it. */
+          const withoutInviteLink = (page: string): string => {
+            const line = noticeOn(page);
+            assert.ok(line, 'the form says who invited them');
+            const link = /^<p class="muted invite-notice">Dana Lopez invited you to Coachatron\. <a href="([^"]*)">Sign up without this invite<\/a><\/p>$/.exec(line);
+            assert.ok(link, 'and offers to sign up without the invite');
+            return link[1];
+          };
+          /** Follows it as a browser does: the cookies left afterwards. */
+          const follow = async (href: string, jar: string, backTo: string) => {
+            const res = await fetch(`${base}${href}`, { headers: { cookie: jar }, redirect: 'manual' });
+            assert.equal(res.status, 303, href);
+            assert.equal(res.headers.get('location'), backTo, href);
+            assert.deepEqual(res.headers.getSetCookie(), ['cx_invite=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0'], href);
+            return withoutInvite(jar);
+          };
+
+          // The sign-in page: nothing is under way, so it comes back there.
+          assert.equal(withoutInviteLink(await pageAt(base, '/signin', invited)), '/i/none');
+
+          // The profile form, after an emailed code.
+          const profileJar = await reachProfileStep(base, relay, 'riley@example.com', invited);
+          const fromProfile = withoutInviteLink(await pageAt(base, '/signin/profile', profileJar));
+          assert.equal(fromProfile, '/i/none?step=profile');
+          const profileLeft = await follow(fromProfile, profileJar, '/signin/profile');
+          assert.equal(noticeOn(await pageAt(base, '/signin/profile', profileLeft)), null, 'the same form, without the line');
+          const byProfile = await form(base, '/signin/profile', { name: 'Riley Park', tz: TZ }, { cookie: profileLeft });
+          assert.equal(byProfile.status, 303);
+          assert.equal(byProfile.headers.get('location'), '/app/schedule');
+          // It is on the form again when it comes back with something to fix.
+          const fixJar = await reachProfileStep(base, relay, 'avery@example.com', invited);
+          const noName = await form(base, '/signin/profile', { name: '', tz: TZ }, { cookie: fixJar });
+          assert.equal(noName.status, 422);
+          assert.equal(withoutInviteLink(readable(await noName.text())), '/i/none?step=profile');
+
+          // The confirm-mobile form, after a texted code as well.
+          const mobileJar = await reachProfileStep(base, relay, 'casey@example.com', invited);
+          const added = await form(base, '/signin/profile', { name: 'Casey Reed', extra: '5558009111', sms_consent: '1', tz: TZ }, { cookie: mobileJar });
+          assert.equal(added.headers.get('location'), '/signin/confirm-phone');
+          const confirmJar = [cookieJar(added), invited].join('; ');
+          const fromConfirm = withoutInviteLink(await pageAt(base, '/signin/confirm-phone', confirmJar));
+          assert.equal(fromConfirm, '/i/none?step=confirm');
+          const wrong = await form(base, '/signin/confirm-phone', { code: '000000' }, { cookie: confirmJar });
+          assert.equal(wrong.status, 401);
+          assert.equal(withoutInviteLink(readable(await wrong.text())), '/i/none?step=confirm');
+          const confirmLeft = await follow(fromConfirm, confirmJar, '/signin/confirm-phone');
+          assert.equal(noticeOn(await pageAt(base, '/signin/confirm-phone', confirmLeft)), null);
+          const byMobile = await form(base, '/signin/confirm-phone', { code: textedCode(relay, '+15558009111') }, { cookie: confirmLeft });
+          assert.equal(byMobile.status, 303);
+          assert.equal(byMobile.headers.get('location'), '/app/schedule');
+
+          // The start form, which a text from their own number got them.
+          const fromStart = withoutInviteLink(await pageAt(base, `/start/${token}`, invited));
+          assert.equal(fromStart, `/i/none?start=${token}`);
+          const blank = await form(base, `/start/${token}`, { name: '', tz: TZ }, { cookie: invited });
+          assert.equal(blank.status, 422);
+          assert.equal(withoutInviteLink(readable(await blank.text())), `/i/none?start=${token}`);
+          const startLeft = await follow(fromStart, invited, `/start/${token}`);
+          assert.equal(startLeft, '');
+          assert.equal(noticeOn(await pageAt(base, `/start/${token}`)), null);
+          const byStart = await form(base, `/start/${token}`, { name: 'Devon Hale', tz: TZ });
+          assert.equal(byStart.status, 303);
+          assert.equal(byStart.headers.get('location'), '/app/schedule?setup=1');
+
+          // Each proved their phone or email once: no second code went out.
+          for (const email of ['riley@example.com', 'casey@example.com']) assert.equal(emailsTo(relay, email), 1, email);
+          assert.equal(relay.sms.filter((m) => m.to === '+15558009111').length, 1);
+          // Three accounts, and nobody recorded as having invited them.
+          const joined = await db.query<{ name: string }>("select name from coach where name in ('Riley Park', 'Casey Reed', 'Devon Hale') order by name");
+          assert.deepEqual(joined.rows.map((r) => r.name), ['Casey Reed', 'Devon Hale', 'Riley Park']);
+          assert.deepEqual(await inviterRows(db), []);
+
+          // The address goes to those forms and to nowhere else. Anything
+          // made by hand that is not one of them goes to sign-in.
+          const other = await createStartLink(db, '+15558009113', 'Tuesdays at 6, 60 min, 8 kids, $35');
+          const elsewhere = [
+            '?',
+            '?step=',
+            '?step=signin',
+            '?step=Profile',
+            '?step=profile%20',
+            '?step=profile%0A',
+            '?step=confirm-phone',
+            '?step=__proto__',
+            '?step=constructor',
+            '?step=toString',
+            '?step=hasOwnProperty',
+            '?step=profile&step=confirm',
+            '?step[]=profile',
+            '?step[profile]=1',
+            '?step=/signin/profile',
+            '?step=//example.com',
+            '?step=https://example.com/signin/profile',
+            '?start=',
+            '?start=abc',
+            `?start=${other.toUpperCase()}`,
+            `?start=${other}0`,
+            `?start=${other.slice(1)}`,
+            `?start=${other}%0A`,
+            `?start=${other}%2F..%2F..%2Fapp`,
+            `?start=${other}&start=${other}`,
+            `?start[]=${other}`,
+            `?start=${'g'.repeat(32)}`,
+            '?start=../signin',
+            '?start=//example.com',
+            '?start=https://example.com',
+            '?start=%2F%2Fexample.com%2F0123456789abcdef0123456789abcdef',
+            '?next=/app/payments',
+            '?to=https://example.com',
+            '?redirect=//example.com&return=//example.com',
+          ];
+          for (const query of elsewhere) {
+            const res = await fetch(`${base}/i/none${query}`, { headers: { cookie: invited }, redirect: 'manual' });
+            assert.equal(res.status, 303, query);
+            assert.equal(res.headers.get('location'), '/signin', query);
+            assert.deepEqual(res.headers.getSetCookie(), ['cx_invite=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0'], query);
+          }
+          // A start link's token wins over a step, and a value that is not
+          // one leaves the step to decide.
+          const both = await fetch(`${base}/i/none?step=profile&start=${other}`, { redirect: 'manual' });
+          assert.equal(both.headers.get('location'), `/start/${other}`);
+          const stepOnly = await fetch(`${base}/i/none?start=//example.com&step=confirm`, { redirect: 'manual' });
+          assert.equal(stepOnly.headers.get('location'), '/signin/confirm-phone');
+        });
+      });
+    });
+  } finally {
+    resetComplete();
   }
 });
 
