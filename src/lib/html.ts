@@ -414,6 +414,26 @@ export const POSTCARD_TOKENS_CSS = `
   details.type-delete > summary.type-delete-trigger { list-style: none; }
   details.type-delete > summary::-webkit-details-marker { display: none; }
   .type-delete-confirm { text-align: left; margin-top: 8px; }
+  .card:has(details.type-edit[open]) .type-card-footer { display: none; }
+  .card:has(details.type-edit[open]) details.type-edit > summary { display: none; }
+  form.pricing-offer-form { width: 100%; box-sizing: border-box; }
+  form.pricing-offer-form .pricing-form-actions { margin-top: 16px; }
+  form.pricing-offer-form .pricing-per-session,
+  form.pricing-offer-form .pricing-pack-save { margin: 4px 0 0; font-size: 0.85rem; }
+  .pricing-price-field {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+  }
+  .pricing-price-field .pricing-price-prefix {
+    font-family: ui-sans-serif, system-ui, sans-serif;
+    font-size: 1rem;
+    font-weight: 600;
+    color: var(--screen-ink);
+    flex-shrink: 0;
+  }
+  .pricing-price-field input { flex: 1; min-width: 0; margin: 0; }
   .weekly-chip-readonly { padding-right: 12px; cursor: default; }
   .payments-banner { margin-bottom: 12px; }
   .payments-banner p { margin: 0 0 8px; }
