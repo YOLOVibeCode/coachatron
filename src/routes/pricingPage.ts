@@ -9,6 +9,7 @@ import {
   type CoachAccountInfo,
   type SafeHtml,
 } from '../lib/html.js';
+import { minDropInPriceCents, packSavingsCents, perSessionCents } from '../domain/publicCoachPage.js';
 import { formatCoachDollars } from '../lib/time.js';
 import { dollarsToCents, LIMITS, rowId, wholeNumber } from '../lib/input.js';
 import {
@@ -16,6 +17,8 @@ import {
   createPlan,
   findActivePackageDuplicate,
   findActivePlanDuplicate,
+  findExactPackTriple,
+  findOrActivePackDuplicate,
   formatPerSessionDollars,
   getPackageById,
   getPackagesForCoach,
@@ -57,10 +60,15 @@ const PACKAGE_EXPIRY_PRESETS = [
   { value: '90', label: 'After 90 days' },
 ] as const;
 
-const DUPLICATE_PACKAGE_MSG =
-  'You already have an active package with this name or the same number of sessions and price.';
-const DUPLICATE_PLAN_MSG =
-  'You already have an active one-time pack with this name or the same number of sessions and price.';
+const DUPLICATE_OR_MSG = 'You already have an active pack with this name or the same number of sessions and price.';
+
+function duplicateTriplePrompt(name: string, priceCents: number): string {
+  return `You already have a ${name} at ${formatCoachDollars(priceCents)}. Add it again?`;
+}
+
+function wantsDuplicateConfirm(body: Record<string, unknown>): boolean {
+  return bodyField(body, 'confirm_duplicate') === '1';
+}
 
 const PRICING_PER_SESSION_SCRIPT = raw(`<script>(function(){
   function bindForm(form){
@@ -114,12 +122,10 @@ export type PricingViewState = {
   policySaved?: boolean;
   policyError?: string;
   openPolicyEdit?: boolean;
-  openCreatePackage?: boolean;
-  openCreatePlan?: boolean;
+  openCreatePack?: boolean;
   openEditPackageId?: number;
   openEditPlanId?: number;
-  packageCreate?: { values: PackageFormValues; errors: OfferFieldErrors };
-  planCreate?: { values: PlanFormValues; errors: OfferFieldErrors };
+  packCreate?: { values: PackageFormValues; errors: OfferFieldErrors; duplicateConfirm?: boolean };
   packageEdit?: { typeId: number; values: PackageFormValues; errors: OfferFieldErrors };
   planEdit?: { typeId: number; values: PlanFormValues; errors: OfferFieldErrors };
 };
@@ -165,7 +171,7 @@ function readPackageBody(body: Record<string, unknown>): {
     priceDollars: priceRaw,
     expiresDays: expiresRaw,
   };
-  if (!name) errors.name = 'Enter a package name.';
+  if (!name) errors.name = 'Enter a pack name.';
   const credits = wholeNumber(creditsRaw, LIMITS.credits);
   if (credits === null) {
     errors.credits = `Use ${LIMITS.credits.min}–${LIMITS.credits.max} sessions.`;
@@ -223,6 +229,7 @@ function renderPackageForm(
   values?: PackageFormValues,
   errors?: OfferFieldErrors,
   cancelHref = '/app/pricing',
+  duplicateConfirm = false,
 ) {
   const expVal = packageExpirySelectValue(
     values?.expiresDays === '' || values?.expiresDays === undefined
@@ -236,7 +243,8 @@ function renderPackageForm(
       ? html`<option value="${expVal}" selected>After ${expVal} days</option>`
       : raw('');
   return html`<form class="pricing-offer-form" method="post" action="${action}">
-    <label for="${idPrefix}name">Package name</label>
+    ${duplicateConfirm ? html`<input type="hidden" name="confirm_duplicate" value="1" />` : raw('')}
+    <label for="${idPrefix}name">Pack name</label>
     <input id="${idPrefix}name" name="name" required placeholder="e.g. 10-session pack" value="${values?.name ?? ''}" />
     ${fieldErr(errors, 'name')}
     <label for="${idPrefix}credits">Number of sessions</label>
@@ -256,6 +264,7 @@ function renderPackageForm(
       )}
       ${customExpiry}
     </select>
+    <p class="muted">${SESSION_CREDITS_EXPLANATION}</p>
     ${fieldErr(errors, 'expires_days')}
     ${fieldErr(errors, '_form')}
     <div class="btn-row">
@@ -263,6 +272,22 @@ function renderPackageForm(
       <a class="action ghost" href="${cancelHref}">Cancel</a>
     </div>
   </form>`;
+}
+
+function renderPackCreateForm(
+  values?: PackageFormValues,
+  errors?: OfferFieldErrors,
+  duplicateConfirm = false,
+): SafeHtml {
+  return renderPackageForm(
+    '/app/pricing/pack',
+    duplicateConfirm ? 'Add it again' : 'Create pack',
+    'pack-create-',
+    values,
+    errors,
+    '/app/pricing',
+    duplicateConfirm,
+  );
 }
 
 function renderPlanForm(
@@ -292,16 +317,120 @@ function renderPlanForm(
   </form>`;
 }
 
-function packageMetaLine(p: PackageRow): string {
-  const sessions = `${p.credits} ${p.credits === 1 ? 'session' : 'sessions'}`;
-  const per = formatPerSessionDollars(p.credits, p.price_cents);
-  return `${sessions} · ${formatCoachDollars(p.price_cents)} · ${per} per session · ${packageExpiryLabel(p.expires_days)}`;
+function coachPackPriceNote(
+  credits: number,
+  priceCents: number,
+  dropInCents: number | null,
+): SafeHtml {
+  if (dropInCents === null) return raw('');
+  const per = perSessionCents(priceCents, credits);
+  const savings = packSavingsCents(per, dropInCents);
+  if (savings !== null && savings > 0) {
+    return html`<span class="coach-pack-save">Save ${formatCoachDollars(savings)}</span>`;
+  }
+  if (per > dropInCents) {
+    return html`<p class="muted">This costs more per session than booking one at a time.</p>`;
+  }
+  return raw('');
 }
 
-function planMetaLine(p: PlanRow): string {
+function renderPackCard(
+  dropInCents: number | null,
+  state: PricingViewState,
+  item:
+    | { kind: 'package'; row: PackageRow }
+    | { kind: 'plan'; row: PlanRow },
+): SafeHtml {
+  if (item.kind === 'package') {
+    const p = item.row;
+    const editing = state.openEditPackageId === p.id;
+    const editValues: PackageFormValues =
+      editing && state.packageEdit?.typeId === p.id
+        ? state.packageEdit.values
+        : {
+            name: p.name,
+            credits: p.credits,
+            priceDollars: String(p.price_cents / 100),
+            expiresDays: packageExpirySelectValue(p.expires_days),
+          };
+    const editErrors = editing && state.packageEdit ? state.packageEdit.errors : undefined;
+    const sessions = `${p.credits} ${p.credits === 1 ? 'session' : 'sessions'}`;
+    const per = formatPerSessionDollars(p.credits, p.price_cents);
+    return html`<div class="card">
+      <strong>${p.name}</strong>
+      <div class="meta"><span>${sessions} · ${formatCoachDollars(p.price_cents)}</span></div>
+      <div class="meta"><span>${per} per session</span></div>
+      <span class="coach-pack-pill">${packageExpiryLabel(p.expires_days)}</span>
+      ${coachPackPriceNote(p.credits, p.price_cents, dropInCents)}
+      <div class="btn-row type-card-actions">
+        <details class="pricing-edit"${editing ? raw(' open') : raw('')}>
+          <summary class="action ghost">Edit</summary>
+          ${renderPackageForm(
+            `/app/pricing/package/${p.id}/edit`,
+            'Save changes',
+            `pkg-edit-${p.id}-`,
+            editValues,
+            editErrors,
+          )}
+        </details>
+      </div>
+      <div class="type-card-footer">
+        <details class="type-delete">
+          <summary class="type-delete-trigger">Delete</summary>
+          <div class="type-delete-confirm">
+            <p class="muted">Delete ${p.name}? Clients who already bought it keep their remaining credits.</p>
+            <div class="btn-row">
+              <form method="post" action="/app/pricing/package/${p.id}/delete">
+                <button type="submit" class="danger">Delete</button>
+              </form>
+              <a class="action ghost" href="/app/pricing">Keep it</a>
+            </div>
+          </div>
+        </details>
+      </div>
+    </div>`;
+  }
+
+  const p = item.row;
+  const editing = state.openEditPlanId === p.id;
+  const editValues: PlanFormValues =
+    editing && state.planEdit?.typeId === p.id
+      ? state.planEdit.values
+      : {
+          name: p.name,
+          creditsPerMonth: p.credits_per_month,
+          priceDollars: String(p.price_cents / 100),
+        };
+  const editErrors = editing && state.planEdit ? state.planEdit.errors : undefined;
   const sessions = `${p.credits_per_month} ${p.credits_per_month === 1 ? 'session' : 'sessions'}`;
   const per = formatPerSessionDollars(p.credits_per_month, p.price_cents);
-  return `${sessions} · ${formatCoachDollars(p.price_cents)} · ${per} per session · Sessions do not expire`;
+  return html`<div class="card">
+    <strong>${p.name}</strong>
+    <div class="meta"><span>${sessions} · ${formatCoachDollars(p.price_cents)}</span></div>
+    <div class="meta"><span>${per} per session</span></div>
+    <span class="coach-pack-pill">Credits never expire</span>
+    ${coachPackPriceNote(p.credits_per_month, p.price_cents, dropInCents)}
+    <div class="btn-row type-card-actions">
+      <details class="pricing-edit"${editing ? raw(' open') : raw('')}>
+        <summary class="action ghost">Edit</summary>
+        ${renderPlanForm(`/app/pricing/plan/${p.id}/edit`, 'Save changes', `plan-edit-${p.id}-`, editValues, editErrors)}
+      </details>
+    </div>
+    <div class="type-card-footer">
+      <details class="type-delete">
+        <summary class="type-delete-trigger">Delete</summary>
+        <div class="type-delete-confirm">
+          <p class="muted">Delete ${p.name}? Clients who already bought it keep their remaining credits.</p>
+          <div class="btn-row">
+            <form method="post" action="/app/pricing/plan/${p.id}/delete">
+              <button type="submit" class="danger">Delete</button>
+            </form>
+            <a class="action ghost" href="/app/pricing">Keep it</a>
+          </div>
+        </div>
+      </details>
+    </div>
+  </div>`;
 }
 
 function renderPolicySection(policy: BookingPolicy, contactChannel: ClientContactChannel, state: PricingViewState): SafeHtml {
@@ -360,109 +489,81 @@ async function renderPricingPage(coach: CoachAccountInfo, coachId: number, state
   const plansList = await getPlansForCoach(db, coachId);
   const policy = await getBookingPolicy(db, coachId);
   const contactChannel = await getClientContactChannel(db, coachId);
+  const dropInCents = await minDropInPriceCents(db, coachId);
 
-  const packageCards = packagesList.map((p) => {
-    const editing = state.openEditPackageId === p.id;
-    const editValues: PackageFormValues =
-      editing && state.packageEdit?.typeId === p.id
-        ? state.packageEdit.values
-        : {
-            name: p.name,
-            credits: p.credits,
-            priceDollars: String(p.price_cents / 100),
-            expiresDays: packageExpirySelectValue(p.expires_days),
-          };
-    const editErrors = editing && state.packageEdit ? state.packageEdit.errors : undefined;
-    return html`<div class="card">
-      <strong>${p.name}</strong>
-      <div class="meta"><span>${packageMetaLine(p)}</span></div>
-      <div class="btn-row type-card-actions">
-        <details class="pricing-edit"${editing ? raw(' open') : raw('')}>
-          <summary class="action ghost">Edit</summary>
-          ${renderPackageForm(
-            `/app/pricing/package/${p.id}/edit`,
-            'Save changes',
-            `pkg-edit-${p.id}-`,
-            editValues,
-            editErrors,
-          )}
-        </details>
-      </div>
-      <details>
-        <summary class="ghost" style="margin-top:8px;font-family:ui-sans-serif,system-ui,sans-serif;font-size:0.9rem;color:var(--alert);cursor:pointer;">Delete</summary>
-        <p class="muted">Remove ${p.name}? Clients who already bought it keep their credits.</p>
-        <form method="post" action="/app/pricing/package/${p.id}/delete">
-          <button type="submit" class="ghost">Yes, remove this package</button>
-        </form>
-      </details>
-    </div>`;
-  });
+  const combined = [
+    ...packagesList.map((row) => ({ kind: 'package' as const, row, name: row.name, id: row.id })),
+    ...plansList.map((row) => ({ kind: 'plan' as const, row, name: row.name, id: row.id })),
+  ].sort((a, b) => a.name.localeCompare(b.name, 'en') || a.id - b.id);
 
-  const planCards = plansList.map((p) => {
-    const editing = state.openEditPlanId === p.id;
-    const editValues: PlanFormValues =
-      editing && state.planEdit?.typeId === p.id
-        ? state.planEdit.values
-        : {
-            name: p.name,
-            creditsPerMonth: p.credits_per_month,
-            priceDollars: String(p.price_cents / 100),
-          };
-    const editErrors = editing && state.planEdit ? state.planEdit.errors : undefined;
-    return html`<div class="card">
-      <strong>${p.name}</strong>
-      <div class="meta"><span>${planMetaLine(p)}</span></div>
-      <div class="btn-row type-card-actions">
-        <details class="pricing-edit"${editing ? raw(' open') : raw('')}>
-          <summary class="action ghost">Edit</summary>
-          ${renderPlanForm(`/app/pricing/plan/${p.id}/edit`, 'Save changes', `plan-edit-${p.id}-`, editValues, editErrors)}
-        </details>
-      </div>
-      <details>
-        <summary class="ghost" style="margin-top:8px;font-family:ui-sans-serif,system-ui,sans-serif;font-size:0.9rem;color:var(--alert);cursor:pointer;">Delete</summary>
-        <p class="muted">Remove ${p.name}? Clients who already bought it keep their credits.</p>
-        <form method="post" action="/app/pricing/plan/${p.id}/delete">
-          <button type="submit" class="ghost">Yes, remove this pack</button>
-        </form>
-      </details>
-    </div>`;
-  });
+  const packCards = combined.map((item) => renderPackCard(dropInCents, state, item));
 
   return page(
     'Pricing',
     html`${coachHeader('pricing', coach)}
-      <h1>Pricing & credits</h1>
-      <p class="muted">${SESSION_CREDITS_EXPLANATION}</p>
-      <h2>Session packages</h2>
-      <p class="muted">Prepaid sessions clients buy up front. You can set credits to expire after a set number of days.</p>
-      ${packagesList.length === 0 ? html`<p class="muted">No packages yet.</p>` : packageCards}
-      <details class="pricing-create"${state.openCreatePackage ? raw(' open') : raw('')}>
-        <summary>+ New package</summary>
-        ${renderPackageForm(
-          '/app/pricing/package',
-          'Create package',
-          'pkg-create-',
-          state.packageCreate?.values,
-          state.packageCreate?.errors,
-        )}
-      </details>
-
-      <h2>One-time packs</h2>
-      <p class="muted">Charged once when a client buys. Session credits from the pack never expire.</p>
-      ${plansList.length === 0 ? html`<p class="muted">No one-time packs yet.</p>` : planCards}
-      <details class="pricing-create"${state.openCreatePlan ? raw(' open') : raw('')}>
-        <summary>+ New one-time pack</summary>
-        ${renderPlanForm(
-          '/app/pricing/plan',
-          'Create pack',
-          'plan-create-',
-          state.planCreate?.values,
-          state.planCreate?.errors,
-        )}
+      <h1>Pricing</h1>
+      <h2>Session packs</h2>
+      <p class="muted">Pay once, book them one at a time.</p>
+      ${combined.length === 0 ? html`<p class="muted">No packs yet.</p>` : packCards}
+      <details class="pricing-create"${state.openCreatePack ? raw(' open') : raw('')}>
+        <summary>+ New pack</summary>
+        ${renderPackCreateForm(state.packCreate?.values, state.packCreate?.errors, state.packCreate?.duplicateConfirm)}
       </details>
       ${renderPolicySection(policy, contactChannel, state)}
       ${PRICING_PER_SESSION_SCRIPT}`,
   );
+}
+
+async function createPackFromBody(
+  db: ReturnType<typeof getDb>,
+  coachId: number,
+  body: Record<string, unknown>,
+  res: Response,
+  allowExactDuplicate: boolean,
+): Promise<boolean> {
+  const read = readPackageBody(body);
+  if (!read.fields) {
+    await sendPricing(res, coachId, 422, {
+      openCreatePack: true,
+      packCreate: { values: read.values, errors: read.errors },
+    });
+    return false;
+  }
+  const { name, credits, priceCents, expiresDays } = read.fields;
+  const neverExpires = expiresDays == null;
+
+  if (!allowExactDuplicate) {
+    const exact = await findExactPackTriple(db, coachId, { name, credits, priceCents });
+    if (exact) {
+      await sendPricing(res, coachId, 422, {
+        openCreatePack: true,
+        packCreate: {
+          values: read.values,
+          errors: { _form: duplicateTriplePrompt(exact.name, exact.priceCents) },
+          duplicateConfirm: true,
+        },
+      });
+      return false;
+    }
+  }
+
+  if (!allowExactDuplicate) {
+    const dup = await findOrActivePackDuplicate(db, coachId, { name, credits, priceCents });
+    if (dup) {
+      await sendPricing(res, coachId, 422, {
+        openCreatePack: true,
+        packCreate: { values: read.values, errors: { _form: DUPLICATE_OR_MSG } },
+      });
+      return false;
+    }
+  }
+
+  if (neverExpires) {
+    await createPlan(db, coachId, name, priceCents, credits);
+  } else {
+    await createPackage(db, coachId, name, credits, priceCents, expiresDays ?? undefined);
+  }
+  return true;
 }
 
 async function sendPricing(res: Response, coachId: number, status: number, state: PricingViewState = {}): Promise<void> {
@@ -504,25 +605,55 @@ export function registerPricingRoutes(router: Router, requireAuth: (req: Request
     res.redirect(303, '/app/pricing?policy=saved#policy');
   });
 
+  router.post('/app/pricing/pack', requireAuth, async (req, res) => {
+    const coachId = res.locals.coachId as number;
+    const db = getDb();
+    const body = req.body as Record<string, unknown>;
+    const ok = await createPackFromBody(db, coachId, body, res, wantsDuplicateConfirm(body));
+    if (ok) res.redirect(303, '/app/pricing');
+  });
+
   router.post('/app/pricing/package', requireAuth, async (req, res) => {
     const coachId = res.locals.coachId as number;
     const db = getDb();
-    const read = readPackageBody(req.body as Record<string, unknown>);
+    const body = req.body as Record<string, unknown>;
+    const read = readPackageBody(body);
     if (!read.fields) {
-      await sendPricing(res, coachId, 422, { openCreatePackage: true, packageCreate: read });
+      await sendPricing(res, coachId, 422, { openCreatePack: true, packCreate: read });
       return;
     }
-    const dup = await findActivePackageDuplicate(db, coachId, {
-      name: read.fields.name,
-      credits: read.fields.credits,
-      priceCents: read.fields.priceCents,
-    });
-    if (dup !== null) {
-      await sendPricing(res, coachId, 422, {
-        openCreatePackage: true,
-        packageCreate: { values: read.values, errors: { _form: DUPLICATE_PACKAGE_MSG } },
+    const confirmed = wantsDuplicateConfirm(body);
+    if (!confirmed) {
+      const exact = await findExactPackTriple(db, coachId, {
+        name: read.fields.name,
+        credits: read.fields.credits,
+        priceCents: read.fields.priceCents,
       });
-      return;
+      if (exact) {
+        await sendPricing(res, coachId, 422, {
+          openCreatePack: true,
+          packCreate: {
+            values: read.values,
+            errors: { _form: duplicateTriplePrompt(exact.name, exact.priceCents) },
+            duplicateConfirm: true,
+          },
+        });
+        return;
+      }
+    }
+    if (!confirmed) {
+      const dup = await findActivePackageDuplicate(db, coachId, {
+        name: read.fields.name,
+        credits: read.fields.credits,
+        priceCents: read.fields.priceCents,
+      });
+      if (dup !== null) {
+        await sendPricing(res, coachId, 422, {
+          openCreatePack: true,
+          packCreate: { values: read.values, errors: { _form: DUPLICATE_OR_MSG } },
+        });
+        return;
+      }
     }
     await createPackage(db, coachId, read.fields.name, read.fields.credits, read.fields.priceCents, read.fields.expiresDays ?? undefined);
     res.redirect(303, '/app/pricing');
@@ -531,22 +662,57 @@ export function registerPricingRoutes(router: Router, requireAuth: (req: Request
   router.post('/app/pricing/plan', requireAuth, async (req, res) => {
     const coachId = res.locals.coachId as number;
     const db = getDb();
-    const read = readPlanBody(req.body as Record<string, unknown>);
+    const body = req.body as Record<string, unknown>;
+    const read = readPlanBody(body);
     if (!read.fields) {
-      await sendPricing(res, coachId, 422, { openCreatePlan: true, planCreate: read });
+      await sendPricing(res, coachId, 422, { openCreatePack: true, packCreate: { values: { name: read.values.name, credits: read.values.creditsPerMonth, priceDollars: read.values.priceDollars, expiresDays: '' }, errors: read.errors } });
       return;
     }
-    const dup = await findActivePlanDuplicate(db, coachId, {
-      name: read.fields.name,
-      creditsPerMonth: read.fields.creditsPerMonth,
-      priceCents: read.fields.priceCents,
-    });
-    if (dup !== null) {
-      await sendPricing(res, coachId, 422, {
-        openCreatePlan: true,
-        planCreate: { values: read.values, errors: { _form: DUPLICATE_PLAN_MSG } },
+    const confirmed = wantsDuplicateConfirm(body);
+    if (!confirmed) {
+      const exact = await findExactPackTriple(db, coachId, {
+        name: read.fields.name,
+        credits: read.fields.creditsPerMonth,
+        priceCents: read.fields.priceCents,
       });
-      return;
+      if (exact) {
+        await sendPricing(res, coachId, 422, {
+          openCreatePack: true,
+          packCreate: {
+            values: {
+              name: read.values.name,
+              credits: read.values.creditsPerMonth,
+              priceDollars: read.values.priceDollars,
+              expiresDays: '',
+            },
+            errors: { _form: duplicateTriplePrompt(exact.name, exact.priceCents) },
+            duplicateConfirm: true,
+          },
+        });
+        return;
+      }
+    }
+    if (!confirmed) {
+      const dup = await findActivePlanDuplicate(db, coachId, {
+        name: read.fields.name,
+        creditsPerMonth: read.fields.creditsPerMonth,
+        priceCents: read.fields.priceCents,
+      });
+      if (dup !== null) {
+        await sendPricing(res, coachId, 422, {
+          openCreatePack: true,
+          packCreate: {
+            values: {
+              name: read.values.name,
+              credits: read.values.creditsPerMonth,
+              priceDollars: read.values.priceDollars,
+              expiresDays: '',
+            },
+            errors: { _form: DUPLICATE_OR_MSG },
+          },
+        });
+        return;
+      }
     }
     await createPlan(db, coachId, read.fields.name, read.fields.priceCents, read.fields.creditsPerMonth);
     res.redirect(303, '/app/pricing');
@@ -582,7 +748,7 @@ export function registerPricingRoutes(router: Router, requireAuth: (req: Request
     if (dup !== null) {
       await sendPricing(res, coachId, 422, {
         openEditPackageId: packageId,
-        packageEdit: { typeId: packageId, values: read.values, errors: { _form: DUPLICATE_PACKAGE_MSG } },
+        packageEdit: { typeId: packageId, values: read.values, errors: { _form: DUPLICATE_OR_MSG } },
       });
       return;
     }
@@ -620,7 +786,7 @@ export function registerPricingRoutes(router: Router, requireAuth: (req: Request
     if (dup !== null) {
       await sendPricing(res, coachId, 422, {
         openEditPlanId: planId,
-        planEdit: { typeId: planId, values: read.values, errors: { _form: DUPLICATE_PLAN_MSG } },
+        planEdit: { typeId: planId, values: read.values, errors: { _form: DUPLICATE_OR_MSG } },
       });
       return;
     }

@@ -57,9 +57,30 @@ test('coach app pages include Contact in the footer', async () => {
   await createCoach(db, { phone: '+15550008888', email: 'footer@example.com', name: 'Footer', tz: 'America/Chicago' });
   const cookie = `cx_session=${await createCoachSession(db, (await db.query<{ id: number }>('select id from coach limit 1')).rows[0].id)}`;
   await withServer(async (base) => {
-    for (const path of ['/app/schedule', '/app/types', '/app/pricing', '/app/roster', '/app/payments']) {
+    for (const path of ['/app/schedule', '/app/session-types', '/app/pricing', '/app/roster', '/app/payments']) {
       const html = await (await fetch(`${base}${path}`, { headers: { cookie } })).text();
       assert.match(html, /mailto:support@coachatron\.com">Contact</, path);
+    }
+  });
+});
+
+test('coach app pages show account pill on the header row', async () => {
+  const db = await freshDb();
+  await createCoach(db, {
+    phone: '+15550007777',
+    email: 'chrome@example.com',
+    name: 'Alex Patricio',
+    tz: 'America/Chicago',
+  });
+  const cookie = `cx_session=${await createCoachSession(db, (await db.query<{ id: number }>('select id from coach limit 1')).rows[0].id)}`;
+  await withServer(async (base) => {
+    for (const path of ['/app/schedule', '/app/session-types', '/app/pricing', '/app/roster', '/app/payments']) {
+      const html = await (await fetch(`${base}${path}`, { headers: { cookie } })).text();
+      assert.match(html, /class="coach-header"/, path);
+      assert.match(html, /class="coach-account"/, path);
+      assert.match(html, /coach-account-avatar/, path);
+      assert.match(html, /Account ▾/, path);
+      assert.match(html, />AP</, path);
     }
   });
 });

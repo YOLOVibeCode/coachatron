@@ -448,6 +448,29 @@ export const POSTCARD_TOKENS_CSS = `
   .coach-account-email { margin: 0 0 8px; font-size: 0.85rem; color: var(--screen-muted); word-break: break-word; }
   .coach-account-panel a { display: block; color: var(--teal); text-decoration: none; font-weight: 600; padding: 6px 0; }
   .coach-account-panel form { margin: 0; }
+  .coach-pack-pill {
+    display: inline-block;
+    font-size: 0.8rem;
+    font-weight: 600;
+    padding: 2px 10px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    background: var(--page);
+    color: var(--muted);
+    margin-top: 6px;
+  }
+  .coach-pack-save {
+    display: inline-block;
+    font-size: 0.8rem;
+    font-weight: 600;
+    padding: 2px 10px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--teal) 12%, var(--card));
+    color: var(--teal);
+    border: 1px solid color-mix(in srgb, var(--teal) 35%, var(--line));
+    margin-top: 6px;
+    margin-right: 6px;
+  }
   .coach-account-panel button.ghost {
     width: 100%;
     text-align: left;
