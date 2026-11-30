@@ -15,7 +15,7 @@ import {
   type RangePreset,
 } from '../domain/moneyExport.js';
 import { isOverLimit, takeRequest } from '../domain/requestLimits.js';
-import { coachHeader, html, page, raw, type SafeHtml } from '../lib/html.js';
+import { coachHeader, html, page, raw, type CoachAccountInfo, type SafeHtml } from '../lib/html.js';
 import { DEFAULT_TZ, isValidTimeZone } from '../lib/time.js';
 
 /** The Download block on Payments (screen 7) and the two files behind it: the
@@ -129,10 +129,11 @@ export function renderDownloadBlock(tz: string, now: Date = new Date()): SafeHtm
 
 /** A short page in place of a file that was not made, with the way back. */
 function refusal(res: Response, status: number, title: string, message: string): void {
+  const coach = res.locals.coach as CoachAccountInfo;
   res.status(status).send(
     page(
       title,
-      html`${coachHeader('payments')}
+      html`${coachHeader('payments', coach)}
         <h1>${title}</h1>
         <p class="muted">${message}</p>
         <a class="action" href="/app/payments#download">Back to Payments</a>`,

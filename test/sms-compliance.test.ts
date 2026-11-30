@@ -358,7 +358,7 @@ test('/sms is public, says texts are optional, and opts in only with the box', a
   });
 });
 
-const OPERATOR = 'Coachatron is operated by Noctusoft, Inc. (<a href="https://noctusoft.com">https://noctusoft.com</a>)';
+const OPERATOR = 'Coachatron is operated by <a href="https://noctusoft.com">Noctusoft, Inc.</a>';
 
 test('every public page links /sms and names the operator in the footer', async () => {
   await withServer(async (base) => {

@@ -1,6 +1,14 @@
 import type { Request, Response, Router } from 'express';
 import { getDb } from '../db/client.js';
-import { coachHeader, html, page, raw, SESSION_CREDITS_EXPLANATION, type SafeHtml } from '../lib/html.js';
+import {
+  coachHeader,
+  html,
+  page,
+  raw,
+  SESSION_CREDITS_EXPLANATION,
+  type CoachAccountInfo,
+  type SafeHtml,
+} from '../lib/html.js';
 import { formatCoachDollars } from '../lib/time.js';
 import { dollarsToCents, LIMITS, rowId, wholeNumber } from '../lib/input.js';
 import {
@@ -346,7 +354,7 @@ function renderPolicySection(policy: BookingPolicy, contactChannel: ClientContac
     </div>`;
 }
 
-async function renderPricingPage(coachId: number, state: PricingViewState = {}): Promise<string> {
+async function renderPricingPage(coach: CoachAccountInfo, coachId: number, state: PricingViewState = {}): Promise<string> {
   const db = getDb();
   const packagesList = await getPackagesForCoach(db, coachId);
   const plansList = await getPlansForCoach(db, coachId);
@@ -422,7 +430,7 @@ async function renderPricingPage(coachId: number, state: PricingViewState = {}):
 
   return page(
     'Pricing',
-    html`${coachHeader('pricing')}
+    html`${coachHeader('pricing', coach)}
       <h1>Pricing & credits</h1>
       <p class="muted">${SESSION_CREDITS_EXPLANATION}</p>
       <h2>Session packages</h2>
@@ -458,7 +466,8 @@ async function renderPricingPage(coachId: number, state: PricingViewState = {}):
 }
 
 async function sendPricing(res: Response, coachId: number, status: number, state: PricingViewState = {}): Promise<void> {
-  res.status(status).send(await renderPricingPage(coachId, state));
+  const coach = res.locals.coach as CoachAccountInfo;
+  res.status(status).send(await renderPricingPage(coach, coachId, state));
 }
 
 export function registerPricingRoutes(router: Router, requireAuth: (req: Request, res: Response, next: () => void) => void): void {
