@@ -754,9 +754,12 @@ test('Money has a Download block: one range, custom dates, and a button for each
     assert.match(block, /<div id="download_custom" class="download-custom" hidden>/);
     assert.match(block, /<label for="download_from">From<\/label>\s*<input id="download_from" name="from" type="date" \/>/);
     assert.match(block, /<label for="download_to">To \(up to 366 days\)<\/label>\s*<input id="download_to" name="to" type="date" \/>/);
-    assert.match(block, /<button type="submit" class="ghost">Download payments<\/button>/);
+    assert.ok(block.includes('class="download-rows"'));
+    assert.ok(block.includes('<h3>Payments</h3>'));
+    assert.ok(block.includes('<h3>Bookings</h3>'));
+    assert.match(block, /<button type="submit" class="ghost">Download<\/button>/);
     assert.ok(block.includes('What clients paid, listed by the day they paid.'));
-    assert.match(block, /<button type="submit" class="ghost" formaction="\/app\/money\/download\/bookings\.csv">Download bookings<\/button>/);
+    assert.match(block, /<button type="submit" class="ghost" formaction="\/app\/money\/download\/bookings\.csv">Download<\/button>/);
     assert.ok(block.includes('Who booked what, listed by the day of the session.'));
     assert.match(block, /<p id="download_feedback" class="muted" role="status"><\/p>/);
     assert.match(block, /<script>/);
