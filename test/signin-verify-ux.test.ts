@@ -39,6 +39,19 @@ test('verify step: short code, resend notice, and resend cooldown', async () => 
   });
 });
 
+test('an expired sign-in code shows the expired message', async () => {
+  await withRelay(async () => {
+    const db = await freshDb();
+    await withServer(async (base) => {
+      await post(base, '/signin/otp', { contact: 'pat@example.com' });
+      await db.query(`update otp_code set expires_at = now() - interval '1 minute' where email = 'pat@example.com'`);
+      const res = await post(base, '/signin/verify', { to: 'pat@example.com', code: '123456' });
+      assert.equal(res.status, 401);
+      assert.match(await res.text(), /has expired/);
+    });
+  });
+});
+
 test('coach app pages include Contact in the footer', async () => {
   const db = await freshDb();
   await createCoach(db, { phone: '+15550008888', email: 'footer@example.com', name: 'Footer', tz: 'America/Chicago' });
