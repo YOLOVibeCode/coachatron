@@ -47,9 +47,12 @@ npm run build      # compile to dist/
 npm run dev        # start the server on http://localhost:3000
 ```
 
-`npm test` is `node --import tsx --test` over `test/*.test.ts` and
-`test/pg/*.test.ts`. To run one file:
-`node --import tsx --test test/tick.test.ts`.
+`npm test` is `node --import tsx --test --test-concurrency=4` over
+`test/*.test.ts` and `test/pg/*.test.ts`: four test files at a time. Node's
+default is one worker per core, and each worker loads tsx and its own
+PGlite, so a few runs at once can fill a machine. To run one file:
+`node --import tsx --test test/tick.test.ts`. To run several by hand, keep
+`--test-concurrency=4`.
 
 End-to-end test: `test/north-star.test.ts` runs in `npm test` and follows one
 coach from a texted week to a parent's paid booking through the real routes
