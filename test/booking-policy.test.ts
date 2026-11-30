@@ -77,21 +77,33 @@ test('the Pricing screen states the default policy and lets the coach change it'
     const cookie = `cx_session=${await createCoachSession(db, seed.coach.id)}`;
     const pricing = await (await fetch(`${base}/app/pricing`, { headers: { cookie } })).text();
     assert.match(pricing, /<h2 id="policy">Booking policy<\/h2>/);
-    assert.match(pricing, /If a child does not show up/);
-    assert.match(pricing, /If a client cancels in time/);
-    assert.match(pricing, /must cancel more than 24 hours before a session/);
-    assert.match(pricing, /book up to 2 children at once/);
-    assert.match(pricing, /A credit for another session/);
+    assert.match(pricing, /Cancel up to 24 hours before/);
+    assert.match(pricing, /credit comes back/);
+    assert.match(pricing, /If someone does not show up/);
+    assert.match(pricing, /People per booking/);
+    assert.doesNotMatch(pricing, /<div class="card policy">\s*<ul>/);
+    assert.doesNotMatch(pricing, /If a child does not show up/);
+    assert.doesNotMatch(pricing, /book up to \d+ children/);
     assert.match(pricing, /Edit policy/);
-    assert.match(pricing, /name="cancel_window_hours"[^>]*value="24"/);
+    assert.doesNotMatch(pricing, /Cancel up to this many hours before/);
+
+    const edit = await (await fetch(`${base}/app/pricing?edit_policy=1`, { headers: { cookie } })).text();
+    assert.match(edit, /Cancel up to this many hours before/);
+    assert.match(edit, /People per booking/);
+    assert.match(edit, /A credit for another session/);
+    assert.match(edit, /The credit stays on the client's account for a future session/);
+    assert.match(edit, /Bookings already made keep the choice that was in place when they paid/);
+    assert.doesNotMatch(edit, /<div class="card policy">\s*<div class="row">/);
+    assert.doesNotMatch(edit, /Edit policy/);
+    assert.match(edit, /name="cancel_window_hours"[^>]*value="24"/);
 
     const saved = await post(base, '/app/pricing/policy', { cancel_window_hours: '48', children_per_booking: '3' }, cookie);
     assert.equal(saved.status, 303);
     assert.match(saved.headers.get('location') ?? '', /policy=saved/);
     const after = await (await fetch(`${base}${saved.headers.get('location')}`, { headers: { cookie } })).text();
     assert.match(after, /Policy saved/);
-    assert.match(after, /more than 48 hours before a session/);
-    assert.match(after, /book up to 3 children at once/);
+    assert.match(after, /Cancel up to 48 hours before/);
+    assert.match(after, /<span>3<\/span>/);
 
     for (const bad of [
       { cancel_window_hours: '-1', children_per_booking: '2' },

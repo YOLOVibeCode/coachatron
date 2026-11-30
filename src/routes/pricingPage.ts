@@ -36,7 +36,7 @@ import {
   setBookingPolicy,
   type BookingPolicy,
 } from '../domain/policy.js';
-import { cancelGivesField } from './cancelRefund.js';
+import { CANCEL_GIVES_HINT_SCRIPT, cancelGivesField } from './cancelRefund.js';
 import {
   getClientContactChannel,
   parseClientContactChannel,
@@ -306,51 +306,42 @@ function planMetaLine(p: PlanRow): string {
 
 function renderPolicySection(policy: BookingPolicy, contactChannel: ClientContactChannel, state: PricingViewState): SafeHtml {
   const hours = policy.cancelWindowHours;
-  const window =
-    hours === 0 ? 'up to the start' : `more than ${hours} ${hours === 1 ? 'hour' : 'hours'} before a session`;
   const children = policy.childrenPerBooking;
-  const late =
-    hours === 0
-      ? ''
-      : ` If they cancel inside ${hours} ${hours === 1 ? 'hour' : 'hours'}, it counts as a no-show (you can still give the credit back on the session screen).`;
-  const inTimePaid =
-    policy.cancelGives === 'refund'
-      ? 'A paid drop-in is refunded to their card.'
-      : 'A paid drop-in becomes a session credit.';
   const editing = state.openPolicyEdit || Boolean(state.policyError);
+  const cancelWhen =
+    hours === 0 ? 'Cancel up to the start' : `Cancel up to ${hours} ${hours === 1 ? 'hour' : 'hours'} before`;
+  const policyForm = html`<form method="post" action="/app/pricing/policy">
+      <label for="cancel_window_hours">Cancel up to this many hours before</label>
+      <input id="cancel_window_hours" name="cancel_window_hours" type="number" inputmode="numeric" min="0" max="${MAX_CANCEL_WINDOW_HOURS}" required value="${hours}" />
+      <label for="children_per_booking">People per booking</label>
+      <input id="children_per_booking" name="children_per_booking" type="number" inputmode="numeric" min="1" max="${MAX_CHILDREN_PER_BOOKING}" required value="${children}" />
+      ${cancelGivesField(policy)}
+      <label for="client_contact_channel">How clients reach you with a question</label>
+      <select id="client_contact_channel" name="client_contact_channel">
+        ${CONTACT_CHANNEL_OPTIONS.map(([value, label]) =>
+          value === contactChannel
+            ? html`<option value="${value}" selected>${label}</option>`
+            : html`<option value="${value}">${label}</option>`,
+        )}
+      </select>
+      <p class="muted">Your email and phone stay private until a client sends a message.</p>
+      <div class="btn-row">
+        <button type="submit">Save policy</button>
+        <a class="action ghost" href="/app/pricing#policy">Cancel</a>
+      </div>
+    </form>
+    ${state.policyError ? html`<p class="error">${state.policyError}</p>` : raw('')}
+    ${CANCEL_GIVES_HINT_SCRIPT}`;
   return html`<h2 id="policy">Booking policy</h2>
     ${state.policySaved ? html`<p class="card" style="border-color:var(--ok)"><strong>Policy saved.</strong></p>` : raw('')}
     <div class="card policy">
-      <ul>
-        <li><strong>If a child does not show up:</strong> the session credit or payment for that booking is used. You can give it back from the session screen.</li>
-        <li><strong>If a client cancels in time:</strong> they must cancel ${window}. Their session credit comes back. ${inTimePaid}${late}</li>
-        <li><strong>Children per booking:</strong> a client can book up to ${children} ${children === 1 ? 'child' : 'children'} at once. Each child takes a spot and uses one credit or one drop-in payment.</li>
-        <li><strong>Refunds to a card:</strong> you can refund a whole payment from Payments or a session's screen.</li>
-      </ul>
-      <details class="policy-edit"${editing ? raw(' open') : raw('')}>
-        <summary class="action ghost">Edit policy</summary>
-        <form method="post" action="/app/pricing/policy">
-          <label for="cancel_window_hours">Hours before a session (cancellation window)</label>
-          <input id="cancel_window_hours" name="cancel_window_hours" type="number" inputmode="numeric" min="0" max="${MAX_CANCEL_WINDOW_HOURS}" required value="${hours}" />
-          <label for="children_per_booking">Children per booking</label>
-          <input id="children_per_booking" name="children_per_booking" type="number" inputmode="numeric" min="1" max="${MAX_CHILDREN_PER_BOOKING}" required value="${children}" />
-          ${cancelGivesField(policy)}
-          <label for="client_contact_channel">How clients reach you with a question</label>
-          <select id="client_contact_channel" name="client_contact_channel">
-            ${CONTACT_CHANNEL_OPTIONS.map(([value, label]) =>
-              value === contactChannel
-                ? html`<option value="${value}" selected>${label}</option>`
-                : html`<option value="${value}">${label}</option>`,
-            )}
-          </select>
-          <p class="muted">Your email and phone stay private until a client sends a message.</p>
-          <div class="btn-row">
-            <button type="submit">Save policy</button>
-            <a class="action ghost" href="/app/pricing#policy">Cancel</a>
-          </div>
-        </form>
-        ${state.policyError ? html`<p class="error">${state.policyError}</p>` : raw('')}
-      </details>
+      ${editing
+        ? policyForm
+        : html`<div class="row"><span>${cancelWhen}</span><span>credit comes back</span></div>
+      <div class="row"><span>If someone does not show up</span><span>their credit or payment is used (you can give it back from the session screen)</span></div>
+      <div class="row"><span>People per booking</span><span>${children}</span></div>
+      <div class="row"><span>Refunds to a card</span><span>from Payments or the session screen</span></div>
+      <a class="action ghost" href="/app/pricing?edit_policy=1#policy">Edit policy</a>`}
     </div>`;
 }
 
@@ -495,7 +486,7 @@ export function registerPricingRoutes(router: Router, requireAuth: (req: Request
     if (!parsed || !channel) {
       await sendPricing(res, coachId, 422, {
         openPolicyEdit: true,
-        policyError: `Use a window of 0 to ${MAX_CANCEL_WINDOW_HOURS} hours and 1 to ${MAX_CHILDREN_PER_BOOKING} children.`,
+        policyError: `Use a window of 0 to ${MAX_CANCEL_WINDOW_HOURS} hours and 1 to ${MAX_CHILDREN_PER_BOOKING} people per booking.`,
       });
       return;
     }
