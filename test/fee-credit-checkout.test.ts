@@ -1644,21 +1644,43 @@ test('in production a live account is asked for in live mode, and an invite row 
   });
 });
 
-test('outside production an account whose mode is not known counts as a test one: the checkout is asked for in test mode', async (t) => {
-  quiet(t);
+test('outside production too, an account whose mode the relay has not reported gets the signed buy link: the app never names a mode of its own choosing', async () => {
   await scene(CREDIT, async ({ relay, db, base }) => {
     const seed = await payableCoach(db, relay, { creditCents: 60, live: null });
     await rateReading(db);
+    // As on a relay row that is not pinned to test: the buy link is a live
+    // one there, and the seller has a live account and no test one.
+    relay.seller('coachatron', seed.coach.handle)!.accountModes = ['live'];
     const key = await startBooking(base, seed);
+    assertBuyLink(await tap(base, seed, key), 'a mode that is not known');
+    assert.equal(relay.charges.length, 0, 'the relay is not asked');
+    assert.equal((await feeCheckouts(db)).length, 1, 'nothing is reserved: only the reading on file');
+    assert.equal(await usable(db, seed.coach.id), 60);
+    const counted = await db.query("select 1 from request_limit where bucket like 'fee-checkout-%'");
+    assert.equal(counted.rows.length, 0);
+
+    // What a guess of "test" would have met at that relay: a refusal, since
+    // the seller has no test account there.
+    await assert.rejects(
+      createSellerCheckout(seed.coach.handle, {
+        userId: 'booking:1:dropin:amt3500',
+        email: 'parent@example.com',
+        returnUrl: checkoutReturnUrl(seed.coach.handle, key),
+        idempotencyKey: 'guess-1',
+        amountCents: 3500,
+        description: 'Goalkeeper Group',
+        live: false,
+      }),
+      (err: unknown) => err instanceof SellerError && err.status === 409 && err.code === 'SELLER_NOT_CONNECTED',
+    );
+
+    // Once the relay has said which it is, the checkout is asked for in that mode.
+    await db.query('update coach_payments set test_mode = false where coach_id = $1', [seed.coach.id]);
     const ref = hostedRef(await tap(base, seed, key), relay);
-    assert.equal(relay.charges[0].modeHeader, 'test');
+    const call = relay.charges.at(-1)!;
+    assert.deepEqual([call.modeHeader, call.mode, call.checkoutRef, call.feeBps], ['live', 'live', ref, 329]);
     const row = (await feeCheckouts(db))[1];
-    assert.deepEqual([row.live, row.checked, row.checkout_ref], [false, true, ref]);
-    // Had the relay made a live checkout for it, the parent would not be sent there.
-    const next = await startBooking(base, seed);
-    await grantFeeCredit(db, seed.coach.id, 60);
-    relay.chargeTamper = (v) => ({ ...v, mode: 'live' });
-    assertBuyLink(await tap(base, seed, next), 'the relay answered a live checkout for a test account');
+    assert.deepEqual([row.live, row.checked, row.checkout_ref], [true, true, ref]);
   });
 });
 

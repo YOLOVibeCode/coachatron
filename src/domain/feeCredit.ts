@@ -379,11 +379,18 @@ async function keepAnswer(
 }
 
 async function tryFeeCheckout(db: DbClient, args: FeeCheckoutRequest, now: Date, left: TimeLeft): Promise<string | null> {
-  // 1. Only while the lower fee is switched on. In production only for a
-  // coach whose payment account is known to be a live one.
+  // 1. Only while the lower fee is switched on, and only for a coach whose
+  // payment account the relay has reported as a test or a live one. The
+  // call below names that mode, so it only repeats what the relay chooses
+  // by itself, as it does for a signed buy link. A mode nobody has reported
+  // is never guessed: naming the wrong one would ask the relay for a
+  // checkout in a mode the coach's other payments are not in. In production
+  // the account must be a live one.
   if (coachInviteStage() !== 'credit') return null;
   const account = await db.query<{ test_mode: boolean | null }>('select test_mode from coach_payments where coach_id = $1', [args.coachId]);
-  const live = account.rows[0]?.test_mode === false;
+  const testMode = account.rows[0]?.test_mode ?? null;
+  if (testMode === null) return null;
+  const live = testMode === false;
   if (inProduction() && !live) return null;
 
   // 2. A second tap on the same purchase goes back to the checkout the
@@ -459,9 +466,10 @@ async function tryFeeCheckout(db: DbClient, args: FeeCheckoutRequest, now: Date,
  * Where to send a parent to pay for this purchase when the coach's fee
  * credit lowers the fee: the relay's page for a checkout the app asked for.
  * Null means "use the signed buy link", which is the answer in every case of
- * doubt: the lower fee is off, the coach has nothing to use, the rate is
- * unconfirmed, the relay refused or was slow, or its answer did not check
- * out. It never throws, so it cannot keep a parent from paying.
+ * doubt: the lower fee is off, the coach has nothing to use, the mode of
+ * the coach's payment account is not known, the rate is unconfirmed, the
+ * relay refused or was slow, or its answer did not check out. It never
+ * throws, so it cannot keep a parent from paying.
  *
  * `left` is what remains of the parent's wait: FEE_CHECKOUT_WAIT_MS from
  * this call on, unless the caller counts it. The wait behind another

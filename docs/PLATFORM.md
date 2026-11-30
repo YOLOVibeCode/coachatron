@@ -249,11 +249,16 @@ SPEC.md §8.1.
   lowers Coachatron's own fee on payments made to that coach. Nothing gives
   a coach fee credit yet, so with no rows the app behaves as before.
   - **When.** Only while `COACH_INVITE_LINKS` is `credit`, only for a coach
-    who has something to use, and in production only for a coach whose
-    payment account is known to be live. Everything else, and every case of
-    doubt below, is the signed buy link at the standard fee: the lower fee
-    can never keep a parent from paying, and the checkout step's error page
-    is never shown because of it.
+    who has something to use, and only for a coach whose payment account
+    the relay has reported as a test or a live one
+    (`coach_payments.test_mode`); in production only a live one. The call
+    names that mode in `X-Store-Mode`, so it repeats what the relay chooses
+    by itself for a signed buy link and never picks a mode of its own: a
+    public buy link is live unless the product's row is pinned to test, and
+    a ref the relay issued in one mode does not resolve in the other.
+    Everything else, and every case of doubt below, is the signed buy link
+    at the standard fee: the lower fee can never keep a parent from paying,
+    and the checkout step's error page is never shown because of it.
   - **The plan**, in whole cents: the standard fee is
     `floor(amount × 500 / 10000)`; the fee aimed at is that less what the
     coach can use, and never under 1 cent; the rate asked for is the lowest

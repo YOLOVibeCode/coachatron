@@ -151,7 +151,9 @@ export async function createSellerCheckout(
     amountCents: number;
     description: string;
     feeBps?: number;
-    /** The seller's payment account takes live money (false: test money). */
+    /** The seller's payment account takes live money (false: test money),
+     * as the relay itself reported it. The call names that mode, so it asks
+     * for nothing the relay would not choose by itself. */
     live: boolean;
     /** How long to wait for the answer. CHECKOUT_TIMEOUT_MS when not given. */
     timeoutMs?: number;
