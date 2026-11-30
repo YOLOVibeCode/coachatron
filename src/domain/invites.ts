@@ -254,27 +254,53 @@ const SHOWN_NAME_MAX = 40;
 /** How much of a stored name is read before it is cleaned and cut. */
 const SHOWN_NAME_READ = 200;
 const SHOWN_NAME_FALLBACK = 'A coach';
+/** A name with this many digits in it is taken to carry a phone number. */
+const PHONE_NUMBER_DIGITS = 7;
+
+/** The start of a text, which is all of a name that is read. The cut can
+ * leave half of a two-part character behind, which is dropped. */
+function startOf(text: string): string {
+  return text.slice(0, SHOWN_NAME_READ).replace(/\p{Cs}/gu, '');
+}
 
 /** What one coach is shown of another coach's name, on the sign-in page and
- * in the Payments block. A name is whatever its coach typed, so it must not
- * carry a way to reach someone: web and email addresses and runs of digits
- * that read as a phone number are taken out, spaces are collapsed, and it
- * is cut to 40 characters. When no letter is left, a plain word stands in. */
+ * in the Payments block. A name is whatever its coach typed, and it is put
+ * into Coachatron's own sentence, so it is cleaned first. The cleaning is
+ * best effort. It removes the common ways a name can carry a phone number,
+ * or a web or email address, and the characters that draw nothing or turn
+ * the line around; words alone can still say anything. Spaces are
+ * collapsed and the name is cut to 40 characters. When no letter is left,
+ * a plain word stands in. */
 export function shownCoachName(name: string): string {
-  const cleaned = name
-    // Only the start can be shown, so only the start is read. The cut can
-    // leave half of a two-part character behind, which is dropped.
-    .slice(0, SHOWN_NAME_READ)
-    .replace(/\p{Cs}/gu, '')
+  // Only the start can be shown, so only the start is read. Other ways to
+  // write a character are then made into the usual one (a fullwidth or
+  // circled digit into a digit, a fullwidth @ or full stop into the plain
+  // one). That can make one character into several, so the start is taken
+  // again: the rules below cost more the longer the text is.
+  const read = startOf(startOf(name).normalize('NFKC'))
+    // Control characters, a tab or a line break among them, are spaces.
+    .replace(/\p{Cc}/gu, ' ')
+    // Characters that draw nothing or set the direction of the line, and
+    // code points that stand for no character: a zero-width space between
+    // two digits, an override that turns the sentence around, a filler
+    // that counts as a letter and shows as a blank.
+    .replace(/[\p{Cf}\p{DI}\p{Co}\p{Cn}]/gu, '')
+    // The full stop of Chinese and Japanese, full or half width, which can
+    // stand in for a dot.
+    .replace(/[\u3002\uFF61]/g, '.')
     // A word with a scheme, www. or an @ in it.
     .replace(/\S*(?::\/\/|www\.|@)\S*/gi, ' ')
     // A bare address: example.com, or example.com/page.
     .replace(/\S*[\p{L}\p{N}]\.(?:[a-z]{2,24}(?=[^\p{L}\p{N}]|$)|\p{L}{2,}\/)\S*/gu, ' ')
     // Any other dot between letters gets a space after it, so what is left
     // cannot be read as an address: "J.Smith" becomes "J. Smith".
-    .replace(/(?<=[\p{L}\p{N}])\.(?=\p{L})/gu, '. ')
-    // Seven or more digits, however they are spaced or punctuated.
-    .replace(/[+(]*\d(?:[\s().+\-/_]*\d){6,}\)?/g, ' ')
+    .replace(/(?<=[\p{L}\p{N}])\.(?=\p{L})/gu, '. ');
+  // Seven or more digits anywhere in the name, of any script, however they
+  // are grouped or split: every run of digits is taken out, with the
+  // spaces and marks a phone number is written with. Fewer are left alone,
+  // so "Coach 23" stays.
+  const digits = read.match(/\p{Nd}/gu)?.length ?? 0;
+  const cleaned = (digits >= PHONE_NUMBER_DIGITS ? read.replace(/[+(]*\p{Nd}(?:[\s().+\-/_]*\p{Nd})*\)?/gu, ' ') : read)
     .replace(/\s+/g, ' ')
     .trim();
   const clipped = Array.from(cleaned).slice(0, SHOWN_NAME_MAX).join('').trim();

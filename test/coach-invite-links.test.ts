@@ -1929,6 +1929,32 @@ test("one coach is shown a short, cleaned form of another coach's name", () => {
   assert.equal(shownCoachName('Dr. Lee'), 'Dr. Lee');
   assert.equal(shownCoachName('Coach 23'), 'Coach 23', 'a short number is not a phone number');
 
+  // Names as people write them come out as they went in.
+  const real = [
+    // Latin, with accents, an apostrophe and a hyphen.
+    "Zoë D'Arcy-Núñez",
+    'Renée O’Brien-Åkesson',
+    // Vietnamese.
+    'Nguyễn Thị Minh Khai',
+    // Chinese, Japanese and Korean.
+    '王小明',
+    '山田 太郎',
+    'さとう ゆき',
+    '김민준',
+    // Arabic (Mohamed Ali) and Hebrew (Dana Levi), by code point so this
+    // file holds no text that runs right to left.
+    '\u0645\u062D\u0645\u062F \u0639\u0644\u064A',
+    '\u05D3\u05E0\u05D4 \u05DC\u05D5\u05D9',
+    // Devanagari, Greek and Cyrillic.
+    'प्रिया शर्मा',
+    'Γιώργος Παπαδόπουλος',
+    'Анна Петрова',
+    // A number that is not a phone number.
+    'Coach 23',
+  ];
+  for (const name of real) assert.equal(shownCoachName(name), name, name);
+  assert.equal(shownCoachName('D.J. Carter'), 'D. J. Carter', 'initials are kept; the dot between two letters gets a space');
+
   // Links.
   assert.equal(shownCoachName('Dana https://example.com/win Lopez'), 'Dana Lopez');
   assert.equal(shownCoachName('Dana HTTP://EXAMPLE.COM'), 'Dana');
@@ -1947,6 +1973,92 @@ test("one coach is shown a short, cleaned form of another coach's name", () => {
   assert.equal(shownCoachName('Dana 5 1 2 5 5 5 0 1 4 2'), 'Dana');
   assert.equal(shownCoachName('Dana 5125550142 Lopez'), 'Dana Lopez');
 
+  // The same things written another way. Whatever comes out has a letter
+  // that draws something, and no character that draws nothing or turns the
+  // line around.
+  const shown = (name: string) => {
+    const out = shownCoachName(name);
+    assert.match(out, /\p{L}/u, JSON.stringify(name));
+    assert.doesNotMatch(out, /[\p{C}\p{DI}]/u, JSON.stringify(name));
+    return out;
+  };
+  const point = (char: string) => `U+${char.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}`;
+  const NUMBER = '5125550142';
+
+  // Seven or more digits in the whole name are a phone number however the
+  // groups are split: every run of digits is taken out. What stood between
+  // the groups is left.
+  for (const mark of ['\u2013', '\u2014', '\u2010', '\u2212', ',', '*', '~', '\u00B7', ' x ', ' then ']) {
+    const out = shown(`Dana 512${mark}555${mark}0142 Lopez`);
+    assert.doesNotMatch(out, /\p{N}/u, `split by ${JSON.stringify(mark)}`);
+    assert.match(out, /^Dana .*Lopez$/, `split by ${JSON.stringify(mark)}`);
+  }
+  assert.equal(shown('Dana 512\u2013555\u20130142'), 'Dana \u2013 \u2013');
+  assert.equal(shown('Room 12 and 34 and 567'), 'Room and and', 'seven digits across the whole name');
+  assert.equal(shown('Coach 1234567'), 'Coach');
+  // Fewer than seven stay, wherever they are.
+  assert.equal(shown('Coach 123456'), 'Coach 123456');
+  assert.equal(shown('Room 12 and 34 and 56'), 'Room 12 and 34 and 56');
+
+  // Digits of another script or style.
+  const digitsFrom = (zero: number) => Array.from(NUMBER, (d) => String.fromCodePoint(zero + Number(d))).join('');
+  const digitsOf = (ten: string) => Array.from(NUMBER, (d) => ten[Number(d)]).join('');
+  const styles: Array<[string, string]> = [
+    ['fullwidth', digitsFrom(0xff10)],
+    ['Arabic-Indic', digitsFrom(0x0660)],
+    ['Devanagari', digitsFrom(0x0966)],
+    ['circled', digitsOf('\u24EA\u2460\u2461\u2462\u2463\u2464\u2465\u2466\u2467\u2468')],
+    ['superscript', digitsOf('\u2070\u00B9\u00B2\u00B3\u2074\u2075\u2076\u2077\u2078\u2079')],
+  ];
+  for (const [style, number] of styles) {
+    assert.equal(number.length, 10, style);
+    assert.doesNotMatch(number, /[0-9]/, `${style}: none of them is a plain digit`);
+    assert.equal(shown(`Dana ${number} Lopez`), 'Dana Lopez', `${style} digits`);
+    assert.equal(shown(`Dana ${number.slice(0, 3)}-${number.slice(3, 6)}-${number.slice(6)}`), 'Dana', `${style} digits in groups`);
+    assert.equal(shown(`Dana 512 555 ${number.slice(6)}`), 'Dana', `${style} digits among plain ones`);
+  }
+
+  // Characters that draw nothing, between digits or beside a dot.
+  for (const nothing of ['\u200B', '\u200C', '\u200D', '\u2060', '\u00AD']) {
+    assert.equal(shown(`Dana ${Array.from(NUMBER).join(nothing)}`), 'Dana', `${point(nothing)} between digits`);
+    assert.equal(shown(`Dana example${nothing}.com`), 'Dana', `${point(nothing)} before a dot`);
+    assert.equal(shown(`Dana example.${nothing}com Lopez`), 'Dana Lopez', `${point(nothing)} after a dot`);
+    assert.equal(shown(`Dana w${nothing}ww.example.com`), 'Dana', `${point(nothing)} in www`);
+    assert.equal(shown(`Da${nothing}na Lo${nothing}pez`), 'Dana Lopez', `${point(nothing)} in a name`);
+  }
+
+  // A full stop, or an @, written another way.
+  for (const stop of ['\u3002', '\uFF0E', '\uFF61']) {
+    assert.equal(shown(`Dana example${stop}com`), 'Dana', `${point(stop)} for a dot`);
+    assert.equal(shown(`Dana www${stop}example${stop}com/join Lopez`), 'Dana Lopez', `${point(stop)} for a dot`);
+  }
+  assert.equal(shown('Dana dana\uFF20example\uFF0Ecom'), 'Dana');
+  assert.equal(shown('Dana dana\uFF20EXAMPLE Lopez'), 'Dana Lopez');
+
+  // Characters that turn the line around: the sentence a name is put in
+  // ("NAME invited you to Coachatron.") reads as it was written.
+  for (const turn of ['\u202E', '\u202D', '\u2066', '\u2067', '\u2068', '\u2069']) {
+    assert.equal(shown(`${turn}Dana Lopez`), 'Dana Lopez', point(turn));
+    assert.equal(shown(`Dana ${turn}Lopez${turn}`), 'Dana Lopez', point(turn));
+  }
+
+  // Letters that draw nothing are not a name.
+  for (const blank of ['\u3164', '\u115F', '\u1160', '\uFFA0']) {
+    assert.equal(shown(blank.repeat(3)), 'A coach', point(blank));
+    assert.equal(shown(`${blank} ${blank}`), 'A coach', point(blank));
+    assert.equal(shown(`Dana${blank} Lopez`), 'Dana Lopez', point(blank));
+  }
+
+  // A control character is a space, so the words either side stay apart.
+  // A code point that stands for no character is dropped: one kept for
+  // private use, which draws whatever a font decides, or one not assigned.
+  for (const control of [0x01, 0x07, 0x1b, 0x7f, 0x85].map((n) => String.fromCodePoint(n))) {
+    assert.equal(shown(`Dana${control}Lopez`), 'Dana Lopez', point(control));
+  }
+  for (const none of [0xe000, 0xf8ff, 0x100000, 0xfdd0, 0xfffe].map((n) => String.fromCodePoint(n))) {
+    assert.equal(shown(`Dana${none} Lo${none}pez`), 'Dana Lopez', point(none));
+  }
+
   // 40 characters, whole ones.
   assert.equal(shownCoachName('x'.repeat(60)), 'x'.repeat(40));
   assert.equal(shownCoachName(`${'Dana '.repeat(7)}Lopez and more`), 'Dana Dana Dana Dana Dana Dana Dana Lopez');
@@ -1954,10 +2066,50 @@ test("one coach is shown a short, cleaned form of another coach's name", () => {
   assert.equal(Array.from(faces).length, 40);
   assert.ok(faces.isWellFormed(), 'never half of a character');
   assert.equal(shownCoachName(`${'a'.repeat(500_000)}.com`), 'a'.repeat(40), 'only the start of a long name is read');
+  // That holds after the name is normalized as well, which can lengthen it:
+  // U+3316 is one character that becomes six, the katakana for "kilometre".
+  // What then lies past the first 200 characters is not read.
+  const grown = '\u3316'.repeat(32).normalize('NFKC');
+  assert.equal(grown.length, 192);
+  const start = `Coach 23 ${'\u3316'.repeat(32)}`;
+  assert.equal(shownCoachName(start), `Coach 23 ${grown}`.slice(0, 40));
+  assert.equal(shownCoachName(`${start} 512 555 0142`), shownCoachName(start), 'a number past the start changes nothing');
 
   // Nothing left: a plain word stands in.
   for (const nothing of ['', '   ', 'https://example.com', '512-555-0142', 'dana@example.com 5125550142', '😀', '()', '2026']) {
     assert.equal(shownCoachName(nothing), 'A coach', JSON.stringify(nothing));
+  }
+});
+
+// The address rules try each place in a word against every later place, so
+// the cost grows with the square of what is read: 200 characters. These are
+// the slowest names of that length a search over letters, dots, digits and
+// marks found, and the characters that become several when normalized,
+// which must not make what is read any longer.
+test('cleaning a name stays fast for the slowest names that can be typed', () => {
+  const fill = (unit: string) => unit.repeat(200).slice(0, 200);
+  const slowest: Array<[string, string]> = [
+    ['one long word', fill('w')],
+    ['one long word in katakana', fill('\u30AD')],
+    ['a letter and a dot, over and over', fill('\u30AD.')],
+    ['the same with runs of w, the slowest found', fill(`${'\u30AD.'.repeat(33)}aa${'w'.repeat(22)}`)],
+    ['dots between letters and digits', fill('\u30AD\u30AD.\u30AD\u30AD\u30AD1')],
+    ['a character that becomes six, over and over', fill('\u3316')],
+    ['the same among ones that become "a.m."', fill('\u33C2\u3316\u3316')],
+    ['a character that becomes eighteen, over and over', fill('\uFDFA')],
+    ['brackets after a phone number', `1234567${'('.repeat(193)}`],
+    ['digits with every mark between them', fill('\u0966 (.-/_+) ')],
+  ];
+  for (const [label, name] of slowest) {
+    assert.equal(name.length, 200, label);
+    // The best of five, so a pause in the test run is not counted.
+    let best = Infinity;
+    for (let run = 0; run < 5; run += 1) {
+      const from = performance.now();
+      shownCoachName(name);
+      best = Math.min(best, performance.now() - from);
+    }
+    assert.ok(best < 50, `${label}: ${best.toFixed(2)} ms`);
   }
 });
 
