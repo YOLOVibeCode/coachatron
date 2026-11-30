@@ -163,7 +163,11 @@ function blockBody(view: InviteBlockView, state: string): SafeHtml {
   if (state === 'off') {
     return confirmCard({
       question: 'Turn off your invite link?',
-      effect: 'The link stops working at once. Coaches who already joined with it stay as they are. You can get a new link any time.',
+      // Getting a link needs payments, so a coach clients cannot pay for
+      // now is not told a new one is theirs any time.
+      effect: `The link stops working at once. Coaches who already joined with it stay as they are. ${
+        view.canInvite ? 'You can get a new link any time.' : 'You can get a new link once clients can pay you here.'
+      }`,
       action: 'off',
       confirm: 'Turn off',
       keep: 'Keep it on',

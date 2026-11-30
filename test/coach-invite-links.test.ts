@@ -707,6 +707,44 @@ test('a coach gets a link, replaces it, and turns it off; each change stops the 
   });
 });
 
+test('the card that asks before a link is turned off says when a new one can be had: any time, or once clients can pay the coach', async () => {
+  await withRelay(async (relay) => {
+    const db = await freshDb();
+    const dana = await payableCoach(db, relay, 'Dana Lopez');
+    const cookie = await coachCookie(db, dana.id);
+    const card = (last: string) =>
+      'Invite a coach to Coachatron ' +
+      'Turn off your invite link? ' +
+      'The link stops working at once. Coaches who already joined with it stay as they are. ' +
+      `${last} ` +
+      'Turn off Keep it on';
+    await withEnv(OPEN, async () => {
+      await withServer(async (base) => {
+        await postForm(base, '/app/payments/invite', cookie, { action: 'get' });
+        assert.ok(await getInviteCode(db, dana.id));
+        assert.equal(visible(await blockOn(base, cookie, '?invite=off')), card('You can get a new link any time.'));
+
+        // Clients cannot pay this coach for now, so after turning the link
+        // off they could not get another: the card says what is true.
+        const seller = relay.seller('coachatron', dana.handle);
+        assert.ok(seller);
+        seller.chargesEnabled = false;
+        assert.equal(visible(await blockOn(base, cookie, '?invite=off')), card('You can get a new link once clients can pay you here.'));
+        await postForm(base, '/app/payments/invite', cookie, { action: 'off' });
+        await postForm(base, '/app/payments/invite', cookie, { action: 'get' });
+        assert.equal(await getInviteCode(db, dana.id), null, 'and none is made until then');
+
+        // Once they can, a new link is theirs to get, and the card says so again.
+        seller.chargesEnabled = true;
+        await blockOn(base, cookie);
+        await postForm(base, '/app/payments/invite', cookie, { action: 'get' });
+        assert.ok(await getInviteCode(db, dana.id));
+        assert.equal(visible(await blockOn(base, cookie, '?invite=off')), card('You can get a new link any time.'));
+      });
+    });
+  });
+});
+
 test('the domain functions match what the address answers', async () => {
   const db = await freshDb();
   const dana = await payableCoach(db, null, 'Dana Lopez');
