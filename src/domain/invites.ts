@@ -231,6 +231,14 @@ export function inviteRefusal(invite: FoundInvite | null): string | null {
   return invite.full ? INVITE_LINK_FULL : null;
 }
 
+/** The invite as a sign-up uses it: the one found, unless its link cannot
+ * let in more coaches. Only this one is named on the sign-up forms ("NAME
+ * invited you to Coachatron.") and only this one is recorded with the new
+ * account, so nobody is recorded as invited by a coach no form named. */
+export function usableInvite(invite: FoundInvite | null): FoundInvite | null {
+  return invite && !invite.full ? invite : null;
+}
+
 /** The names of the coaches who signed up with this coach's link, in the
  * order they joined, as they typed them. */
 export async function listJoinedNames(db: DbClient, inviterId: number): Promise<string[]> {

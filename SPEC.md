@@ -615,20 +615,28 @@ unset, the link's address is not found and no coach sees anything new.
   marketing automation, and §3 and §10 still hold.
 - **The limit.** Only a sign-up the link is what let in counts toward the 5;
   a coach who is on the list, or who signs up while sign-up is open to
-  everyone, is recorded and not counted. With `COACH_INVITE_LIMIT=0` no link
-  lets anyone in. Two sign-ups at once cannot both take the last place.
+  everyone, is not counted. With `COACH_INVITE_LIMIT=0` no link lets anyone
+  in. Two sign-ups at once cannot both take the last place.
 - **What each coach sees.** The new coach sees the name of the coach who
   invited them, and that coach sees the names of the coaches who joined with
   their link. While sign-up is open to everyone, a coach can sign up without
-  the invite.
+  the invite. Who invited whom is recorded for a sign-up whose forms named
+  the inviting coach, counted or not, and for no other: a link that cannot
+  let in more coaches names nobody, so a coach on the list who still carries
+  it signs up as if without it.
 - **A text from an unknown number is unchanged.** While sign-up is
   invite-only it still gets the invite-only reply and no start link, so a
   coach who was invited signs up from the link.
-- **Limits.** Links opened are limited per client address, and the sign-in
-  codes one coach's link lets people ask for are limited per inviting coach
-  (10 an hour, 20 a day), so a link that reached the wrong hands cannot use
-  up the app-wide ceiling on texts to people who are not signed in
-  (`docs/PLATFORM.md` §4.5).
+- **Limits.** Links opened are limited per client address. While sign-up is
+  invite-only, a sign-in code for a person who has no account and is not on
+  the list is sent only with a link that can still let someone in, and
+  counts for the inviting coach (10 an hour, 20 a day). That holds at every
+  step of sign-up that sends a code (asking for one, adding a mobile,
+  linking to an account a coach already has) and is decided from the list,
+  so leaving the link out of a request, replacing the link, turning it off
+  or unsetting the switch stops the codes at once. A link that reached the
+  wrong hands therefore cannot use up the app-wide ceiling on texts to
+  people who are not signed in (`docs/PLATFORM.md` §4.5).
 - **Not built yet.** A later change will lower Coachatron's fee for the
   inviting coach.
 

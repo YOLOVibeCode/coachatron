@@ -15,6 +15,7 @@ import {
   replaceInviteLink,
   shownCoachName,
   turnOffInviteLink,
+  usableInvite,
   type FoundInvite,
 } from '../domain/invites.js';
 import { appBaseUrl } from '../domain/payments.js';
@@ -52,10 +53,11 @@ export async function visitorInvite(req: Request): Promise<FoundInvite | null> {
 /** The line a sign-up form shows a person whose invite can let them in:
  * who invited them. Where anyone may sign up, it also offers to go on
  * without the invite. Nothing for no invite, or one that cannot let in
- * more coaches. */
+ * more coaches (usableInvite): that one is not recorded either. */
 export function inviteNotice(invite: FoundInvite | null): SafeHtml | null {
-  if (!invite || invite.full) return null;
-  return html`<p class="muted invite-notice">${shownCoachName(invite.inviterName)} invited you to Coachatron.${
+  const usable = usableInvite(invite);
+  if (!usable) return null;
+  return html`<p class="muted invite-notice">${shownCoachName(usable.inviterName)} invited you to Coachatron.${
     coachInvitesOn() ? raw('') : html` <a href="${WITHOUT_INVITE}">Sign up without this invite</a>`
   }</p>`;
 }

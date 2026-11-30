@@ -11,7 +11,7 @@ import {
   normalizePhone,
   type CoachRow,
 } from '../domain/auth.js';
-import { CoachInviteRequired, coachInvitesOn, INVITE_ONLY_PAGE, inviteRefusal, signupAllowed } from '../domain/invites.js';
+import { CoachInviteRequired, coachInvitesOn, INVITE_ONLY_PAGE, inviteRefusal, signupAllowed, usableInvite } from '../domain/invites.js';
 import { consumeStartLink, getOpenStartLink, reopenStartLink } from '../domain/startLink.js';
 import { clientKey, START_BOX_LIMITS, takeRequest } from '../domain/requestLimits.js';
 import { handleSetupMessage } from '../domain/setup.js';
@@ -368,7 +368,8 @@ landingRouter.post('/start/:token', async (req, res) => {
         email: extraEmail ?? '',
         emailVerified: false,
         tz: isValidTimeZone(tz) ? tz : DEFAULT_TZ,
-        invite,
+        // Recorded only when the form named the coach who invited them.
+        invite: usableInvite(invite),
       });
     } catch (err) {
       if (err instanceof CoachInviteRequired) {

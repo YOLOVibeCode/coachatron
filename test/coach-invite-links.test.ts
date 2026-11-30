@@ -27,9 +27,11 @@ import {
   shownCoachName,
   turnOffInviteLink,
 } from '../src/domain/invites.js';
+import { chargesUsable, getPaymentsRow } from '../src/domain/payments.js';
 import { createStartLink } from '../src/domain/startLink.js';
 import { coachInviteLimit, coachInviteStage, INVITE_LINK_RULES_VERSION, visitorTextLimits } from '../src/config.js';
 import { isPrivateLinkPath, pathForLog } from '../src/lib/headers.js';
+import { encodeStartCookie } from '../src/lib/startCookie.js';
 import { alertsSettled, resetAlerts, setAlertFetch } from '../src/lib/alerts.js';
 import { PRODUCTION_ROBOTS } from '../src/routes/site.js';
 import { runMigrations } from '../src/db/migrate.js';
@@ -119,6 +121,14 @@ async function linkOf(db: DbClient, coachId: number): Promise<string> {
 
 /** The cookie a browser carries after opening a link. */
 const holding = (code: string) => `${INVITE_COOKIE}=${code}`;
+
+/** A browser's cookies with the invite link's left out, as a request made
+ * by hand can leave it out. */
+const withoutInvite = (jar: string) =>
+  jar
+    .split('; ')
+    .filter((c) => !c.startsWith(`${INVITE_COOKIE}=`))
+    .join('; ');
 
 function form(base: string, path: string, body: Record<string, string>, opts: { cookie?: string; address?: string } = {}): Promise<Response> {
   return fetch(`${base}${path}`, {
@@ -343,7 +353,16 @@ test('with the switch unset nothing is new: the address is not found, Payments h
           assert.equal(refused.status, 422);
           assert.match(await refused.text(), new RegExp(INVITE_ONLY_SIGNIN));
           assert.equal(emailsTo(relay, 'casey@example.com'), 0);
-          assert.equal((await form(base, '/signin/otp', { contact: LISTED }, { cookie: holding(code) })).status, 303);
+          // A coach on the list gets a code, adds a mobile on the way in and
+          // confirms it, as before, and nobody is recorded as having invited them.
+          const jar = await reachProfileStep(base, relay, LISTED, holding(code));
+          const added = await form(base, '/signin/profile', { name: 'Harper Quinn', extra: '5558009005', sms_consent: '1', tz: TZ }, { cookie: jar });
+          assert.equal(added.status, 303);
+          assert.equal(added.headers.get('location'), '/signin/confirm-phone');
+          const confirmJar = [cookieJar(added), holding(code)].join('; ');
+          const confirmed = await form(base, '/signin/confirm-phone', { code: textedCode(relay, '+15558009005') }, { cookie: confirmJar });
+          assert.equal(confirmed.status, 303);
+          assert.deepEqual(await inviterRows(db), []);
         });
         await assert.rejects(() => createCoach(db, { phone: null, email: 'casey@example.com', name: 'Casey Reed', tz: TZ }), CoachInviteRequired);
       });
@@ -384,6 +403,58 @@ test('a coach clients cannot pay yet sees one line, and asking for a link makes 
         assert.equal(await replaceInviteLink(db, id), null);
         assert.equal(await getInviteCode(db, id), null);
       }
+    });
+  });
+});
+
+// A coach who had a link when clients stopped being able to pay them (a
+// payment account under review, say) reads the same one line as a coach
+// who never connected: those are the words chosen for this block. This
+// test says what that leaves standing. Whether such a coach should also be
+// offered "Turn off" is for the owner to decide, and would change here.
+test('a coach clients could pay and no longer can reads the one line; the link they had works until it is turned off', async () => {
+  await withRelay(async (relay) => {
+    const db = await freshDb();
+    const dana = await payableCoach(db, relay, 'Dana Lopez');
+    const cookie = await coachCookie(db, dana.id);
+    await withEnv(OPEN, async () => {
+      await withServer(async (base) => {
+        const opens = async (code: string) => (await fetch(`${base}/i/${code}`, { redirect: 'manual' })).status;
+        await postForm(base, '/app/payments/invite', cookie, { action: 'get' });
+        const code = await getInviteCode(db, dana.id);
+        assert.ok(code);
+        assert.ok((await blockOn(base, cookie)).includes(`/i/${code}`));
+
+        // The relay now answers that clients cannot pay this coach, and the
+        // Payments screen saves that answer on its way to the block.
+        const seller = relay.seller('coachatron', dana.handle);
+        assert.ok(seller);
+        seller.chargesEnabled = false;
+        for (const query of ['', '?invite=off', '?invite=new']) {
+          const block = await blockOn(base, cookie, query);
+          assert.equal(visible(block), 'Invite a coach to Coachatron You can invite a coach once clients can pay you here.', query);
+          assert.doesNotMatch(block, /<form|<input|<button|<a /, query);
+        }
+        assert.equal(await canInvite(db, dana.id), false);
+
+        // No link is made, and the one they have is not swapped for another.
+        for (const action of ['get', 'new']) {
+          assert.equal((await postForm(base, '/app/payments/invite', cookie, { action })).headers.get('location'), '/app/payments?invite=open#invite', action);
+        }
+        assert.equal(await getInviteCode(db, dana.id), code);
+        // The link they sent before this still opens.
+        assert.equal(await opens(code), 303);
+        // Turning it off needs no payments: the form's own "off" stops it.
+        const off = await postForm(base, '/app/payments/invite', cookie, { action: 'off' });
+        assert.equal(off.headers.get('location'), '/app/payments?invite=turned-off#invite');
+        assert.equal(await getInviteCode(db, dana.id), null);
+        assert.equal(await opens(code), 410);
+
+        // Once clients can pay them again, the block offers a link as before.
+        seller.chargesEnabled = true;
+        const again = await blockOn(base, cookie);
+        assert.match(again, /<button type="submit" name="action" value="get" class="ghost">Get your invite link<\/button>/);
+      });
     });
   });
 });
@@ -450,13 +521,19 @@ test('a coach gets a link, replaces it, and turns it off; each change stops the 
         assert.match(withLink, /<a class="action ghost" href="\/app\/payments\?invite=new#invite">Get a new link<\/a>/);
         assert.match(withLink, /<a class="action ghost" href="\/app\/payments\?invite=off#invite">Turn off<\/a>/);
 
-        // Sending the form again keeps the link a coach may already have sent.
+        // The row says which rules its coach read when they got or replaced
+        // the link. As if this one was got under rules from before:
+        const underOlderRules = () => db.query("update coach_invite set rules_version = 'links-0' where coach_id = $1", [dana.id]);
+        await underOlderRules();
+
+        // Sending the form again keeps the link a coach may already have
+        // sent, and says nothing new about what they read.
         await postForm(base, '/app/payments/invite', cookie, { action: 'get' });
-        assert.equal(await getInviteCode(db, dana.id), first);
+        assert.deepEqual(await row(), [{ code: first, rules_version: 'links-0', admit_limit: null, off: false }]);
         // A value the form does not send changes nothing.
         const odd = await postForm(base, '/app/payments/invite', cookie, { action: 'everything' });
         assert.equal(odd.status, 303);
-        assert.equal(await getInviteCode(db, dana.id), first);
+        assert.deepEqual(await row(), [{ code: first, rules_version: 'links-0', admit_limit: null, off: false }]);
         assert.equal(await opens(first), 303);
 
         // Get a new link: asked first, then done.
@@ -474,7 +551,11 @@ test('a coach gets a link, replaces it, and turns it off; each change stops the 
         assert.ok(second);
         assert.match(second, CODE);
         assert.notEqual(second, first);
-        assert.deepEqual(await row(), [{ code: second, rules_version: 'links-1', admit_limit: null, off: false }], 'the same row, a new code');
+        assert.deepEqual(
+          await row(),
+          [{ code: second, rules_version: 'links-1', admit_limit: null, off: false }],
+          'the same row, a new code, and the rules as they read when they asked for it',
+        );
         const after = await blockOn(base, cookie, '?invite=replaced');
         assert.match(after, /<p>This is your new link\. The one before no longer works\.<\/p>/);
         assert.ok(after.includes(`value="https://coachatron.com/i/${second}"`));
@@ -505,10 +586,12 @@ test('a coach gets a link, replaces it, and turns it off; each change stops the 
         assert.match(askOff, /<a class="action ghost" href="\/app\/payments#invite">Keep it on<\/a>/);
         assert.equal(await opens(second), 303, 'asking changes nothing');
 
+        await underOlderRules();
         const off = await postForm(base, '/app/payments/invite', cookie, { action: 'off' });
         assert.equal(off.status, 303);
         assert.equal(off.headers.get('location'), '/app/payments?invite=turned-off#invite');
-        assert.deepEqual(await row(), [{ code: null, rules_version: 'links-1', admit_limit: null, off: true }], 'the row is kept, with no code');
+        const turnedOffRow = [{ code: null, rules_version: 'links-0', admit_limit: null, off: true }];
+        assert.deepEqual(await row(), turnedOffRow, 'the row is kept, with no code');
         assert.equal(await opens(second), 410);
         assert.equal(await opens(first), 410);
         const turnedOff = await blockOn(base, cookie, '?invite=turned-off');
@@ -520,10 +603,11 @@ test('a coach gets a link, replaces it, and turns it off; each change stops the 
         // A "Get a new link" form left open after Turn off makes nothing.
         const stale = await postForm(base, '/app/payments/invite', cookie, { action: 'new' });
         assert.equal(stale.headers.get('location'), '/app/payments?invite=open#invite');
-        assert.equal(await getInviteCode(db, dana.id), null);
         assert.equal(await replaceInviteLink(db, dana.id), null);
+        assert.deepEqual(await row(), turnedOffRow);
 
-        // Getting one again is a new code on the same row, never an old one back.
+        // Getting one again is a new code on the same row, never an old one
+        // back, under the rules above the button they pressed.
         await postForm(base, '/app/payments/invite', cookie, { action: 'get' });
         const third = await getInviteCode(db, dana.id);
         assert.ok(third);
@@ -580,6 +664,27 @@ test('the domain functions match what the address answers', async () => {
   });
 });
 
+test('a link needs charges switched on and nothing more: in production a coach whose payment account is a test one still gets it', async () => {
+  const db = await freshDb();
+  const dana = await payableCoach(db, null, 'Dana Lopez');
+  await db.query('update coach_payments set test_mode = true where coach_id = $1', [dana.id]);
+  await withEnv({ ...OPEN, APP_ENV: 'production', ALLOW_TEST_PAYMENTS: undefined }, async () => {
+    // What decides whether a parent can pay here says no for this coach,
+    // as it does for every coach in production until live payments are on.
+    const payments = await getPaymentsRow(db, dana.id);
+    assert.ok(payments);
+    assert.equal(chargesUsable(payments), false, 'a parent cannot pay this coach in production');
+    // The link asks only whether charges are switched on.
+    assert.equal(await canInvite(db, dana.id), true);
+    const first = await makeInviteLink(db, dana.id);
+    assert.ok(first, 'a link is made');
+    assert.match(first, CODE);
+    const second = await replaceInviteLink(db, dana.id);
+    assert.ok(second && second !== first, 'and replaced');
+    assert.equal((await findInvite(db, second))?.inviterId, dana.id);
+  });
+});
+
 // ---- Signing up with a link ----
 
 test('while sign-up is invite-only, a link lets a coach who is not on the list sign up, and records who invited them', async () => {
@@ -611,6 +716,13 @@ test('while sign-up is invite-only, a link lets a coach who is not on the list s
         assert.equal(noticeOn(welcomed), '<p class="muted invite-notice">Dana Lopez invited you to Coachatron.</p>');
         assert.doesNotMatch(welcomed, /Invite-only while we test/);
         assert.doesNotMatch(welcomed, /Sign up without this invite/, 'while invite-only there is no other way in to offer');
+        // It says so again when the form comes back with something to fix.
+        const typo = await form(base, '/signin/otp', { contact: 'not a contact' }, { cookie: invited });
+        assert.equal(typo.status, 422);
+        const typoPage = readable(await typo.text());
+        assert.match(typoPage, /<p class="error">Enter an email address or a mobile number\.<\/p>/);
+        assert.equal(noticeOn(typoPage), '<p class="muted invite-notice">Dana Lopez invited you to Coachatron.</p>');
+        assert.doesNotMatch(typoPage, /Invite-only while we test/);
 
         // The same contact now gets a code and finishes sign-up.
         const asked = await form(base, '/signin/otp', { contact: 'riley@example.com' }, { cookie: invited });
@@ -711,6 +823,17 @@ test('the line that says who invited them shows on the profile, confirm-mobile a
           assert.match(cleared(started) ?? '', /^cx_invite=; .*Max-Age=0$/, 'cleared on the start-link way in too');
           assert.deepEqual(await inviterRows(db), [letIn('Riley Park', dana.id, true), letIn('Casey Reed', dana.id, true)]);
 
+          // A visitor who typed their week on the landing page and then
+          // opened a link carries both cookies. Sign-in ends on the saved
+          // week, and that way out clears the invite cookie as well.
+          const week = `cx_start=${encodeStartCookie('Tuesdays at 6, 60 min, 8 kids, $35')}`;
+          const saved = await signUpByEmail(base, relay, 'avery@example.com', 'Avery Stone', `${invited}; ${week}`);
+          assert.equal(saved.status, 303);
+          assert.equal(saved.headers.get('location'), '/app/schedule?setup=1');
+          assert.match(saved.headers.getSetCookie()[0], /^cx_session=/, 'the session cookie is still the first one set');
+          assert.match(cleared(saved) ?? '', /^cx_invite=; .*Max-Age=0$/, 'cleared on the saved-week way in too');
+          assert.deepEqual((await inviterRows(db)).at(-1), letIn('Avery Stone', dana.id, true));
+
           // A start link opened without an invite sets no invite cookie.
           await withEnv({ COACH_INVITES: undefined }, async () => {
             const plain = await createStartLink(db, '+15558009004', 'Tuesdays at 6, 60 min, 8 kids, $35');
@@ -773,15 +896,24 @@ test('a link lets in five while sign-up is invite-only; the sixth is told it is 
         );
         assert.equal(await coachCount(db), before, 'no account was made');
 
-        // A coach on the list does not need the link: they sign up, and the
-        // link is recorded as theirs without counting.
-        assert.equal((await signUpByEmail(base, relay, LISTED, 'Harper Quinn', invited)).status, 303);
-        assert.deepEqual((await inviterRows(db)).at(-1), letIn('Harper Quinn', dana.id, false));
+        // A coach on the list does not need the link, and a full link names
+        // nobody on the sign-up forms. They sign up as they would have
+        // without it, and nobody is recorded as having invited them.
+        const listedJar = await reachProfileStep(base, relay, LISTED, invited);
+        assert.equal(noticeOn(await pageAt(base, '/signin/profile', listedJar)), null, 'no form said a coach invited them');
+        const listed = await form(base, '/signin/profile', { name: 'Harper Quinn', tz: TZ }, { cookie: listedJar });
+        assert.equal(listed.status, 303);
+        assert.equal(listed.headers.get('location'), '/app/schedule');
+        assert.deepEqual(
+          await inviterRows(db),
+          names.map((name) => letIn(name, dana.id, true)),
+          'the five the link let in, and nobody else',
+        );
         assert.equal((await findInvite(db, code))?.admitted, 5);
 
         // The inviting coach reads who joined, that the link is full, and no number.
         const block = await blockOn(base, cookie);
-        assert.match(block, /<p>Joined with your link: Avery Stone, Blake Ortiz, Casey Reed, Devon Hale, Emery Vance, Harper Quinn\.<\/p>/);
+        assert.match(block, /<p>Joined with your link: Avery Stone, Blake Ortiz, Casey Reed, Devon Hale, Emery Vance\.<\/p>/);
         assert.match(block, /<p class="muted">Your link has let in as many coaches as it can for now\.<\/p>/);
         assert.doesNotMatch(visible(block), /\d/, 'no count and no countdown');
       });
@@ -807,12 +939,100 @@ test('a link lets in five while sign-up is invite-only; the sixth is told it is 
 
         const block = await blockOn(base, cookie);
         assert.match(block, /<p class="muted">Know a coach who could use Coachatron\? Send them your link\.<\/p>/);
-        assert.match(block, /Joined with your link: Avery Stone, Blake Ortiz, Casey Reed, Devon Hale, Emery Vance, Harper Quinn, Finley Brooks\./);
+        assert.match(block, /Joined with your link: Avery Stone, Blake Ortiz, Casey Reed, Devon Hale, Emery Vance, Finley Brooks\./);
         assert.doesNotMatch(block, /as many coaches as it can|invite-only/);
         assert.doesNotMatch(visible(block), /\d/);
       });
     });
   });
+});
+
+test('a coach on the list who opened a link is recorded as invited only when the sign-up forms named the coach who invited them', async () => {
+  setComplete(fakeComplete({ coach_timezone: null, session_types: [], weekly: [], packages: [], plans: [] }));
+  try {
+    await withRelay(async (relay) => {
+      const db = await freshDb();
+      const dana = await payableCoach(db, relay, 'Dana Lopez');
+      const code = await linkOf(db, dana.id);
+      const invited = holding(code);
+      const line = '<p class="muted invite-notice">Dana Lopez invited you to Coachatron.</p>';
+      const clearedInvite = (res: Response) => res.headers.getSetCookie().some((c) => /^cx_invite=; .*Max-Age=0$/.test(c));
+      // Everyone who signs up here is on the list, so none of them needs the link.
+      const onList = ['one@example.com', 'two@example.com', '+15558009061', 'four@example.com', 'five@example.com', '+15558009062'].join(', ');
+
+      /** Signs three of them up with the link's cookie along, one by each
+       * way in: the profile step, a mobile to confirm, and a start link.
+       * `shown` is the invite line every form on the way has to show. */
+      const threeWaysIn = async (base: string, who: { profile: string; mobile: [string, string]; start: string; names: string[] }, shown: string | null) => {
+        // Finishing the profile.
+        const profileJar = await reachProfileStep(base, relay, who.profile, invited);
+        assert.equal(noticeOn(await pageAt(base, '/signin/profile', profileJar)), shown);
+        const byProfile = await form(base, '/signin/profile', { name: who.names[0], tz: TZ }, { cookie: profileJar });
+        assert.equal(byProfile.status, 303);
+        assert.ok(clearedInvite(byProfile));
+
+        // Adding a mobile and confirming it. Their email is on the list, so
+        // the text is theirs to ask for whatever the link can do.
+        const [email, mobile] = who.mobile;
+        const mobileJar = await reachProfileStep(base, relay, email, invited);
+        const added = await form(base, '/signin/profile', { name: who.names[1], extra: mobile, sms_consent: '1', tz: TZ }, { cookie: mobileJar });
+        assert.equal(added.status, 303);
+        assert.equal(added.headers.get('location'), '/signin/confirm-phone');
+        const confirmJar = [cookieJar(added), invited].join('; ');
+        assert.equal(noticeOn(await pageAt(base, '/signin/confirm-phone', confirmJar)), shown);
+        const byMobile = await form(base, '/signin/confirm-phone', { code: textedCode(relay, mobile) }, { cookie: confirmJar });
+        assert.equal(byMobile.status, 303);
+        assert.ok(clearedInvite(byMobile));
+
+        // The start link a text from their own number got them.
+        const token = await createStartLink(db, who.start, 'Tuesdays at 6, 60 min, 8 kids, $35');
+        assert.equal(noticeOn(await pageAt(base, `/start/${token}`, invited)), shown);
+        const byStart = await form(base, `/start/${token}`, { name: who.names[2], tz: TZ }, { cookie: invited });
+        assert.equal(byStart.status, 303);
+        assert.ok(clearedInvite(byStart));
+      };
+
+      // A link that cannot let anyone in names nobody, and records nobody.
+      await withEnv({ ...INVITE_ONLY, COACH_INVITES: onList, COACH_INVITE_LIMIT: '0' }, async () => {
+        await withServer(async (base) => {
+          assert.equal((await findInvite(db, code))?.full, true);
+          const signin = await pageAt(base, '/signin', invited);
+          assert.equal(noticeOn(signin), null);
+          assert.match(signin, /Invite-only while we test\./);
+          await threeWaysIn(
+            base,
+            { profile: 'one@example.com', mobile: ['two@example.com', '+15558009063'], start: '+15558009061', names: ['Avery Stone', 'Blake Ortiz', 'Casey Reed'] },
+            null,
+          );
+          assert.deepEqual(await inviterRows(db), [], 'nobody was told a coach invited them, so nobody is recorded as invited');
+          assert.doesNotMatch(await blockOn(base, await coachCookie(db, dana.id)), /Joined with your link/);
+        });
+      });
+
+      // A link that can: every form names the coach, and the three are
+      // recorded without taking any of the link's places.
+      await withEnv({ ...INVITE_ONLY, COACH_INVITES: onList }, async () => {
+        await withServer(async (base) => {
+          assert.equal(noticeOn(await pageAt(base, '/signin', invited)), line);
+          await threeWaysIn(
+            base,
+            { profile: 'four@example.com', mobile: ['five@example.com', '+15558009064'], start: '+15558009062', names: ['Devon Hale', 'Emery Vance', 'Finley Brooks'] },
+            line,
+          );
+          assert.deepEqual(await inviterRows(db), [
+            letIn('Devon Hale', dana.id, false),
+            letIn('Emery Vance', dana.id, false),
+            letIn('Finley Brooks', dana.id, false),
+          ]);
+          assert.deepEqual(await findInvite(db, code), { inviterId: dana.id, inviterName: 'Dana Lopez', admitted: 0, limit: 5, full: false });
+          assert.deepEqual(await hitsFor(db, inviteCodeKey(dana.id)), {}, 'and none of their codes counts for the coach whose link it is');
+          assert.match(await blockOn(base, await coachCookie(db, dana.id)), /<p>Joined with your link: Devon Hale, Emery Vance, Finley Brooks\.<\/p>/);
+        });
+      });
+    });
+  } finally {
+    resetComplete();
+  }
 });
 
 test("the limit is COACH_INVITE_LIMIT, or the coach's own when one is set, and 0 lets nobody in", async () => {
@@ -1114,7 +1334,10 @@ test("codes asked for through one coach's link are counted for that coach, from 
         await setHits(db, [hourly], key, 10);
         const over = await ask('a3@example.com', code, '203.0.113.3');
         assert.equal(over.status, 429);
-        assert.match(await over.text(), /<p class="error">Too many codes asked for with this invite link\. Try again later\.<\/p>/);
+        const overPage = readable(await over.text());
+        assert.match(overPage, /<p class="error">Too many codes asked for with this invite link\. Try again later\.<\/p>/);
+        assert.equal(noticeOn(overPage), '<p class="muted invite-notice">Dana Lopez invited you to Coachatron.</p>', 'the form still says who invited them');
+        assert.doesNotMatch(overPage, /Invite-only while we test/);
         assert.equal(emailsTo(relay, 'a3@example.com'), 0, 'no code is sent');
 
         // Another coach's link is not held back.
@@ -1178,6 +1401,157 @@ test('a mobile added during a sign-up the link lets in counts for the inviting c
         const mine = await form(base, '/signin/profile', { name: 'Harper Quinn', extra: '5558009033', sms_consent: '1', tz: TZ }, { cookie: listed });
         assert.equal(mine.status, 303);
         assert.equal(relay.sms.length, texts + 1);
+      });
+    });
+  });
+});
+
+test('a code for a person the list does not let in needs a working link at every step, whether or not the request carries its cookie', async () => {
+  await withRelay(async (relay) => {
+    const db = await freshDb();
+    const dana = await payableCoach(db, relay, 'Dana Lopez');
+    const first = await linkOf(db, dana.id);
+    const key = inviteCodeKey(dana.id);
+    const counted = { 'invite-code-day': 1, 'invite-code-hour': 1 };
+    await withEnv(INVITE_ONLY, async () => {
+      await withServer(async (base) => {
+        // The link lets a person who is not on the list ask for one emailed
+        // code. Entering it gives the browser the sign-up cookie, which
+        // works for 15 minutes and can be sent again and again by hand.
+        const jar = await reachProfileStep(base, relay, 'p1@example.com', holding(first));
+        const flow = withoutInvite(jar);
+        assert.match(flow, /^cx_signin=[^;]+$/, 'the sign-up cookie alone');
+        assert.deepEqual(await hitsFor(db, key), counted);
+        const accounts = await coachCount(db);
+        assert.equal(relay.sms.length, 0);
+
+        const addMobile = (cookie: string, mobile: string, address?: string) =>
+          form(base, '/signin/profile', { name: 'Avery Stone', extra: mobile, sms_consent: '1', tz: TZ }, { cookie, address });
+        const refused = async (res: Response, label: string) => {
+          assert.equal(res.status, 422, label);
+          const page = readable(await res.text());
+          assert.ok(page.includes(`<p class="error">${INVITE_ONLY_SIGNIN}</p>`), `${label}: the invite-only words`);
+          assert.equal(noticeOn(page), null, label);
+          assert.equal(relay.sms.length, 0, `${label}: no code is texted`);
+          assert.deepEqual(await hitsFor(db, key), counted, `${label}: nothing more is counted for the coach`);
+        };
+
+        // The text that confirms an added mobile, asked for without the
+        // link's cookie: to any number, from any address.
+        await refused(await addMobile(flow, '5558009051'), 'no invite cookie');
+        await refused(await addMobile(flow, '5558009052', '203.0.113.20'), 'no invite cookie, from another address');
+        assert.deepEqual(await hitsFor(db, '203.0.113.20'), {}, 'refused before anything is counted');
+        // With the cookie of a link its coach has replaced since.
+        const second = await replaceInviteLink(db, dana.id);
+        assert.ok(second);
+        await refused(await addMobile(jar, '5558009051'), 'a link that was replaced');
+        // And of one its coach has turned off.
+        await turnOffInviteLink(db, dana.id);
+        await refused(await addMobile(`${flow}; ${holding(second)}`, '5558009051'), 'a link that was turned off');
+        // Finishing without a mobile is refused the same way.
+        await refused(await form(base, '/signin/profile', { name: 'Avery Stone', tz: TZ }, { cookie: flow }), 'finishing the profile');
+        // So is a request made while invite links are switched off, even
+        // with the cookie of a link that would work: the list alone decides.
+        const third = await linkOf(db, dana.id);
+        await withEnv({ COACH_INVITE_LINKS: undefined }, async () => {
+          await refused(await addMobile(`${flow}; ${holding(third)}`, '5558009051'), 'invite links switched off');
+        });
+
+        // With a link that works the same sign-up goes on, and the text
+        // counts for the coach whose link it is.
+        const added = await addMobile(`${flow}; ${holding(third)}`, '5558009051');
+        assert.equal(added.status, 303);
+        assert.equal(added.headers.get('location'), '/signin/confirm-phone');
+        assert.equal(relay.sms.length, 1);
+        assert.deepEqual(await hitsFor(db, key), { 'invite-code-day': 2, 'invite-code-hour': 2 });
+
+        // Entering that code without the link's cookie makes no account.
+        const confirmed = await form(base, '/signin/confirm-phone', { code: textedCode(relay, '+15558009051') }, { cookie: cookieJar(added) });
+        assert.equal(confirmed.status, 422);
+        assert.ok(readable(await confirmed.text()).includes(`<p class="error">${INVITE_ONLY_SIGNIN}</p>`));
+        assert.equal(await coachCount(db), accounts, 'no account was made');
+        assert.deepEqual(await inviterRows(db), []);
+      });
+    });
+  });
+});
+
+test('a code that links a sign-up to an account a coach already has counts for the inviting coach too, and needs the link', async () => {
+  await withRelay(async (relay) => {
+    const db = await freshDb();
+    const dana = await payableCoach(db, relay, 'Dana Lopez');
+    // A coach who already has an account, with a mobile on it and no email.
+    const jordan = await createCoach(db, { phone: '+15558009070', email: '', name: 'Jordan Pike', tz: TZ });
+    const invited = holding(await linkOf(db, dana.id));
+    const key = inviteCodeKey(dana.id);
+    const [hourly] = INVITE_CODE_LIMITS;
+    const linkCode = () => {
+      const text = relay.sms.filter((m) => m.to === '+15558009070').at(-1);
+      assert.ok(text, 'a code was texted to the mobile on the account');
+      return /code to link this mobile is (\d{6})/.exec(text.body)![1];
+    };
+    await withEnv(INVITE_ONLY, async () => {
+      await withServer(async (base) => {
+        // A person the link let ask for a code gives, as their mobile, the
+        // one on that account. They are asked to show it is theirs.
+        const jar = await reachProfileStep(base, relay, 'p1@example.com', invited);
+        const toLink = await form(base, '/signin/profile', { name: 'Avery Stone', extra: '5558009070', sms_consent: '1', tz: TZ }, { cookie: jar });
+        assert.equal(toLink.status, 303);
+        assert.equal(toLink.headers.get('location'), '/signin/link');
+        const linking = cookieJar(toLink);
+        assert.match(linking, /^cx_signin=[^;]+$/);
+        assert.equal(relay.sms.length, 0, 'nothing is sent until they ask');
+        assert.deepEqual(await hitsFor(db, key), { 'invite-code-day': 1, 'invite-code-hour': 1 });
+
+        // Asked for without the link's cookie, or while invite links are
+        // switched off: no text to that coach, and nothing more counted.
+        const refused = async (res: Response, label: string) => {
+          assert.equal(res.status, 422, label);
+          assert.ok(readable(await res.text()).includes(`<p class="error">${INVITE_ONLY_SIGNIN}</p>`), label);
+          assert.equal(relay.sms.length, 0, label);
+          assert.deepEqual(await hitsFor(db, key), { 'invite-code-day': 1, 'invite-code-hour': 1 }, label);
+        };
+        await refused(await form(base, '/signin/link', {}, { cookie: linking }), 'no invite cookie');
+        await withEnv({ COACH_INVITE_LINKS: undefined }, async () => {
+          await refused(await form(base, '/signin/link', {}, { cookie: `${linking}; ${invited}` }), 'invite links switched off');
+        });
+
+        // With it, the code goes out and counts for the coach whose link it is.
+        const sent = await form(base, '/signin/link', {}, { cookie: `${linking}; ${invited}` });
+        assert.equal(sent.status, 303);
+        assert.equal(sent.headers.get('location'), '/signin/link');
+        assert.equal(relay.sms.length, 1);
+        assert.deepEqual(await hitsFor(db, key), { 'invite-code-day': 2, 'invite-code-hour': 2 });
+
+        // Once the hour's count is used up, no text goes out.
+        await setHits(db, [hourly], key, 10);
+        const over = await form(base, '/signin/link', {}, { cookie: `${linking}; ${invited}` });
+        assert.equal(over.status, 429);
+        assert.match(readable(await over.text()), /<p class="error">Too many codes asked for with this invite link\. Try again later\.<\/p>/);
+        assert.equal(relay.sms.length, 1);
+
+        // A coach on the list links as before. The link is not what lets
+        // them ask, so its cookie neither counts their code nor holds it back.
+        const listedJar = await reachProfileStep(base, relay, LISTED, invited);
+        const listedToLink = await form(base, '/signin/profile', { name: 'Harper Quinn', extra: '5558009070', sms_consent: '1', tz: TZ }, { cookie: listedJar });
+        assert.equal(listedToLink.headers.get('location'), '/signin/link');
+        const countedSoFar = await hitsFor(db, key);
+        const listedSent = await form(base, '/signin/link', {}, { cookie: `${cookieJar(listedToLink)}; ${invited}` });
+        assert.equal(listedSent.status, 303);
+        assert.equal(relay.sms.length, 2);
+        assert.deepEqual(await hitsFor(db, key), countedSoFar);
+
+        // The code shows the account is theirs. The sign-in they proved is
+        // added to it: no account is made, and nobody is recorded as invited.
+        const accounts = await coachCount(db);
+        const linked = await form(base, '/signin/link/verify', { code: linkCode() }, { cookie: `${linking}; ${invited}` });
+        assert.equal(linked.status, 303);
+        assert.equal(linked.headers.get('location'), '/app/schedule?linked=1');
+        assert.ok(linked.headers.getSetCookie().some((c) => /^cx_invite=; .*Max-Age=0$/.test(c)), 'the invite cookie is cleared');
+        assert.equal(await coachCount(db), accounts);
+        assert.deepEqual(await inviterRows(db), []);
+        const account = await db.query<{ email: string }>('select email from coach where id = $1', [jordan.id]);
+        assert.equal(account.rows[0].email, 'p1@example.com', 'the email they proved is now on the account');
       });
     });
   });

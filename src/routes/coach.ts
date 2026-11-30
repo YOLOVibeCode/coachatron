@@ -38,12 +38,13 @@ import {
   CoachInviteRequired,
   coachInvitesOn,
   INVITE_CODE_LIMITS,
-  INVITE_LINK_FULL,
   INVITE_ONLY_PAGE,
   inviteCodeKey,
   inviteRefusal,
   isInvited,
   signupAllowed,
+  usableInvite,
+  type FoundInvite,
 } from '../domain/invites.js';
 import {
   APP_FEE_BPS,
@@ -408,6 +409,37 @@ async function sendCode(
   return outcome;
 }
 
+/** Asked before every sign-in code sent for someone who is not signed in:
+ * what to answer instead of sending it, or null when it may go.
+ *
+ * `byInvite`: this person has no account and the list does not let them
+ * in, so only a coach's invite link lets them ask (SPEC.md §9.6). Callers
+ * settle that from the list, never from whether the request carries the
+ * link's cookie, which a request made by hand can leave out. With no link
+ * that can still let someone in, the answer is the sign-up gate's own
+ * words and nothing is counted.
+ *
+ * Every other request counts against the address it comes from. One a
+ * link lets through also counts for the coach whose link it is, from
+ * every address together, so a link that reached the wrong hands cannot
+ * use up the texts the app keeps for everyone who is not signed in. */
+async function codeRequestRefusal(
+  db: DbClient,
+  req: Request,
+  invite: FoundInvite | null,
+  byInvite: boolean,
+): Promise<{ status: number; error: string } | null> {
+  if (byInvite) {
+    const refusal = inviteRefusal(invite);
+    if (refusal) return { status: 422, error: refusal };
+  }
+  if (!(await takeRequest(db, SIGNIN_CODE_LIMITS, clientKey(req)))) return { status: 429, error: TOO_MANY_CODE_REQUESTS };
+  if (byInvite && invite && !(await takeRequest(db, INVITE_CODE_LIMITS, inviteCodeKey(invite.inviterId)))) {
+    return { status: 429, error: TOO_MANY_INVITE_CODES };
+  }
+  return null;
+}
+
 /** Counts one code check for this address, and for this phone or email
  * while it has a live code. With no code out there is nothing to guess,
  * so checks alone never hold back the next code asked for. */
@@ -469,23 +501,9 @@ coachRouter.post('/signin/otp', async (req, res) => {
   // Not a coach yet and not on the list: only an invite link lets this
   // person ask for a code, and only while it can still let someone in. That
   // is settled here, before a code is sent.
-  const byInvite = !existing && !isInvited(contact);
-  if (byInvite) {
-    const refusal = inviteRefusal(invite);
-    if (refusal) {
-      again(422, refusal);
-      return;
-    }
-  }
-  if (!(await takeRequest(db, SIGNIN_CODE_LIMITS, clientKey(req)))) {
-    again(429, TOO_MANY_CODE_REQUESTS);
-    return;
-  }
-  // Codes a link lets people ask for are counted for the coach whose link
-  // it is, from every address together, so a link that reached the wrong
-  // hands cannot use up the texts the app keeps for everyone not signed in.
-  if (byInvite && invite && !(await takeRequest(db, INVITE_CODE_LIMITS, inviteCodeKey(invite.inviterId)))) {
-    again(429, TOO_MANY_INVITE_CODES);
+  const refused = await codeRequestRefusal(db, req, invite, !existing && !isInvited(contact));
+  if (refused) {
+    again(refused.status, refused.error);
     return;
   }
   if (contact.kind === 'phone' && (await isOptedOut(db, contact.phone))) {
@@ -773,7 +791,8 @@ coachRouter.post('/signin/confirm-phone', async (req, res) => {
       emailVerified: pending.primary.kind === 'email',
       name: pending.name,
       tz: isValidTimeZone(pending.tz ?? '') ? pending.tz! : DEFAULT_TZ,
-      invite,
+      // Recorded only when the form named the coach who invited them.
+      invite: usableInvite(invite),
     });
   } catch (err) {
     // The link let in its last coach between the check above and here.
@@ -887,21 +906,13 @@ coachRouter.post('/signin/profile', async (req, res) => {
         again(422, 'Check the box to receive texts, or skip adding a mobile for now.');
         return;
       }
-      // When an invite link is what lets this person sign up, the text
-      // below is one more code that link sets off: it is refused before it
-      // is sent once the link cannot let anyone in, and it counts for the
-      // coach whose link it is, as at /signin/otp.
-      const byInvite = invite !== null && !signupAllowed(extraPhone, pending.primary.email);
-      if (byInvite && invite.full) {
-        again(422, INVITE_LINK_FULL);
-        return;
-      }
-      if (!(await takeRequest(db, SIGNIN_CODE_LIMITS, clientKey(req)))) {
-        again(429, TOO_MANY_CODE_REQUESTS);
-        return;
-      }
-      if (byInvite && !(await takeRequest(db, INVITE_CODE_LIMITS, inviteCodeKey(invite.inviterId)))) {
-        again(429, TOO_MANY_INVITE_CODES);
+      // The text below is one more sign-in code. When the list does not let
+      // this person sign up, only an invite link does, so the text is
+      // settled the way their first code was at /signin/otp: by the list,
+      // whether or not this request still carries the link's cookie.
+      const refused = await codeRequestRefusal(db, req, invite, !signupAllowed(extraPhone, pending.primary.email));
+      if (refused) {
+        again(refused.status, refused.error);
         return;
       }
       if (await isOptedOut(db, extraPhone)) {
@@ -954,7 +965,8 @@ coachRouter.post('/signin/profile', async (req, res) => {
       emailVerified: pending.primary.kind === 'email',
       name,
       tz: isValidTimeZone(tz) ? tz : DEFAULT_TZ,
-      invite,
+      // Recorded only when the form named the coach who invited them.
+      invite: usableInvite(invite),
     });
   } catch (err) {
     // The link let in its last coach between the check above and here.
@@ -991,8 +1003,13 @@ coachRouter.post('/signin/link', async (req, res) => {
   }
   const db = getDb();
   const target = pending.linkTarget;
-  if (!(await takeRequest(db, SIGNIN_CODE_LIMITS, clientKey(req)))) {
-    res.status(429).send(renderLinkForm(pending, {}, TOO_MANY_CODE_REQUESTS));
+  // This code goes to a phone or email on a coach's account, asked for by
+  // a person who has proved only the one they came in with. When the list
+  // does not let that one in, an invite link is what got them this far, so
+  // the code is settled the way their first one was at /signin/otp.
+  const refused = await codeRequestRefusal(db, req, await visitorInvite(req), !isInvited(pending.primary));
+  if (refused) {
+    res.status(refused.status).send(renderLinkForm(pending, {}, refused.error));
     return;
   }
   if (target.kind === 'phone' && (await isOptedOut(db, target.phone))) {
