@@ -22,6 +22,7 @@ import {
   hasLiveOtp,
   newOtpCode,
   type OtpCheck,
+  OTP_TTL_MINUTES,
   createCoachSession,
   deleteCoachSession,
   getCoachBySessionToken,
@@ -60,6 +61,7 @@ import {
   SMS_CONSENT_GATED_SUBMIT_SCRIPT,
   coachHeader,
   CONTACT_HINT_SCRIPT,
+  VERIFY_CODE_SCRIPT,
   PLATFORM_FEE_DISCLOSURE,
   SESSION_CREDITS_EXPLANATION,
   html,
@@ -70,6 +72,7 @@ import {
   smsConsentCheckbox,
   type SafeHtml,
 } from '../lib/html.js';
+import { displayPhone } from '../lib/phone.js';
 import { cancelReach, cancelScheduledSession, dropInCreditNote, previewSessionCancel, type CancelReach } from '../domain/cancelSession.js';
 import { spotsBookedLabel } from '../lib/copy.js';
 import { DEFAULT_TZ, formatClockLocal, formatCoachDollars, formatDayHeading, formatLocal, formatTimeRange, isValidTimeZone } from '../lib/time.js';
@@ -145,6 +148,8 @@ import {
   CODE_CHECK_CONTACT_LIMITS,
   CODE_CHECK_IP_LIMITS,
   SIGNIN_CODE_LIMITS,
+  SIGNIN_RESEND_LIMITS,
+  isOverLimit,
   takeRequest,
 } from '../domain/requestLimits.js';
 
@@ -301,11 +306,21 @@ const RELAY_BUSY = "We can't send codes right now. Try again in a few minutes.";
  * texts to people not signed in): email still works. */
 const TEXTS_BUSY = "We can't text codes right now. Try again later, or use your email instead.";
 const SEND_FAILED = "We couldn't send a code just now. Try again in a minute.";
+const CODE_INCOMPLETE = 'Enter all 6 digits.';
+const CODE_WRONG = "That code didn't work. Check it, or send a new code.";
+const CODE_EXPIRED = 'That code has expired. Send a new code.';
+const CODE_USED_UP = 'Too many wrong tries. Send a new code.';
+
 const CODE_ERRORS: Record<Exclude<OtpCheck, { ok: true }>['reason'], string> = {
-  wrong: 'Invalid or expired code.',
-  none: 'Invalid or expired code.',
-  'used-up': 'That code had too many wrong tries. Go back and ask for a new one.',
+  wrong: CODE_WRONG,
+  none: CODE_WRONG,
+  expired: CODE_EXPIRED,
+  'used-up': CODE_USED_UP,
 };
+
+function signInContactLabel(contact: Contact): string {
+  return contact.kind === 'email' ? contact.email : displayPhone(contact.phone);
+}
 
 function optedOutAtSignIn(): string {
   return optedOutNotice('first, or use your email');
@@ -422,6 +437,15 @@ coachRouter.post('/signin/otp', async (req, res) => {
   // The code is one text the person asked for; the box only covers the
   // texts after it, so leaving it unchecked never blocks signing in. It is
   // recorded once the code proves the number belongs to whoever ticked it.
+  const resend = field(req.body, 'resend') === '1';
+  if (resend && !(await takeRequest(db, SIGNIN_RESEND_LIMITS, contactKey(contact)))) {
+    const consentQ =
+      contact.kind === 'phone' && smsConsentChecked(req.body) ? '&sms_consent=1' : '';
+    res.status(429).send(
+      renderVerifyForm(contact, {}, 'Wait about a minute before sending another code.', smsConsentChecked(req.body), { resendBlocked: true }),
+    );
+    return;
+  }
   const outcome = await sendCode(db, contact, {
     coachId: null,
     smsConsent: contact.kind === 'phone' && smsConsentChecked(req.body),
@@ -430,7 +454,8 @@ coachRouter.post('/signin/otp', async (req, res) => {
   if (outcome === 'sent') {
     const consentQ =
       contact.kind === 'phone' && smsConsentChecked(req.body) ? '&sms_consent=1' : '';
-    res.redirect(303, `/signin/verify?to=${encodeURIComponent(contactValue(contact))}${consentQ}`);
+  const sentQ = resend ? '&sent=1' : '';
+    res.redirect(303, `/signin/verify?to=${encodeURIComponent(contactValue(contact))}${consentQ}${sentQ}`);
     return;
   }
   if (outcome === 'capped') {
@@ -444,7 +469,7 @@ coachRouter.post('/signin/otp', async (req, res) => {
   }
 });
 
-coachRouter.get('/signin/verify', (req, res) => {
+coachRouter.get('/signin/verify', async (req, res) => {
   const to = typeof req.query.to === 'string' ? req.query.to : typeof req.query.phone === 'string' ? req.query.phone : '';
   const contact = parseContact(to);
   if (!contact) {
@@ -452,7 +477,10 @@ coachRouter.get('/signin/verify', (req, res) => {
     return;
   }
   const smsConsent = req.query.sms_consent === '1';
-  res.status(200).send(renderVerifyForm(contact, {}, undefined, smsConsent));
+  const sent = req.query.sent === '1';
+  const db = getDb();
+  const resendBlocked = await isOverLimit(db, SIGNIN_RESEND_LIMITS, contactKey(contact));
+  res.status(200).send(renderVerifyForm(contact, {}, undefined, smsConsent, { sent, resendBlocked }));
 });
 
 // The browser knows the coach's timezone; a typed IANA name was a
@@ -461,34 +489,43 @@ const TZ_SCRIPT = raw(
   `<script>try{var t=document.getElementById('tz');if(t&&!t.value)t.value=Intl.DateTimeFormat().resolvedOptions().timeZone||''}catch(e){}</script>`,
 );
 
+type VerifyChrome = { sent?: boolean; resendBlocked?: boolean };
+
 function renderVerifyForm(
   contact: Contact,
   values: { code?: string },
   error?: string,
   smsConsent = false,
+  chrome: VerifyChrome = {},
 ) {
   const to = contactValue(contact);
+  const label = signInContactLabel(contact);
   const consentField = contact.kind === 'phone' && smsConsent ? html`<input type="hidden" name="sms_consent" value="1" />` : raw('');
+  const resendDisabled = chrome.resendBlocked ? ' disabled' : '';
   return signInPage(
     'Enter your code',
     html`<h1>Enter your code</h1>
-      <p class="muted">Enter the 6-digit code we ${contact.kind === 'email' ? 'emailed' : 'texted'} to ${to}.${contact.kind === 'email' ? ' Check spam if it is not there in a minute.' : ''}</p>
+      <p class="muted">Enter the 6-digit code we ${contact.kind === 'email' ? 'emailed' : 'texted'} to ${label}. It works for ${OTP_TTL_MINUTES} minutes.${contact.kind === 'email' ? ' Check spam if it is not there in a minute.' : ''}</p>
       <form method="post" action="/signin/verify">
         <input type="hidden" name="to" value="${to}" />
-        <label for="code">Code</label>
-        <input id="code" name="code" inputmode="numeric" autocomplete="one-time-code" value="${values.code ?? ''}" required />
+        ${consentField}
+        <label for="code">6-digit code</label>
+        <input id="code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" value="${values.code ?? ''}" required />
+        ${error ? html`<p class="error" role="alert">${error}</p>` : raw('')}
         <button type="submit">Continue</button>
       </form>
-      ${error ? html`<p class="error">${error}</p>` : raw('')}
+      ${chrome.sent ? html`<p class="signin-sent">Code sent.</p>` : raw('')}
       <div class="signin-actions">
         <form method="post" action="/signin/otp">
           <input type="hidden" name="contact" value="${to}" />
+          <input type="hidden" name="resend" value="1" />
           ${consentField}
-          <button type="submit" class="ghost">Send a new code</button>
+          <button type="submit" class="text-link"${resendDisabled}>Send a new code</button>
         </form>
-        <a class="action ghost" href="/signin">Use a different email or phone</a>
-      </div>`,
-    { backHref: '/signin' },
+        ${chrome.resendBlocked ? html`<p class="muted sms-once">Wait about a minute before sending another code.</p>` : raw('')}
+        <a class="text-link" href="/signin">Use a different email or phone</a>
+      </div>
+      ${VERIFY_CODE_SCRIPT}`,
   );
 }
 
@@ -553,15 +590,20 @@ coachRouter.post('/signin/verify', async (req, res) => {
     res.redirect(303, '/signin');
     return;
   }
+  const smsConsent = field(req.body, 'sms_consent') === '1';
+  if (!/^\d{6}$/.test(code)) {
+    res.status(422).send(renderVerifyForm(contact, { code }, CODE_INCOMPLETE, smsConsent));
+    return;
+  }
 
   const db = getDb();
   if (!(await takeCodeCheck(db, req, contact))) {
-    res.status(429).send(renderVerifyForm(contact, { code }, TOO_MANY_TRIES));
+    res.status(429).send(renderVerifyForm(contact, { code }, TOO_MANY_TRIES, smsConsent));
     return;
   }
   const check = await checkOtp(db, contact, code);
   if (!check.ok) {
-    res.status(401).send(renderVerifyForm(contact, { code }, CODE_ERRORS[check.reason]));
+    res.status(401).send(renderVerifyForm(contact, { code }, CODE_ERRORS[check.reason], smsConsent));
     return;
   }
   const otpId = check.id;
@@ -569,7 +611,7 @@ coachRouter.post('/signin/verify', async (req, res) => {
   const coach: CoachRow | null = await findCoachByContact(db, contact);
   if (coach) {
     if (!(await consumeOtp(db, otpId))) {
-      res.status(401).send(renderVerifyForm(contact, { code }, CODE_ERRORS.none));
+      res.status(401).send(renderVerifyForm(contact, { code }, CODE_ERRORS.none, smsConsent));
       return;
     }
     if (contact.kind === 'phone' && check.smsConsent) await recordCodeConsent(db, req, contact.phone, '/signin/otp');
@@ -578,7 +620,7 @@ coachRouter.post('/signin/verify', async (req, res) => {
   }
 
   if (!(await consumeOtp(db, otpId))) {
-    res.status(401).send(renderVerifyForm(contact, { code }, CODE_ERRORS.none));
+    res.status(401).send(renderVerifyForm(contact, { code }, CODE_ERRORS.none, smsConsent));
     return;
   }
 

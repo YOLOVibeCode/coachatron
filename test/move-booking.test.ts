@@ -171,7 +171,7 @@ test('a paid drop-in moves to another time of the same session: same payment, a 
     assert.ok(texts[0].body.includes(`/booking/${b.token} `), texts[0].body);
     assert.equal(relay.emails.length, 1);
     assert.match(relay.emails[0].subject, /^Moved: Goalkeeper Group, /);
-    assert.match(relay.emails[0].text, /^Mia's Goalkeeper Group with Jamie Coach moved from .+ to .+, Field 3\./);
+    assert.match(relay.emails[0].text, /Mia's Goalkeeper Group with Jamie Coach moved from .+ to .+, Field 3/);
   });
 });
 

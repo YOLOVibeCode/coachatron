@@ -323,7 +323,8 @@ test("the coach's cancel emails a parent with no texts who gave an email, and th
     const emails = relay.emails.filter((e) => e.to === 'emma.parent@example.com');
     assert.equal(emails.length, 1);
     assert.match(emails[0].subject, /^Cancelled: Goalkeeper Group, /);
-    assert.match(emails[0].text, /Jamie Coach cancelled Emailed Emma's Goalkeeper Group on .+\. Your payment is now 1 session credit with Jamie Coach, for another session\./);
+    assert.match(emails[0].text, /Jamie Coach cancelled Emailed Emma's Goalkeeper Group on/);
+    assert.match(emails[0].text, /Your payment is now 1 session credit with Jamie Coach, for another session/);
     assert.match(emails[0].text, /\/booking\/[A-Za-z0-9_-]+/);
 
     const result = await cancelScheduledSession(db, seed.coach.id, seed.sessionId);

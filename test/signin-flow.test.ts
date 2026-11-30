@@ -22,7 +22,7 @@ test('sign-in pages show Back to home and code-step exits', async () => {
       const entry = await (await fetch(`${base}/signin`)).text();
       assert.match(entry, /Sign in or sign up/);
       assert.match(entry, /Email or phone/);
-      assert.match(entry, /Back to home[\s\S]*Back to home/);
+      assert.equal((entry.match(/Back to home/g) ?? []).length, 1);
       assert.match(entry, /We will email a code to this address/);
       assert.match(entry, /We will text a code to this phone number/);
       assert.match(entry, /Enter an email address or a phone number with country code/);
@@ -31,9 +31,13 @@ test('sign-in pages show Back to home and code-step exits', async () => {
       await post(base, '/signin/otp', { contact: '5559001001', sms_consent: '1' });
       const code = /code is (\d{6})/.exec(relay.sms[0].body)![1];
       const verifyPage = await (await fetch(`${base}/signin/verify?to=%2B15559001001`)).text();
+      assert.match(verifyPage, /6-digit code/);
+      assert.match(verifyPage, /\(555\) 900-1001/);
+      assert.match(verifyPage, /10 minutes/);
       assert.match(verifyPage, /Send a new code/);
       assert.match(verifyPage, /Use a different email or phone/);
-      assert.match(verifyPage, /Back to home[\s\S]*Back to home/);
+      assert.equal((verifyPage.match(/Back to home/g) ?? []).length, 1);
+      assert.doesNotMatch(verifyPage, /class="ghost".*Send a new code/);
 
       const verify = await postVerify(base, '+15559001001', code);
       const profilePage = await (

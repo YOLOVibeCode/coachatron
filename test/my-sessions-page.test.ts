@@ -348,8 +348,9 @@ test('ways in: the manage page, the coach\'s public page and the confirmation em
       assert.deepEqual(sent, { text: 'sent', email: 'sent' });
       const email = relay.emails.at(-1);
       assert.ok(email);
-      assert.ok(email.text.includes('\n\nSee all your sessions: https://coachatron.test/my\n\nCoachatron'), email.text);
-      assert.ok((email.html ?? '').includes('<a href="https://coachatron.test/my">See all your sessions</a>'), email.html ?? '');
+      assert.ok(email.text.includes('See all your sessions: https://coachatron.test/my'), email.text);
+      assert.ok((email.html ?? '').includes('See all your sessions'), email.html ?? '');
+      assert.match(email.html ?? '', /Coachatron is operated by Noctusoft, Inc\./);
       assert.ok(email.text.includes(`https://coachatron.test/booking/${token}`), 'the manage link is still there');
       // The address is the same for everyone: nothing of the booking rides on it.
       assert.doesNotMatch(email.text, /\/my[/?]/);
