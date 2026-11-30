@@ -18,16 +18,31 @@ const CHOICES: Array<[CancelGives, string]> = [
   ['refund', 'A refund to their card'],
 ];
 
+export const CANCEL_GIVES_HINT_SCRIPT = raw(`<script>(function(){
+  var sel=document.getElementById('cancel_gives');
+  if(!sel)return;
+  function update(){
+    var v=sel.value;
+    document.querySelectorAll('.cancel-gives-hint').forEach(function(p){
+      p.hidden=p.getAttribute('data-gives')!==v;
+    });
+  }
+  sel.addEventListener('change',update);
+})();</script>`);
+
 /** The third field of the booking-policy form, next to the cancellation
- * window and the children limit. */
+ * window and the people-per-booking limit. */
 export function cancelGivesField(policy: Pick<BookingPolicy, 'cancelGives'>): SafeHtml {
+  const fee = APP_FEE_BPS / 100;
   return html`<label for="cancel_gives">When a client cancels in time</label>
     <select id="cancel_gives" name="cancel_gives">
       ${CHOICES.map(([value, label]) =>
         value === policy.cancelGives ? html`<option value="${value}" selected>${label}</option>` : html`<option value="${value}">${label}</option>`,
       )}
     </select>
-    <p class="muted">For a drop-in paid by card. A credit stays on the client's account for a future session. A refund returns the full payment to their card, including Coachatron's ${APP_FEE_BPS / 100}% fee; the card company keeps its own processing fee. Bookings already made keep whichever choice was in place when they paid.</p>`;
+    <p class="muted cancel-gives-hint" data-gives="credit"${policy.cancelGives === 'credit' ? raw('') : raw(' hidden')}>The credit stays on the client's account for a future session.</p>
+    <p class="muted cancel-gives-hint" data-gives="refund"${policy.cancelGives === 'refund' ? raw('') : raw(' hidden')}>The full payment returns to the client's card, including Coachatron's ${fee}% fee. The card company keeps its own processing fee.</p>
+    <p class="muted">Bookings already made keep the choice that was in place when they paid.</p>`;
 }
 
 /** What the policy card says a paid drop-in cancelled in time becomes. */
