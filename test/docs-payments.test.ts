@@ -121,6 +121,14 @@ test('docs name the signed buy link as the default and the relay charge route fo
   assert.match(platform, /`marketplace\.checkout\.expired`/);
   assert.doesNotMatch(platform, /The app never sends it/);
   assert.match(section(platform, '### 2.2 From publish to a paid booking'), /\*\*A lower fee at checkout\*\*/);
+  assert.match(read('AGENTS.md'), /`POST \/connect\/coachatron\/recipients\/:seller\/charge`/);
+  assert.match(read('AGENTS.md'), /signed Noctusoft marketplace buy links \(`GET \/buy\/connect\/coachatron\/:seller`\)/);
+  const readme = read('README.md');
+  assert.match(readme, /^\| `STORE_BASE_URL` \|[^\n]*hosted page a checkout with a lower fee sends the parent to/m);
+  assert.match(readme, /^\| `COACH_INVITE_LINKS` \|[^\n]*`credit`: the links as with `on`, and a checkout for a coach who holds fee credit takes a lower Coachatron fee/m);
+  assert.match(readme, /^\| `COACH_INVITE_LINKS` \|[^\n]*Nothing gives a coach fee credit yet/m);
+  assert.doesNotMatch(readme, /`credit` is reserved/);
+  assert.match(read('docs/legal/privacy-payments.md'), /asks the relay for the checkout directly instead\s+of creating a signed link\. The request carries the same details/);
 });
 
 test('docs describe refunds as built and name the relay refund route and events', () => {
