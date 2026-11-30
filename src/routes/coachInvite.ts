@@ -131,7 +131,10 @@ function confirmCard(opts: { question: string; effect: string; action: string; c
 }
 
 function blockBody(view: InviteBlockView, state: string): SafeHtml {
-  if (!view.canInvite) return html`<div class="card"><p class="muted">${NOT_YET}</p></div>`;
+  // Getting or replacing a link needs payments. A coach who already holds
+  // one still sees it and can turn it off when clients cannot pay them for
+  // now, because the link they sent keeps working until they do.
+  if (!view.canInvite && view.link === null) return html`<div class="card"><p class="muted">${NOT_YET}</p></div>`;
   const intro = html`<p class="muted">${view.inviteOnly ? INTRO_INVITE_ONLY : INTRO_OPEN}</p>
     <p class="muted">${SAME_FEE}</p>`;
   // Names only: no count, and nothing about what a coach who joined is paid.
@@ -148,7 +151,7 @@ function blockBody(view: InviteBlockView, state: string): SafeHtml {
       ${joined}
     </div>`;
   }
-  if (state === 'new') {
+  if (state === 'new' && view.canInvite) {
     return confirmCard({
       question: 'Get a new link?',
       effect: 'The link you have now stops working at once. A coach who has it and has not signed up yet will need the new one.',
@@ -176,7 +179,7 @@ function blockBody(view: InviteBlockView, state: string): SafeHtml {
     ${joined}
     ${view.full ? html`<p class="muted">${LINK_FULL}</p>` : raw('')}
     <div class="btn-row">
-      <a class="action ghost" href="${blockIn('new')}">Get a new link</a>
+      ${view.canInvite ? html`<a class="action ghost" href="${blockIn('new')}">Get a new link</a>` : raw('')}
       <a class="action ghost" href="${blockIn('off')}">Turn off</a>
     </div>
   </div>`;
@@ -188,7 +191,7 @@ function blockBody(view: InviteBlockView, state: string): SafeHtml {
  * confirm that change first, since either one stops the link a coach they
  * sent it to may still be about to use. */
 export function renderInviteBlock(view: InviteBlockView, state: string): SafeHtml {
-  const open = state !== '' || (view.canInvite && view.link !== null);
+  const open = state !== '' || view.link !== null;
   return html`<details id="invite" class="invite-coach"${open ? raw(' open') : raw('')}>
     <summary><h2>Invite a coach to Coachatron</h2></summary>
     ${blockBody(view, state)}
@@ -201,13 +204,16 @@ export async function inviteBlock(db: DbClient, coachId: number, state: unknown)
   if (coachInviteStage() === 'off') return raw('');
   const shown = typeof state === 'string' ? state : '';
   const allowed = await canInvite(db, coachId);
-  if (!allowed) return renderInviteBlock({ canInvite: false, link: null, joined: [], inviteOnly: coachInvitesOn(), full: false }, shown);
   const code = await getInviteCode(db, coachId);
+  // Clients cannot pay this coach and they hold no link: the one line.
+  if (!allowed && code === null) {
+    return renderInviteBlock({ canInvite: false, link: null, joined: [], inviteOnly: coachInvitesOn(), full: false }, shown);
+  }
   // Read the way a sign-up gate reads it, so the block and the gate agree.
   const found = code === null ? null : await findInvite(db, code);
   return renderInviteBlock(
     {
-      canInvite: true,
+      canInvite: allowed,
       link: code === null ? null : inviteLinkUrl(code),
       joined: (await listJoinedNames(db, coachId)).map(shownCoachName),
       inviteOnly: coachInvitesOn(),

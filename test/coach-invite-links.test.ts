@@ -408,11 +408,10 @@ test('a coach clients cannot pay yet sees one line, and asking for a link makes 
 });
 
 // A coach who had a link when clients stopped being able to pay them (a
-// payment account under review, say) reads the same one line as a coach
-// who never connected: those are the words chosen for this block. This
-// test says what that leaves standing. Whether such a coach should also be
-// offered "Turn off" is for the owner to decide, and would change here.
-test('a coach clients could pay and no longer can reads the one line; the link they had works until it is turned off', async () => {
+// payment account under review, say). The link they sent keeps working, so
+// the block keeps showing it with "Turn off". Only getting and replacing a
+// link need payments.
+test('a coach clients could pay and no longer can still sees the link they hold and can turn it off, and cannot get or replace one', async () => {
   await withRelay(async (relay) => {
     const db = await freshDb();
     const dana = await payableCoach(db, relay, 'Dana Lopez');
@@ -430,10 +429,25 @@ test('a coach clients could pay and no longer can reads the one line; the link t
         const seller = relay.seller('coachatron', dana.handle);
         assert.ok(seller);
         seller.chargesEnabled = false;
-        for (const query of ['', '?invite=off', '?invite=new']) {
-          const block = await blockOn(base, cookie, query);
-          assert.equal(visible(block), 'Invite a coach to Coachatron You can invite a coach once clients can pay you here.', query);
-          assert.doesNotMatch(block, /<form|<input|<button|<a /, query);
+
+        // The link they sent keeps working, so they still see it and can
+        // turn it off. Replacing it is not offered, here or at its address.
+        for (const query of ['', '?invite=new']) {
+          const held = await blockOn(base, cookie, query);
+          assert.match(held, /^<details id="invite" class="invite-coach" open>/, query);
+          assert.ok(held.includes(`value="https://coachatron.com/i/${code}"`), query);
+          assert.equal(
+            visible(held),
+            'Invite a coach to Coachatron ' +
+              'Know a coach who could use Coachatron? Send them your link. ' +
+              'Inviting a coach does not change your fee. ' +
+              'Your invite link Copy invite link ' +
+              'Send it yourself. Coachatron does not text or email anyone because you invited them. ' +
+              'Turn off',
+            query,
+          );
+          assert.doesNotMatch(held, /Get a new link|Get your invite link|value="new"|value="get"/, query);
+          assert.match(held, /<a class="action ghost" href="\/app\/payments\?invite=off#invite">Turn off<\/a>/, query);
         }
         assert.equal(await canInvite(db, dana.id), false);
 
@@ -444,11 +458,25 @@ test('a coach clients could pay and no longer can reads the one line; the link t
         assert.equal(await getInviteCode(db, dana.id), code);
         // The link they sent before this still opens.
         assert.equal(await opens(code), 303);
-        // Turning it off needs no payments: the form's own "off" stops it.
+
+        // Turn off: asked first, then done. It needs no payments.
+        const askOff = await blockOn(base, cookie, '?invite=off');
+        assert.match(askOff, /<p><strong>Turn off your invite link\?<\/strong><\/p>/);
+        assert.match(askOff, /<button type="submit" name="action" value="off" class="action danger">Turn off<\/button>/);
+        assert.equal(await getInviteCode(db, dana.id), code, 'asking changes nothing');
         const off = await postForm(base, '/app/payments/invite', cookie, { action: 'off' });
         assert.equal(off.headers.get('location'), '/app/payments?invite=turned-off#invite');
         assert.equal(await getInviteCode(db, dana.id), null);
         assert.equal(await opens(code), 410);
+
+        // With no link and no payments: the one line, and nothing to press.
+        for (const query of ['', '?invite=off', '?invite=new', '?invite=turned-off']) {
+          const block = await blockOn(base, cookie, query);
+          assert.equal(visible(block), 'Invite a coach to Coachatron You can invite a coach once clients can pay you here.', query);
+          assert.doesNotMatch(block, /<form|<input|<button|<a /, query);
+        }
+        assert.equal((await postForm(base, '/app/payments/invite', cookie, { action: 'get' })).headers.get('location'), '/app/payments?invite=open#invite');
+        assert.equal(await getInviteCode(db, dana.id), null, 'no link without payments');
 
         // Once clients can pay them again, the block offers a link as before.
         seller.chargesEnabled = true;

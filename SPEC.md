@@ -606,7 +606,9 @@ unset, the link's address is not found and no coach sees anything new.
   them. No new screen.
 - **Who.** A coach can get or replace a link once clients can pay them
   (`coach_payments.charges_enabled`), whether their payment account is a
-  test or a live one.
+  test or a live one. A coach who holds a link keeps seeing it and can turn
+  it off when clients cannot pay them for now; the link keeps working until
+  they do.
 - **One level only.** A link records the coach it brought in and nothing
   beyond that: a database check pins `coach_inviter.level` to 1.
 - **Coachatron sends nothing for it.** No text or email goes out because a
