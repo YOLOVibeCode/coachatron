@@ -112,13 +112,21 @@ export function renderDownloadBlock(tz: string, now: Date = new Date()): SafeHtm
           <label for="download_to">To (up to ${MAX_CUSTOM_DAYS} days)</label>
           <input id="download_to" name="to" type="date" />
         </div>
-        <div class="download-btn-wrap">
-          <button type="submit" class="ghost">Download payments</button>
-          <p class="muted download-btn-desc">What clients paid, listed by the day they paid.</p>
-        </div>
-        <div class="download-btn-wrap">
-          <button type="submit" class="ghost" formaction="${BOOKINGS_PATH}">Download bookings</button>
-          <p class="muted download-btn-desc">Who booked what, listed by the day of the session.</p>
+        <div class="download-rows">
+          <div class="download-row">
+            <div class="download-row-text">
+              <h3>Payments</h3>
+              <p class="muted">What clients paid, listed by the day they paid.</p>
+            </div>
+            <button type="submit" class="ghost">Download</button>
+          </div>
+          <div class="download-row">
+            <div class="download-row-text">
+              <h3>Bookings</h3>
+              <p class="muted">Who booked what, listed by the day of the session.</p>
+            </div>
+            <button type="submit" class="ghost" formaction="${BOOKINGS_PATH}">Download</button>
+          </div>
         </div>
         <p id="download_feedback" class="muted" role="status"></p>
         <p class="muted download-refund-note">A part-refund made outside Coachatron appears in the file but not in Payments totals.</p>

@@ -86,7 +86,7 @@ import {
   formatWeekRangeLabel,
   isValidTimeZone,
 } from '../lib/time.js';
-import { weekWindowUtc } from '../lib/week.js';
+import { formatCoachWeekHeading, weekWindowUtc } from '../lib/week.js';
 import { liveHoldSql, soldSql, SOLD_BOOKING_STATUSES, takesSpotSql } from '../domain/pricing.js';
 import { clockTime, dollarsToCents, LIMITS, rowId, wholeNumber } from '../lib/input.js';
 import { canWaive, CREDIT_WITHDRAWN_SQL, waiveBooking } from '../domain/policy.js';
@@ -3362,6 +3362,10 @@ function netAfterPlatformFee(grossCents: number): number {
   return Math.round((grossCents * (10000 - APP_FEE_BPS)) / 10000);
 }
 
+function sessionCreditsLabel(count: number): string {
+  return `${count} session credit${count === 1 ? '' : 's'}`;
+}
+
 function renderPaymentsPageTopBanner(state: PaymentsState, notice: string | null, error: string | null) {
   if (state.kind !== 'start' && state.kind !== 'finish') return raw('');
   const feePercent = `${APP_FEE_BPS / 100}%`;
@@ -3525,6 +3529,8 @@ async function renderPaymentsPage(
   const formatDollars = (cents: number) => `$${(cents / 100).toFixed(2)}`;
   const receiveCents = netAfterPlatformFee(summary.collectedThisWeekCents);
   const now = new Date();
+  const nextWeekNetCents = netAfterPlatformFee(summary.nextWeekCents);
+  const nextWeekDates = formatCoachWeekHeading(now, coach.tz, 1);
   const { from: weekFrom, to: weekTo } = weekWindowUtc(now, coach.tz, 0);
   const weekDates = formatWeekRangeLabel(weekFrom, weekTo, coach.tz);
   const notice = opts.notice ?? null;
@@ -3550,13 +3556,14 @@ async function renderPaymentsPage(
         </div>
         <h2>Session credits held by clients</h2>
         <div class="card">
-          <p><strong>${summary.outstandingCreditCount}</strong></p>
+          <p class="money-figure">${sessionCreditsLabel(summary.outstandingCreditCount)}</p>
           <p class="muted">${SESSION_CREDITS_EXPLANATION}</p>
         </div>
         ${await renderOwedToAssistants(db, coach.id)}
-        <h2>If every spot next week is booked</h2>
+        <h2>If every spot next week is booked <span class="muted week-dates">${nextWeekDates}</span></h2>
         <div class="card">
-          <p><strong>${summary.nextWeekCount} sessions</strong> — ${formatDollars(summary.nextWeekCents)}</p>
+          <p class="muted">You receive, after fees</p>
+          <p class="money-figure">${summary.nextWeekCount} sessions · ${formatDollars(nextWeekNetCents)}</p>
           <p class="muted">Based on your scheduled spots and session prices today. This is not money received.</p>
         </div>
         ${renderPaymentAttention(attention, refunds, needing)}
