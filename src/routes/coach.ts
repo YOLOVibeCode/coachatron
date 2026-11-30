@@ -944,12 +944,10 @@ coachRouter.post('/signin/profile', async (req, res) => {
     await releaseUnprovedEmail(db, pending.primary.email);
   }
 
-  if (
-    !signupAllowed(
-      pending.primary.kind === 'phone' ? pending.primary.phone : extraPhone,
-      pending.primary.kind === 'email' ? pending.primary.email : (extraEmail ?? ''),
-    )
-  ) {
+  // The list is asked about the phone or email their code proved, and
+  // nothing else. An email typed on this form stays unproved, so it does
+  // not put them on the list.
+  if (!isInvited(pending.primary)) {
     // Not on the list: an invite link that can still let someone in does.
     const refusal = inviteRefusal(invite);
     if (refusal) {

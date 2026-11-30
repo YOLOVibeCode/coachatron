@@ -13,6 +13,7 @@ import { createCoach, type CoachRow } from '../src/domain/auth.js';
 import {
   canInvite,
   CoachInviteRequired,
+  countAdmitted,
   findInvite,
   getInviteCode,
   INVITE_CODE_LIMITS,
@@ -1056,6 +1057,115 @@ test('a coach on the list who opened a link is recorded as invited only when the
           assert.deepEqual(await hitsFor(db, inviteCodeKey(dana.id)), {}, 'and none of their codes counts for the coach whose link it is');
           assert.match(await blockOn(base, await coachCookie(db, dana.id)), /<p>Joined with your link: Devon Hale, Emery Vance, Finley Brooks\.<\/p>/);
         });
+      });
+    });
+  } finally {
+    resetComplete();
+  }
+});
+
+// "On the list" means a phone or an email the person has proved: the one
+// their sign-in code went to, or the mobile their start link was texted to.
+// An email typed on a sign-up form is saved unproved, and anyone can type an
+// address that is on the list.
+test('only a phone or an email the person has proved puts them on the list: an email that is on it, typed and never proved, lets nobody in', async () => {
+  setComplete(fakeComplete({ coach_timezone: null, session_types: [], weekly: [], packages: [], plans: [] }));
+  try {
+    await withRelay(async (relay) => {
+      const db = await freshDb();
+      const dana = await payableCoach(db, relay, 'Dana Lopez');
+      const first = await linkOf(db, dana.id);
+      const ALSO_LISTED = 'second@example.com';
+      const LISTED_MOBILE = '+15558009105';
+      const WEEK = 'Tuesdays at 6, 60 min, 8 kids, $35';
+      const notInvited = (err: unknown) => err instanceof CoachInviteRequired && err.message === INVITE_ONLY_SIGNIN;
+      await withEnv({ ...INVITE_ONLY, COACH_INVITES: `${LISTED}, ${ALSO_LISTED}, ${LISTED_MOBILE}` }, async () => {
+        // createCoach itself: an email counts only when the caller says it
+        // was proved. Left unsaid beside a phone, it was not.
+        await assert.rejects(
+          () => createCoach(db, { phone: '+15558009103', email: ALSO_LISTED, emailVerified: false, name: 'Casey Reed', tz: TZ }),
+          notInvited,
+        );
+        await assert.rejects(() => createCoach(db, { phone: '+15558009103', email: ALSO_LISTED, name: 'Casey Reed', tz: TZ }), notInvited);
+
+        await withServer(async (base) => {
+          // The link lets a person whose mobile is not on the list ask for a
+          // text code. Entering it leaves them at the profile step, holding
+          // the sign-up cookie.
+          const asked = await form(base, '/signin/otp', { contact: '5558009101', sms_consent: '1' }, { cookie: holding(first) });
+          assert.equal(asked.status, 303);
+          const verified = await postVerify(base, '+15558009101', textedCode(relay, '+15558009101'), holding(first));
+          assert.equal(verified.headers.get('location'), '/signin/profile');
+          const flow = cookieJar(verified);
+          assert.match(flow, /^cx_signin=[^;]+$/, 'the sign-up cookie alone');
+          // And a mobile that is not on the list either texted its week, at
+          // a time sign-up was open, and holds the start link it was sent.
+          const token = await createStartLink(db, '+15558009102', WEEK);
+          const accounts = await coachCount(db);
+
+          // Each gives, as their email, one that is on the list. No code
+          // ever goes to it.
+          const atProfile = (cookie: string) => form(base, '/signin/profile', { name: 'Avery Stone', extra: LISTED, tz: TZ }, { cookie });
+          const atStart = (cookie: string) => form(base, `/start/${token}`, { name: 'Blake Ortiz', email: ALSO_LISTED, tz: TZ }, { cookie });
+          const refused = async (res: Response, words: string, label: string) => {
+            assert.equal(res.status, 422, label);
+            assert.ok(readable(await res.text()).includes(`<p class="error">${words}</p>`), `${label}: ${words}`);
+            assert.equal(await coachCount(db), accounts, `${label}: no account is made`);
+            assert.deepEqual(await inviterRows(db), [], label);
+          };
+
+          // With no invite cookie.
+          await refused(await atProfile(flow), INVITE_ONLY_SIGNIN, 'the profile form, no invite cookie');
+          await refused(await atStart(''), INVITE_ONLY_SIGNIN, 'the start link, no invite cookie');
+          // With invite links switched off, where the list alone decides and
+          // the cookie of a link that would work changes nothing.
+          await withEnv({ COACH_INVITE_LINKS: undefined }, async () => {
+            await refused(await atProfile(`${flow}; ${holding(first)}`), INVITE_ONLY_SIGNIN, 'the profile form, invite links off');
+            await refused(await atStart(holding(first)), INVITE_ONLY_SIGNIN, 'the start link, invite links off');
+          });
+          // With the cookie of a link that can let in nobody more.
+          await db.query('update coach_invite set admit_limit = 0 where coach_id = $1', [dana.id]);
+          await refused(await atProfile(`${flow}; ${holding(first)}`), INVITE_LINK_FULL, 'the profile form, a full link');
+          await refused(await atStart(holding(first)), INVITE_LINK_FULL, 'the start link, a full link');
+          await db.query('update coach_invite set admit_limit = null where coach_id = $1', [dana.id]);
+          // After the coach turned the link off.
+          await turnOffInviteLink(db, dana.id);
+          await refused(await atProfile(`${flow}; ${holding(first)}`), INVITE_ONLY_SIGNIN, 'the profile form, the link turned off');
+          await refused(await atStart(holding(first)), INVITE_ONLY_SIGNIN, 'the start link, the link turned off');
+          assert.equal((await fetch(`${base}/start/${token}`)).status, 200, 'the start link is left open');
+
+          // With a link that has room both sign up, and each takes one of
+          // its places: the link is what let them in, not the email.
+          const second = await linkOf(db, dana.id);
+          const byProfile = await atProfile(`${flow}; ${holding(second)}`);
+          assert.equal(byProfile.status, 303);
+          assert.equal(byProfile.headers.get('location'), '/app/schedule');
+          const byStart = await atStart(holding(second));
+          assert.equal(byStart.status, 303);
+          assert.deepEqual(await inviterRows(db), [letIn('Avery Stone', dana.id, true), letIn('Blake Ortiz', dana.id, true)]);
+          assert.equal((await findInvite(db, second))?.admitted, 2);
+          // The email each typed is saved as before, unproved.
+          const saved = await db.query<{ name: string; email: string; proved: boolean }>(
+            "select name, email, email_verified_at is not null as proved from coach where name in ('Avery Stone', 'Blake Ortiz') order by name",
+          );
+          assert.deepEqual(saved.rows, [
+            { name: 'Avery Stone', email: LISTED, proved: false },
+            { name: 'Blake Ortiz', email: ALSO_LISTED, proved: false },
+          ]);
+
+          // The person that email belongs to proves it with the code sent
+          // to it. They are on the list as before, and take no place.
+          const listed = await signUpByEmail(base, relay, LISTED, 'Harper Quinn', holding(second));
+          assert.equal(listed.status, 303);
+          assert.deepEqual((await inviterRows(db)).at(-1), letIn('Harper Quinn', dana.id, false));
+          assert.equal((await findInvite(db, second))?.admitted, 2);
+        });
+
+        // A mobile that is on the list is proved by the code or the text
+        // sent to it, so it lets its coach in whatever email they type.
+        await createCoach(db, { phone: LISTED_MOBILE, email: 'typed@example.com', emailVerified: false, name: 'Jordan Pike', tz: TZ, invite: { inviterId: dana.id } });
+        assert.deepEqual((await inviterRows(db)).at(-1), letIn('Jordan Pike', dana.id, false));
+        assert.equal(await countAdmitted(db, dana.id), 2);
       });
     });
   } finally {

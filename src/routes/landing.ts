@@ -331,7 +331,9 @@ landingRouter.post('/start/:token', async (req, res) => {
   // Checked before the link is used, so the coach can fix it and try again
   // with the same link.
   const extraEmail = existing ? null : normalizeEmail(email);
-  if (!existing && !signupAllowed(open.phone, extraEmail ?? '')) {
+  // The list is asked about the phone alone, which the text proved. The
+  // email typed here is not proved, so it does not put them on the list.
+  if (!existing && !signupAllowed(open.phone, '')) {
     // Not on the list: an invite link that can still let someone in does.
     const refusal = inviteRefusal(invite);
     if (refusal) {

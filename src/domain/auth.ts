@@ -386,16 +386,23 @@ export interface NewCoachInput {
 /** Makes a coach's account. While sign-up is invite-only, a person whose
  * phone and email are not on the list is refused (CoachInviteRequired)
  * unless they came through a coach's invite link that can still let
- * someone in. */
+ * someone in. Only a phone or an email the person has proved puts them on
+ * the list: every caller passes a phone that a code or a text has proved,
+ * and the email counts only when it was proved too (`emailVerified`). */
 export async function createCoach(db: DbClient, input: NewCoachInput): Promise<CoachRow> {
   const email = normalizeEmail(input.email) ?? '';
   if (!input.phone && !email) throw new Error('a coach needs a phone or an email');
-  // The list does not let this person in, so only an invite link can.
-  const openedGate = !signupAllowed(input.phone, email);
+  // Saved with the account as email_verified, and what decides below
+  // whether the email may put this person on the list.
+  const emailProved = email !== '' && (input.emailVerified ?? !input.phone);
+  // The list does not let this person in, so only an invite link can. An
+  // email they only typed is not looked up: anyone can type an address that
+  // is on the list.
+  const openedGate = !signupAllowed(input.phone, emailProved ? email : '');
   const invite = input.invite;
   if (!invite) {
     if (openedGate) throw new CoachInviteRequired();
-    return insertCoach(db, input, email);
+    return insertCoach(db, input, email, emailProved);
   }
   // One sign-up at a time through one coach's link: each counts the ones
   // before it, so two at once cannot both take the last place. The lock is
@@ -408,7 +415,7 @@ export async function createCoach(db: DbClient, input: NewCoachInput): Promise<C
       admitted = await countAdmitted(tx, invite.inviterId);
       if (admitted >= (await inviteAdmitLimit(tx, invite.inviterId))) throw new CoachInviteRequired(INVITE_LINK_FULL);
     }
-    const made = await insertCoach(tx, input, email);
+    const made = await insertCoach(tx, input, email, emailProved);
     await recordInviter(tx, made.id, invite.inviterId, openedGate);
     return made;
   });
@@ -417,8 +424,7 @@ export async function createCoach(db: DbClient, input: NewCoachInput): Promise<C
   return coach;
 }
 
-async function insertCoach(db: DbClient, input: NewCoachInput, email: string): Promise<CoachRow> {
-  const emailVerified = email !== '' && (input.emailVerified ?? !input.phone);
+async function insertCoach(db: DbClient, input: NewCoachInput, email: string, emailVerified: boolean): Promise<CoachRow> {
   const handle = await reserveHandle(db, input.name);
   const result = await db.query<{ id: number }>(
     `insert into coach (handle, name, email, phone, tz, fee_bps, connect_recipient_key, email_verified_at)

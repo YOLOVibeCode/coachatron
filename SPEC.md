@@ -617,8 +617,10 @@ unset, the link's address is not found and no coach sees anything new.
   marketing automation, and §3 and §10 still hold.
 - **The limit.** Only a sign-up the link is what let in counts toward the 5;
   a coach who is on the list, or who signs up while sign-up is open to
-  everyone, is not counted. With `COACH_INVITE_LIMIT=0` no link lets anyone
-  in. Two sign-ups at once cannot both take the last place.
+  everyone, is not counted. Only a phone or an email the person has proved
+  puts them on the list: one they typed at sign-up and never proved does
+  not. With `COACH_INVITE_LIMIT=0` no link lets anyone in. Two sign-ups at
+  once cannot both take the last place.
 - **What each coach sees.** The new coach sees the name of the coach who
   invited them, and that coach sees the names of the coaches who joined with
   their link. While sign-up is open to everyone, a coach can sign up without
