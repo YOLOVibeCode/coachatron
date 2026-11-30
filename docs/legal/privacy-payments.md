@@ -3,8 +3,9 @@
 # Privacy Policy additions: payments
 
 *Draft of 2026-11-03. Proposed new sections for the Privacy Policy at
-coachatron.com/privacy, which today covers text messages only. Not wired into
-the app; the /privacy page is unchanged.*
+coachatron.com/privacy. That page covers text messages and, since 2026-11-30
+and only while coach invite links are switched on, has a short section on
+invites between coaches. Nothing in this draft is wired into the app.*
 
 Notes in square brackets, "[Attorney: ...]", are open questions for review. They
 are not part of the policy.

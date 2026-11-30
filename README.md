@@ -149,13 +149,13 @@ The thirteen screens of Coachatron (Slice 1's twelve, plus the parent "My sessio
 
 | # | Screen | Route(s) | Who |
 |---|--------|----------|-----|
-| 1 | Sign in (and the texted payments link) | `/signin`, `/signin/otp`, `/signin/verify`, `/p/:token` | Coach |
+| 1 | Sign in (the texted payments link, and a coach's invite link) | `/signin`, `/signin/otp`, `/signin/verify`, `/p/:token`, `/i/:code` | Coach |
 | 2 | Schedule (voice setup, and the overflow question) | `/app/schedule`, `/app/setup`, `/app/setup/publish`, `/app/setup/discard`, `/app/overflow/:sessionId` | Coach |
 | 3 | Session detail | `/app/sessions/:id`, `/app/sessions/:id/bookings/:bookingId/attendance`, `/app/sessions/:id/bookings/:bookingId/waive`, `/app/sessions/:id/bookings/:bookingId/refund`, `/app/sessions/:id/cancel` | Coach |
 | 4 | Session types | `/app/session-types`, `/app/session-types/:id/generate-week` (weekly times), `/app/session-types/:id/slots/:slotId/remove` | Coach |
 | 5 | Pricing (and the booking policy) | `/app/pricing`, `/app/pricing/package`, `/app/pricing/plan`, `/app/pricing/policy` | Coach |
 | 6 | Roster | `/app/roster`, `/app/roster/:id/priority` | Coach |
-| 7 | Money (refunds, disputes, and connecting payments) | `/app/money`, `/app/money/refund`, `/app/money/payments`, `/signout` | Coach |
+| 7 | Money (refunds, disputes, connecting payments, and inviting a coach) | `/app/money`, `/app/money/refund`, `/app/money/payments`, `/app/payments/invite`, `/signout` | Coach |
 | 8 | Public page | `/c/:handle` | Athlete |
 | 9 | Booking form | `/c/:handle/sessions/:sessionId/book`, `/c/:handle/sessions/:sessionId/waitlist` | Athlete |
 | 10 | Checkout | `/c/:handle/checkout/:token` | Athlete |
@@ -182,6 +182,8 @@ To exercise real Connect Hub, SMS, and email against Noctusoft `ns` (not used in
 | `APP_ENV` | `development`, `uat` or `production`; Railway's environment name when unset. Shown on `/health` |
 | `ALLOW_TEST_PAYMENTS` | Production only, default off. Off: a test-mode payment, refund or dispute event is not applied (no booking, no credit), and a coach whose payment account is a test one cannot take bookings. `1` or `true` lets production take test payments. Other environments always take them |
 | `COACH_INVITES` | Optional. Comma-separated emails and mobile numbers that may create a coach account. Unset or blank: sign-up stays open (dev, UAT, tests). Set in production for invite-only testers. Existing coaches can still sign in |
+| `COACH_INVITE_LINKS` | Optional. Coach invite links (`SPEC.md` §9.6). Unset, blank or any other value: off, the link address `/i/:code` is not found and no coach sees the block. `on`: a coach with connected payments can get an invite link on Payments and send it themselves; it records who invited whom and, while `COACH_INVITES` is set, lets a coach who is not on the list sign up. `credit` is reserved and behaves like `on` for now |
+| `COACH_INVITE_LIMIT` | Optional. How many sign-ups one coach's invite link lets in while sign-up is invite-only (default 5). `0`: no link lets anyone in. Who invited whom is still recorded when sign-up is open |
 | `SMS_VISITOR_HOURLY_CAP` | Texts set off by people who are not signed in, across the app, per hour (default 30), for each of two budgets counted apart: web forms, and start links that answer a text: see [Texting ceilings](#texting-ceilings) |
 | `SMS_VISITOR_DAILY_CAP` | The same per UTC day (default 100) |
 | `SMS_DAILY_RESERVE` | Texts kept back from the product's day for everything else (default 100): visitor texts stop once fewer than this are left |
