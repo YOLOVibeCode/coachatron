@@ -88,6 +88,15 @@ export function formatDayHeading(isoUtc: string, tz: string): string {
   }).format(date);
 }
 
+/** Inclusive calendar range for a coach week, e.g. "Nov 30 – Dec 6". `toUtcExclusive` is the instant after the last day (as from `weekWindowUtc`). */
+export function formatWeekRangeLabel(fromUtc: Date, toUtcExclusive: Date, tz: string): string {
+  if (Number.isNaN(fromUtc.getTime()) || Number.isNaN(toUtcExclusive.getTime())) return NOT_A_TIME;
+  const fmt = (d: Date) =>
+    new Intl.DateTimeFormat('en-US', { timeZone: tz, month: 'short', day: 'numeric' }).format(d);
+  const lastDay = new Date(toUtcExclusive.getTime() - 1);
+  return `${fmt(fromUtc)} – ${fmt(lastDay)}`;
+}
+
 export function formatCoachDollars(cents: number): string {
   if (cents % 100 === 0) return `$${cents / 100}`;
   return `$${(cents / 100).toFixed(2)}`;

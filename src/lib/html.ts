@@ -414,10 +414,32 @@ export const POSTCARD_TOKENS_CSS = `
   details.type-delete > summary.type-delete-trigger { list-style: none; }
   details.type-delete > summary::-webkit-details-marker { display: none; }
   .type-delete-confirm { text-align: left; margin-top: 8px; }
+  .card:has(details.type-edit[open]) .type-card-footer { display: none; }
+  .card:has(details.type-edit[open]) details.type-edit > summary { display: none; }
+  form.pricing-offer-form { width: 100%; box-sizing: border-box; }
+  form.pricing-offer-form .pricing-form-actions { margin-top: 16px; }
+  form.pricing-offer-form .pricing-per-session,
+  form.pricing-offer-form .pricing-pack-save { margin: 4px 0 0; font-size: 0.85rem; }
+  .pricing-price-field {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+  }
+  .pricing-price-field .pricing-price-prefix {
+    font-family: ui-sans-serif, system-ui, sans-serif;
+    font-size: 1rem;
+    font-weight: 600;
+    color: var(--screen-ink);
+    flex-shrink: 0;
+  }
+  .pricing-price-field input { flex: 1; min-width: 0; margin: 0; }
   .weekly-chip-readonly { padding-right: 12px; cursor: default; }
   .payments-banner { margin-bottom: 12px; }
   .payments-banner p { margin: 0 0 8px; }
+  .payments-banner-lead { font-weight: 400; color: var(--screen-ink); }
   .payments-banner .action { margin-top: 8px; }
+  .money-card-hero-label { margin: 0 0 4px; font-size: 0.85rem; }
   .coach-header {
     display: flex;
     align-items: center;
@@ -476,6 +498,29 @@ export const POSTCARD_TOKENS_CSS = `
   .coach-account-email { margin: 0 0 8px; font-size: 0.85rem; color: var(--screen-muted); word-break: break-word; }
   .coach-account-panel a { display: block; color: var(--teal); text-decoration: none; font-weight: 600; padding: 6px 0; }
   .coach-account-panel form { margin: 0; }
+  .coach-pack-pill {
+    display: inline-block;
+    font-size: 0.8rem;
+    font-weight: 600;
+    padding: 2px 10px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    background: var(--page);
+    color: var(--muted);
+    margin-top: 6px;
+  }
+  .coach-pack-save {
+    display: inline-block;
+    font-size: 0.8rem;
+    font-weight: 600;
+    padding: 2px 10px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--teal) 12%, var(--card));
+    color: var(--teal);
+    border: 1px solid color-mix(in srgb, var(--teal) 35%, var(--line));
+    margin-top: 6px;
+    margin-right: 6px;
+  }
   .coach-account-panel button.ghost {
     width: 100%;
     text-align: left;

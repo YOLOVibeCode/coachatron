@@ -76,7 +76,16 @@ import {
 import { displayPhone } from '../lib/phone.js';
 import { cancelReach, cancelScheduledSession, dropInCreditNote, previewSessionCancel, type CancelReach } from '../domain/cancelSession.js';
 import { spotsBookedLabel } from '../lib/copy.js';
-import { DEFAULT_TZ, formatClockLocal, formatCoachDollars, formatDayHeading, formatLocal, formatTimeRange, isValidTimeZone } from '../lib/time.js';
+import {
+  DEFAULT_TZ,
+  formatClockLocal,
+  formatCoachDollars,
+  formatDayHeading,
+  formatLocal,
+  formatTimeRange,
+  formatWeekRangeLabel,
+  isValidTimeZone,
+} from '../lib/time.js';
 import { weekWindowUtc } from '../lib/week.js';
 import { liveHoldSql, soldSql, SOLD_BOOKING_STATUSES, takesSpotSql } from '../domain/pricing.js';
 import { clockTime, dollarsToCents, LIMITS, rowId, wholeNumber } from '../lib/input.js';
@@ -3353,8 +3362,33 @@ function netAfterPlatformFee(grossCents: number): number {
   return Math.round((grossCents * (10000 - APP_FEE_BPS)) / 10000);
 }
 
-function renderPaymentsStatusCompact(state: PaymentsState, notice: string | null, error: string | null) {
+function renderPaymentsPageTopBanner(state: PaymentsState, notice: string | null, error: string | null) {
+  if (state.kind !== 'start' && state.kind !== 'finish') return raw('');
   const feePercent = `${APP_FEE_BPS / 100}%`;
+  if (state.kind === 'finish') {
+    return html`<div class="payments-banner" role="status">
+        <p><strong>Clients can't book yet</strong></p>
+        <p class="payments-banner-lead">Finish connecting payments to open your booking page.</p>
+        ${notice ? html`<p>${notice}</p>` : raw('')}
+        <form method="post" action="${PAYMENTS_CONNECT_PATH}">
+          <button type="submit" class="action">${FINISH_CONNECTING_PAYMENTS}</button>
+        </form>
+        ${error ? html`<p class="error">${error}</p>` : raw('')}
+      </div>`;
+  }
+  return html`<div class="payments-banner" role="status">
+      <p><strong>Clients can't book yet</strong></p>
+      <p class="payments-banner-lead">Connect a payment account so clients can pay you when they book. Coachatron keeps ${feePercent} of each payment.</p>
+      ${notice ? html`<p>${notice}</p>` : raw('')}
+      <form method="post" action="${PAYMENTS_CONNECT_PATH}">
+        <label><input type="checkbox" name="agree" value="1" /> I accept the Coachatron marketplace terms (${SELLER_AGREEMENT_VERSION}).</label>
+        <button type="submit" class="action">${CONNECT_PAYMENTS}</button>
+      </form>
+      ${error ? html`<p class="error">${error}</p>` : raw('')}
+    </div>`;
+}
+
+function renderPaymentsStatusCompact(state: PaymentsState, notice: string | null, error: string | null) {
   if (state.kind === 'connected') {
     if (!notice && !error && !state.testOnly && state.payoutsEnabled) return raw('');
     return html`<div class="card payments-banner">
@@ -3375,27 +3409,7 @@ function renderPaymentsStatusCompact(state: PaymentsState, notice: string | null
         ${error ? html`<p class="error">${error}</p>` : raw('')}
       </div>`;
   }
-  if (state.kind === 'finish') {
-    return html`<div class="card payments-banner">
-        <p><strong>Clients can't book yet</strong></p>
-        <p class="muted">Finish setting up your payment account so clients can pay you.</p>
-        ${notice ? html`<p>${notice}</p>` : raw('')}
-        <form method="post" action="${PAYMENTS_CONNECT_PATH}">
-          <button type="submit" class="action">${FINISH_CONNECTING_PAYMENTS}</button>
-        </form>
-        ${error ? html`<p class="error">${error}</p>` : raw('')}
-      </div>`;
-  }
-  return html`<div class="card payments-banner">
-      <p><strong>Clients can't book yet</strong></p>
-      <p class="muted">Connect a payment account so clients can pay you when they book. Coachatron keeps ${feePercent} of each payment.</p>
-      ${notice ? html`<p>${notice}</p>` : raw('')}
-      <form method="post" action="${PAYMENTS_CONNECT_PATH}">
-        <label><input type="checkbox" name="agree" value="1" /> I accept the Coachatron marketplace terms (${SELLER_AGREEMENT_VERSION}).</label>
-        <button type="submit" class="action">${CONNECT_PAYMENTS}</button>
-      </form>
-      ${error ? html`<p class="error">${error}</p>` : raw('')}
-    </div>`;
+  return raw('');
 }
 
 /** Payments that did not simply become a booking, and refunds that did not
@@ -3510,6 +3524,11 @@ async function renderPaymentsPage(
 
   const formatDollars = (cents: number) => `$${(cents / 100).toFixed(2)}`;
   const receiveCents = netAfterPlatformFee(summary.collectedThisWeekCents);
+  const now = new Date();
+  const { from: weekFrom, to: weekTo } = weekWindowUtc(now, coach.tz, 0);
+  const weekDates = formatWeekRangeLabel(weekFrom, weekTo, coach.tz);
+  const notice = opts.notice ?? null;
+  const error = opts.error ?? null;
 
   res.status(opts.status ?? 200).send(
     page(
@@ -3517,16 +3536,17 @@ async function renderPaymentsPage(
       html`${coachAppHeader(coach, 'payments')}
         <h1>Payments</h1>
         ${confirm ? renderRefundConfirm(confirm, { action: '/app/payments/refund', keepHref: PAYMENTS_SCREEN, hidden: { target: confirmTarget } }) : raw('')}
-        <h2>This week</h2>
+        ${renderPaymentsPageTopBanner(payments, notice, error)}
+        <h2>This week <span class="muted">· ${weekDates}</span></h2>
         <div class="card">
-          <p class="money-figure" aria-label="Paid by clients">${formatDollars(summary.collectedThisWeekCents)}</p>
-          <p><strong>Paid by clients:</strong> ${formatDollars(summary.collectedThisWeekCents)}</p>
-          <p><strong>You receive, after fees:</strong> ${formatDollars(receiveCents)}</p>
-          <p class="muted">${PLATFORM_FEE_DISCLOSURE}</p>
-          <p><strong>Sessions booked:</strong> ${summary.bookedThisWeekCount} — ${formatDollars(summary.bookedThisWeekCents)}</p>
+          <p class="muted money-card-hero-label">You receive, after fees</p>
+          <p class="money-figure">${formatDollars(receiveCents)}</p>
+          <div class="meta"><span>Paid by clients</span><span>${formatDollars(summary.collectedThisWeekCents)}</span></div>
+          <div class="meta"><span>Sessions booked</span><span>${summary.bookedThisWeekCount} · ${formatDollars(summary.bookedThisWeekCents)}</span></div>
           ${summary.refundedThisWeekCount > 0
             ? html`<p class="muted">Refunded: ${formatDollars(summary.refundedThisWeekCents)} (${summary.refundedThisWeekCount} ${summary.refundedThisWeekCount === 1 ? 'payment' : 'payments'}). Refunded bookings are not counted above.</p>`
             : raw('')}
+          <p class="muted">${PLATFORM_FEE_DISCLOSURE}</p>
         </div>
         <h2>Session credits held by clients</h2>
         <div class="card">
@@ -3541,7 +3561,7 @@ async function renderPaymentsPage(
         </div>
         ${renderPaymentAttention(attention, refunds, needing)}
         ${renderDisputes(disputes)}
-        ${renderPaymentsStatusCompact(payments, opts.notice ?? null, opts.error ?? null)}
+        ${renderPaymentsStatusCompact(payments, notice, error)}
         ${renderRecentPayments(recent, refunds, checks)}
         ${renderRefunds(refundList.filter((r) => !needsAttention(r)))}
         ${renderDownloadBlock(coach.tz)}`,

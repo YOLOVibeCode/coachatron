@@ -403,11 +403,11 @@ test('Money leaves a refunded booking out of booked and collected, and shows wha
       });
       const cookie = await coachCookie(db, seed.coach.id);
       const before = await getPage(base, '/app/payments', cookie);
-      assert.match(before, /Paid by clients:<\/strong> \$70\.00/);
+      assert.match(before, /Paid by clients<\/span><span>\$70\.00/);
       await postForm(base, '/app/money/refund', cookie, { target: `b${gone}` });
       const after = await getPage(base, '/app/payments', cookie);
-      assert.match(after, /Paid by clients:<\/strong> \$35\.00/);
-      assert.match(after, /Sessions booked:<\/strong> 1 — \$35\.00/);
+      assert.match(after, /Paid by clients<\/span><span>\$35\.00/);
+      assert.match(after, /Sessions booked<\/span><span>1 · \$35\.00/);
       assert.match(after, /Refunded: \$35\.00 \(1 payment\)\. Refunded bookings are not counted above\./);
       assert.equal(await bookingStatus(db, kept), 'booked');
     });
