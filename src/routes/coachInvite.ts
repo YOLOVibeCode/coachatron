@@ -4,11 +4,13 @@ import { getDb, type DbClient } from '../db/client.js';
 import {
   canInvite,
   coachInvitesOn,
+  countAdmitted,
   findInvite,
   getInviteCode,
   INVITE_COOKIE,
   INVITE_COOKIE_MAX_AGE,
   INVITE_LOOKUP_LIMITS,
+  inviteAdmitLimit,
   inviteFromCookies,
   listJoinedNames,
   makeInviteLink,
@@ -90,7 +92,8 @@ const COPY_INVITE_LINK_SCRIPT =
   "try{navigator.clipboard.writeText(i.value).then(done,old)}catch(e){old()}";
 
 const NOT_YET = 'You can invite a coach once clients can pay you here.';
-const INTRO_INVITE_ONLY = 'Coachatron is invite-only for now. Your link lets a coach you know sign up.';
+const INVITE_ONLY_NOW = 'Coachatron is invite-only for now.';
+const LINK_LETS_IN = 'Your link lets a coach you know sign up.';
 const INTRO_OPEN = 'Know a coach who could use Coachatron? Send them your link.';
 const SAME_FEE = 'Inviting a coach does not change your fee.';
 /** What a coach agrees to by getting a link (INVITE_LINK_RULES_VERSION). */
@@ -113,7 +116,8 @@ export interface InviteBlockView {
   joined: string[];
   /** Sign-up is invite-only. */
   inviteOnly: boolean;
-  /** Sign-up is invite-only and the link has let in as many as it may. */
+  /** Sign-up is invite-only and this coach's link can let in no more
+   * coaches, whether they hold a link now or would get one. */
   full: boolean;
 }
 
@@ -135,10 +139,15 @@ function blockBody(view: InviteBlockView, state: string): SafeHtml {
   // one still sees it and can turn it off when clients cannot pay them for
   // now, because the link they sent keeps working until they do.
   if (!view.canInvite && view.link === null) return html`<div class="card"><p class="muted">${NOT_YET}</p></div>`;
-  const intro = html`<p class="muted">${view.inviteOnly ? INTRO_INVITE_ONLY : INTRO_OPEN}</p>
+  // While sign-up is invite-only the link is how a coach they know gets
+  // in, unless theirs can let in no more: then the block does not say it
+  // does, and says below that it cannot, with a link or without one.
+  const opening = !view.inviteOnly ? INTRO_OPEN : view.full ? INVITE_ONLY_NOW : `${INVITE_ONLY_NOW} ${LINK_LETS_IN}`;
+  const intro = html`<p class="muted">${opening}</p>
     <p class="muted">${SAME_FEE}</p>`;
   // Names only: no count, and nothing about what a coach who joined is paid.
   const joined = view.joined.length > 0 ? html`<p>Joined with your link: ${view.joined.join(', ')}.</p>` : raw('');
+  const full = view.full ? html`<p class="muted">${LINK_FULL}</p>` : raw('');
   if (view.link === null) {
     return html`<div class="card">
       ${intro}
@@ -149,6 +158,7 @@ function blockBody(view: InviteBlockView, state: string): SafeHtml {
         <button type="submit" name="action" value="get" class="ghost">Get your invite link</button>
       </form>
       ${joined}
+      ${full}
     </div>`;
   }
   if (state === 'new' && view.canInvite) {
@@ -181,7 +191,7 @@ function blockBody(view: InviteBlockView, state: string): SafeHtml {
     <button type="button" class="ghost" onclick="${COPY_INVITE_LINK_SCRIPT}">Copy invite link</button>
     <p class="muted">${SEND_IT_YOURSELF}</p>
     ${joined}
-    ${view.full ? html`<p class="muted">${LINK_FULL}</p>` : raw('')}
+    ${full}
     <div class="btn-row">
       ${view.canInvite ? html`<a class="action ghost" href="${blockIn('new')}">Get a new link</a>` : raw('')}
       <a class="action ghost" href="${blockIn('off')}">Turn off</a>
@@ -207,21 +217,26 @@ export function renderInviteBlock(view: InviteBlockView, state: string): SafeHtm
 export async function inviteBlock(db: DbClient, coachId: number, state: unknown): Promise<SafeHtml> {
   if (coachInviteStage() === 'off') return raw('');
   const shown = typeof state === 'string' ? state : '';
+  const inviteOnly = coachInvitesOn();
   const allowed = await canInvite(db, coachId);
   const code = await getInviteCode(db, coachId);
   // Clients cannot pay this coach and they hold no link: the one line.
   if (!allowed && code === null) {
-    return renderInviteBlock({ canInvite: false, link: null, joined: [], inviteOnly: coachInvitesOn(), full: false }, shown);
+    return renderInviteBlock({ canInvite: false, link: null, joined: [], inviteOnly, full: false }, shown);
   }
-  // Read the way a sign-up gate reads it, so the block and the gate agree.
-  const found = code === null ? null : await findInvite(db, code);
+  // Whether this coach's link can let in no more coaches, counted for the
+  // coach the way a sign-up counts it (createCoach), so the block and the
+  // gate agree. It holds with a link or without one: a link that was turned
+  // off keeps the places it used, and with a limit of 0 no link has any.
+  // Nothing is read while sign-up is open, when no link has to let anyone in.
+  const full = inviteOnly && (await countAdmitted(db, coachId)) >= (await inviteAdmitLimit(db, coachId));
   return renderInviteBlock(
     {
       canInvite: allowed,
       link: code === null ? null : inviteLinkUrl(code),
       joined: (await listJoinedNames(db, coachId)).map(shownCoachName),
-      inviteOnly: coachInvitesOn(),
-      full: found?.full === true,
+      inviteOnly,
+      full,
     },
     shown,
   );

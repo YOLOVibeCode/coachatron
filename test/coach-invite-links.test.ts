@@ -745,6 +745,92 @@ test('the card that asks before a link is turned off says when a new one can be 
   });
 });
 
+test('while sign-up is invite-only a coach whose link can let nobody in reads that, with a link or without one, and is not told it lets a coach sign up', async () => {
+  await withRelay(async (relay) => {
+    const db = await freshDb();
+    const dana = await payableCoach(db, relay, 'Dana Lopez');
+    const cookie = await coachCookie(db, dana.id);
+    const names = ['Avery Stone', 'Blake Ortiz', 'Casey Reed', 'Devon Hale', 'Emery Vance'];
+    const TITLE = 'Invite a coach to Coachatron ';
+    const INVITE_ONLY_LETS_IN = 'Coachatron is invite-only for now. Your link lets a coach you know sign up. ';
+    const INVITE_ONLY_ALONE = 'Coachatron is invite-only for now. ';
+    const FEE = 'Inviting a coach does not change your fee. ';
+    const RULES = 'Invite only coaches you know. One account per coach. Do not post your link in public. Do not say what anyone will make or save. ';
+    const HELD = 'Your invite link Copy invite link Send it yourself. Coachatron does not text or email anyone because you invited them. ';
+    const JOINED = `Joined with your link: ${names.join(', ')}. `;
+    const FULL = 'Your link has let in as many coaches as it can for now.';
+    await withServer(async (base) => {
+      // A limit of 0 lets nobody in, whoever the coach is. With no link yet:
+      await withEnv({ ...INVITE_ONLY, COACH_INVITE_LIMIT: '0' }, async () => {
+        assert.equal(visible(await blockOn(base, cookie)), TITLE + INVITE_ONLY_ALONE + FEE + RULES + 'Get your invite link ' + FULL);
+      });
+      // With room, the block reads as it did: the link lets a coach sign up.
+      await withEnv(INVITE_ONLY, async () => {
+        assert.equal(visible(await blockOn(base, cookie)), TITLE + INVITE_ONLY_LETS_IN + FEE + RULES + 'Get your invite link');
+        await postForm(base, '/app/payments/invite', cookie, { action: 'get' });
+        assert.equal(visible(await blockOn(base, cookie)), TITLE + INVITE_ONLY_LETS_IN + FEE + HELD + 'Get a new link Turn off');
+      });
+      // The same limit of 0, now with a link.
+      await withEnv({ ...INVITE_ONLY, COACH_INVITE_LIMIT: '0' }, async () => {
+        assert.equal(visible(await blockOn(base, cookie)), TITLE + INVITE_ONLY_ALONE + FEE + HELD + FULL + ' Get a new link Turn off');
+      });
+
+      await withEnv(INVITE_ONLY, async () => {
+        // Four of the five places taken: still room.
+        for (const [i, name] of names.slice(0, 4).entries()) {
+          await createCoach(db, { phone: null, email: `joined${i}@example.com`, name, tz: TZ, invite: { inviterId: dana.id } });
+        }
+        assert.equal(
+          visible(await blockOn(base, cookie)),
+          TITLE + INVITE_ONLY_LETS_IN + FEE + HELD + `Joined with your link: ${names.slice(0, 4).join(', ')}. ` + 'Get a new link Turn off',
+        );
+        // The fifth takes the last one.
+        await createCoach(db, { phone: null, email: 'joined4@example.com', name: names[4], tz: TZ, invite: { inviterId: dana.id } });
+        assert.equal(visible(await blockOn(base, cookie)), TITLE + INVITE_ONLY_ALONE + FEE + HELD + JOINED + FULL + ' Get a new link Turn off');
+
+        // Turned off, the places are still used: a new link would let in
+        // nobody, and the card that offers one says so.
+        await turnOffInviteLink(db, dana.id);
+        const offered = await blockOn(base, cookie);
+        assert.equal(visible(offered), TITLE + INVITE_ONLY_ALONE + FEE + RULES + 'Get your invite link ' + JOINED + FULL);
+        assert.match(offered, /<p class="muted">Your link has let in as many coaches as it can for now\.<\/p>/);
+        assert.doesNotMatch(offered, /lets a coach you know sign up/);
+        // A limit of this coach's own stands in for the default, as at sign-up.
+        await db.query('update coach_invite set admit_limit = 6 where coach_id = $1', [dana.id]);
+        assert.equal(visible(await blockOn(base, cookie)), TITLE + INVITE_ONLY_LETS_IN + FEE + RULES + 'Get your invite link ' + JOINED.trim());
+        await db.query('update coach_invite set admit_limit = null where coach_id = $1', [dana.id]);
+      });
+
+      // While sign-up is open to everyone the limit is not in play: the block
+      // says nothing about it, and asks the database nothing about it.
+      await withEnv({ ...OPEN, COACH_INVITE_LIMIT: '0' }, async () => {
+        const OPEN_TO_ALL = 'Know a coach who could use Coachatron? Send them your link. ';
+        const asked: string[] = [];
+        setDb({
+          query: (sql, params) => {
+            asked.push(sql);
+            return db.query(sql, params);
+          },
+          transaction: (fn) => db.transaction!(fn),
+        });
+        try {
+          assert.equal(visible(await blockOn(base, cookie)), TITLE + OPEN_TO_ALL + FEE + RULES + 'Get your invite link ' + JOINED.trim());
+          await postForm(base, '/app/payments/invite', cookie, { action: 'get' });
+          assert.equal(visible(await blockOn(base, cookie)), TITLE + OPEN_TO_ALL + FEE + HELD + JOINED + 'Get a new link Turn off');
+        } finally {
+          setDb(db);
+        }
+        assert.ok(asked.some((sql) => sql.includes('coach_inviter')), 'the names of the coaches who joined are read');
+        assert.deepEqual(
+          asked.filter((sql) => /opened_gate|admit_limit/.test(sql)),
+          [],
+          'and nothing about the places a link has, with a link or without one',
+        );
+      });
+    });
+  });
+});
+
 test('the domain functions match what the address answers', async () => {
   const db = await freshDb();
   const dana = await payableCoach(db, null, 'Dana Lopez');
