@@ -1,9 +1,10 @@
 import { randomBytes } from 'node:crypto';
+import { performance } from 'node:perf_hooks';
 import { inTransaction, type DbClient } from '../db/client.js';
 import { APP_FEE_BPS, appEnv, coachInviteStage } from '../config.js';
 import { postAlert } from '../lib/alerts.js';
 import { buyerRef, checkoutReturnUrl, storeBaseUrl, type CheckoutPurchase } from '../relay/buy-link.js';
-import { createSellerCheckout, SellerError, type SellerCheckout } from '../relay/seller.js';
+import { CHECKOUT_TIMEOUT_MS, createSellerCheckout, SellerError, type SellerCheckout } from '../relay/seller.js';
 import { FEE_CHECKOUT_LIMITS, takeRequest } from './requestLimits.js';
 
 /** A lower Coachatron fee at checkout (SPEC.md §9.6).
@@ -43,6 +44,30 @@ export const FEE_CHECKOUTS_PER_BOOKING = 3;
 /** How long a checkout waits for another one of the same coach to finish
  * reserving, before it gives up and the signed buy link is used. */
 const RESERVE_WAIT_MS = 3000;
+/** How long one checkout may keep a parent waiting in all, from the tap on.
+ * The wait behind another checkout and the wait for the relay's answer
+ * share it, so together they are never longer than the relay call alone
+ * may be. */
+export const FEE_CHECKOUT_WAIT_MS = CHECKOUT_TIMEOUT_MS;
+/** The relay is not asked with less than this left of that wait. A call
+ * given so little would mostly run out and leave cents reserved for a
+ * checkout nobody was sent to. */
+export const RELAY_CALL_MIN_MS = 1500;
+
+/** What is left of a wait, in milliseconds: 0 or less once it is over. */
+export type TimeLeft = () => number;
+
+/** Whether this much of the parent's wait is enough to ask the relay in. */
+function enoughToAsk(leftMs: number): boolean {
+  return leftMs >= RELAY_CALL_MIN_MS;
+}
+
+/** A wait of `ms` that starts now. It counts the time that passes, whatever
+ * the date is, so it is apart from the `now` the functions here are given. */
+export function waitOf(ms: number): TimeLeft {
+  const started = performance.now();
+  return () => ms - (performance.now() - started);
+}
 
 /** The fee at the standard rate, rounded down, as the relay works it out. */
 export function standardFeeCents(amountCents: number): number {
@@ -157,8 +182,17 @@ const FEE_CREDIT_LOCK_CLASS = 7_316_046;
 
 /** Call inside a transaction: waits for any other checkout of the same
  * coach that is reserving, and holds until the transaction ends. */
-async function lockCoachFeeCredit(tx: DbClient, coachId: number): Promise<void> {
+export async function lockCoachFeeCredit(tx: DbClient, coachId: number): Promise<void> {
   await tx.query('select pg_advisory_xact_lock($1::int, $2::int)', [FEE_CREDIT_LOCK_CLASS, coachId]);
+}
+
+/** Call inside a transaction: the statements after it wait for a lock no
+ * longer than RESERVE_WAIT_MS, or than what is left of the parent's wait
+ * when that is less. Past it the statement fails. Never 0, which Postgres
+ * reads as no limit. */
+async function limitLockWait(tx: DbClient, left: TimeLeft): Promise<void> {
+  const ms = Math.max(1, Math.min(RESERVE_WAIT_MS, Math.floor(left())));
+  await tx.query("select set_config('lock_timeout', $1, true)", [`${ms}ms`]);
 }
 
 type RateStanding =
@@ -206,19 +240,24 @@ interface Reserved {
 }
 
 /** Reads what the coach can use and reserves from it, one checkout at a
- * time for the coach. Null when the booking has had its checkouts, or
- * nothing is left to use. */
+ * time for the coach. Null when the booking has had its checkouts, nothing
+ * is left to use, or the wait for the coach's lock left too little of the
+ * parent's wait (`left`) for the relay to answer in. */
 async function reserve(
   db: DbClient,
   args: FeeCheckoutRequest,
   row: { buyerRef: string; live: boolean; reading: boolean },
   now: Date,
+  left: TimeLeft,
 ): Promise<Reserved | null> {
   return inTransaction(db, async (tx) => {
-    // A checkout never waits long behind another one: past this the
+    // A checkout never waits long behind another one: past the limit the
     // statement fails, and the parent pays through the signed buy link.
-    await tx.query(`set local lock_timeout = '${RESERVE_WAIT_MS}ms'`);
+    await limitLockWait(tx, left);
     await lockCoachFeeCredit(tx, args.coachId);
+    // That wait was part of the parent's. With too little left for the
+    // relay's answer, nothing is reserved.
+    if (!enoughToAsk(left())) return null;
     const made = await tx.query<{ n: number }>('select count(*)::int as n from fee_checkout where booking_id = $1', [args.bookingId]);
     if (Number(made.rows[0]?.n ?? 0) >= FEE_CHECKOUTS_PER_BOOKING) return null;
     const available = await availableFeeCredit(tx, args.coachId, now);
@@ -226,6 +265,9 @@ async function reserve(
     const plan = row.reading ? null : planFeeCheckout(args.amountCents, available);
     if (!row.reading && !plan) return null;
     const idemKey = randomBytes(16).toString('hex');
+    // The insert takes locks of its own, on the coach and the booking it
+    // names, and waits for them no longer than is left by now.
+    await limitLockWait(tx, left);
     const inserted = await tx.query<{ id: number }>(
       `insert into fee_checkout
          (coach_id, booking_id, buyer_ref, amount_cents, full_fee_cents, fee_bps, use_cents, status, idem_key, live, held_until, created_at)
@@ -261,6 +303,12 @@ function timedOut(err: unknown): boolean {
   return (err as { name?: unknown } | null)?.name === 'TimeoutError';
 }
 
+/** No checkout exists for this row and none can: its reservation ends at
+ * once, not at `held_until`. */
+async function endReservation(db: DbClient, rowId: number): Promise<void> {
+  await db.query("update fee_checkout set status = 'void' where id = $1 and status = 'held'", [rowId]);
+}
+
 /** The relay made no checkout for this row, or did not say. A 400 or 422
  * means none exists, so the reservation ends at once. After anything else
  * (no answer in time, a network error, any other status) a checkout may
@@ -277,9 +325,7 @@ async function checkoutNotMade(db: DbClient, rowId: number, err: unknown): Promi
   const code = plainCode(err.code);
   console.error(`fee-checkout: the relay refused checkout row ${rowId}: ${err.status} ${code}`);
   postAlert('fee_checkout_refused', { status: err.status, code });
-  if (err.status === 400 || err.status === 422) {
-    await db.query("update fee_checkout set status = 'void' where id = $1 and status = 'held'", [rowId]);
-  }
+  if (err.status === 400 || err.status === 422) await endReservation(db, rowId);
 }
 
 /** Keeps the relay's answer on the row and says whether the parent may be
@@ -332,7 +378,7 @@ async function keepAnswer(
   return hostedCheckoutUrl(answer.checkoutRef);
 }
 
-async function tryFeeCheckout(db: DbClient, args: FeeCheckoutRequest, now: Date): Promise<string | null> {
+async function tryFeeCheckout(db: DbClient, args: FeeCheckoutRequest, now: Date, left: TimeLeft): Promise<string | null> {
   // 1. Only while the lower fee is switched on. In production only for a
   // coach whose payment account is known to be a live one.
   if (coachInviteStage() !== 'credit') return null;
@@ -371,10 +417,21 @@ async function tryFeeCheckout(db: DbClient, args: FeeCheckoutRequest, now: Date)
   // 5. Nothing would come off this amount: nothing is reserved or asked.
   if (!reading && !planFeeCheckout(args.amountCents, available)) return null;
 
-  // 6. Reserve, then ask the relay once, outside any transaction.
+  // 6. Reserve, then ask the relay once, outside any transaction. The
+  // parent has been waiting since the tap, and the wait for the coach's
+  // lock and the relay call share what is left of it (`left`): the relay is
+  // given that and no more, and is not asked at all with too little left.
+  if (!enoughToAsk(left())) return null;
   if (!(await takeRequest(db, FEE_CHECKOUT_LIMITS, args.clientKey, now))) return null;
-  const reserved = await reserve(db, args, { buyerRef: purchase, live, reading }, now);
+  const reserved = await reserve(db, args, { buyerRef: purchase, live, reading }, now, left);
   if (!reserved) return null;
+  const callMs = Math.min(CHECKOUT_TIMEOUT_MS, Math.floor(left()));
+  if (!enoughToAsk(callMs)) {
+    // Reserving took too long. The relay was never asked for this row.
+    console.error(`fee-checkout: too little time was left to ask the relay for checkout row ${reserved.id}`);
+    await endReservation(db, reserved.id);
+    return null;
+  }
   let answer: SellerCheckout;
   try {
     answer = await createSellerCheckout(args.seller, {
@@ -386,6 +443,7 @@ async function tryFeeCheckout(db: DbClient, args: FeeCheckoutRequest, now: Date)
       description: args.description,
       ...(reserved.plan ? { feeBps: reserved.plan.feeBps } : {}),
       live,
+      timeoutMs: callMs,
     });
   } catch (err) {
     // 9. No checkout to send the parent to.
@@ -404,10 +462,19 @@ async function tryFeeCheckout(db: DbClient, args: FeeCheckoutRequest, now: Date)
  * doubt: the lower fee is off, the coach has nothing to use, the rate is
  * unconfirmed, the relay refused or was slow, or its answer did not check
  * out. It never throws, so it cannot keep a parent from paying.
+ *
+ * `left` is what remains of the parent's wait: FEE_CHECKOUT_WAIT_MS from
+ * this call on, unless the caller counts it. The wait behind another
+ * checkout of the same coach and the relay call are both inside it.
  */
-export async function feeCreditCheckoutUrl(db: DbClient, args: FeeCheckoutRequest, now: Date): Promise<string | null> {
+export async function feeCreditCheckoutUrl(
+  db: DbClient,
+  args: FeeCheckoutRequest,
+  now: Date,
+  left: TimeLeft = waitOf(FEE_CHECKOUT_WAIT_MS),
+): Promise<string | null> {
   try {
-    return await tryFeeCheckout(db, args, now);
+    return await tryFeeCheckout(db, args, now, left);
   } catch (err) {
     console.error('fee-checkout: not made, the signed buy link is used:', err instanceof Error ? err.message : err);
     return null;

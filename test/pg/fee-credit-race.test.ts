@@ -9,7 +9,13 @@ import { buyerFromLocation, postCheckoutExpired, postPaymentEvent, postStorePaid
 import { feeCheckouts, grantFeeCredit, paymentFee } from '../helpers/fee-credit.js';
 import type { FakeRelay } from '../fakes/relay.js';
 import { createPendingBooking } from '../../src/domain/pricing.js';
-import { availableFeeCredit, feeCreditCheckoutUrl, repairPaymentFees, type FeeCheckoutRequest } from '../../src/domain/feeCredit.js';
+import {
+  availableFeeCredit,
+  feeCreditCheckoutUrl,
+  lockCoachFeeCredit,
+  repairPaymentFees,
+  type FeeCheckoutRequest,
+} from '../../src/domain/feeCredit.js';
 import { summarizeMoney } from '../../src/domain/money.js';
 import { runTick } from '../../src/jobs/tick.js';
 import type { DbClient } from '../../src/db/client.js';
@@ -272,6 +278,49 @@ test('a checkout does not wait long behind one that is stuck: after three second
         assert.deepEqual(await reserved(seed.coach.id), [174]);
       } finally {
         console.error = original;
+      }
+    });
+  });
+});
+
+test("the wait for the coach's lock and the relay call share the parent's 8 seconds: 2 seconds behind another checkout, then a relay that never answers, end inside them", RACE, async () => {
+  await withEnv(CREDIT, async () => {
+    await withRelay(async (relay) => {
+      const seed = await payableCoach(relay);
+      const ben = await parentPaying(seed, 'Ben');
+      await rateConfirmed(await parentPaying(seed, 'Reader'));
+      await grantFeeCredit(db(), seed.coach.id, 500);
+      const now = new Date();
+      const logged: string[] = [];
+      const original = console.error;
+      console.error = (...args: unknown[]) => logged.push(args.map(String).join(' '));
+      // Another checkout of the same coach is reserving, slowly: it holds
+      // the coach's lock.
+      const held = pauseAfter(db(), takesFeeLock);
+      const holding = settle(held.db.transaction!((tx) => lockCoachFeeCredit(tx, seed.coach.id)));
+      let b: Promise<Outcome> | null = null;
+      try {
+        await within(held.reached, WAIT_MS, "the coach's lock being taken");
+        // The relay will take the call and never answer it.
+        relay.chargeNext = 'hang';
+        const started = Date.now();
+        b = settle(feeCreditCheckoutUrl(db(), ben, now));
+        assert.equal(await waitingOrDone(b), 'waiting', 'the checkout waits for the lock');
+        await new Promise((resolve) => setTimeout(resolve, Math.max(0, 2000 - (Date.now() - started))));
+        held.release();
+        const rb = await within(b, WAIT_MS, 'the checkout being answered');
+        const waited = Date.now() - started;
+        assert.ok(rb.ok, 'it did not fail');
+        assert.equal(rb.value, null, 'it uses the signed buy link');
+        assert.deepEqual(relay.charges.map((c) => c.status), [0], 'the relay was asked once and did not answer');
+        // 2 seconds for the lock and the 6 that were left for the relay: 8 in all, not 10.
+        assert.ok(waited >= 7500 && waited < 8500, `the parent waited about eight seconds (${waited} ms)`);
+        assert.deepEqual(await reserved(seed.coach.id), [174], 'a checkout may exist, so the reservation stays');
+        assert.ok(logged.some((line) => line.includes('fee-checkout: the relay did not answer for checkout row')), 'and the log says the relay did not answer');
+      } finally {
+        console.error = original;
+        held.release();
+        await within(Promise.all([holding, b ?? holding]), WAIT_MS, 'everything ending').catch(() => {});
       }
     });
   });

@@ -675,7 +675,8 @@ stays on every payment. In any doubt (the switch is not `credit`, the coach
 has nothing to use, the relay refuses, is slow, or answers anything but what
 was asked for) the parent pays through the signed buy link at the standard
 fee, so paying is never blocked, and with no fee credit anywhere the app
-behaves as it did. Credit that came from a payment stops counting while
+behaves as it did. Trying for the lower fee never keeps a parent waiting
+more than 8 seconds. Credit that came from a payment stops counting while
 that payment is refunded, and credit spent on a payment that is refunded can
 be used again. The fee Coachatron took is recorded for every payment
 (`payment_fee`), with the switch set or not. In a week that includes a

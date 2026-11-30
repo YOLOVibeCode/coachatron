@@ -267,9 +267,13 @@ SPEC.md §8.1.
     transaction under a per-coach advisory lock, so two parents at once
     cannot both reserve the same cents. A checkout waits at most 3 seconds
     for that lock. Then, outside any transaction, the relay's charge route
-    is called once, with a random idempotency key and an 8 second limit. One
-    booking gets at most 3 such rows, and one client address 10 an hour and
-    30 a day (`FEE_CHECKOUT_LIMITS`).
+    is called once, with a random idempotency key. The parent waits 8
+    seconds at most for all of it: the wait for the lock and the relay call
+    share that time, so the call gets what is left of it, and with under 1.5
+    seconds left the relay is not asked (a row already reserved is then
+    `void`, since no checkout can exist for it). One booking gets at most 3
+    such rows, and one client address 10 an hour and 30 a day
+    (`FEE_CHECKOUT_LIMITS`).
   - **The answer is checked** before the parent is sent on: the checkout
     ref has the relay's shape, the amount is the one asked for, test or live
     matches the coach's payment account, and the fee is exactly the plan's.

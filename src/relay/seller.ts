@@ -109,8 +109,10 @@ export async function startSellerOnboarding(
 }
 
 /** How long the app waits for the relay to make a checkout. The parent is
- * waiting on this call; past it they are sent to the signed buy link. */
-const CHECKOUT_TIMEOUT_MS = 8000;
+ * waiting on this call; past it they are sent to the signed buy link. A
+ * caller that has already kept the parent waiting gives the call only what
+ * is left of this (`timeoutMs`). */
+export const CHECKOUT_TIMEOUT_MS = 8000;
 
 export interface SellerCheckout {
   /** The relay's ref for the hosted checkout; null when the answer named none. */
@@ -151,6 +153,8 @@ export async function createSellerCheckout(
     feeBps?: number;
     /** The seller's payment account takes live money (false: test money). */
     live: boolean;
+    /** How long to wait for the answer. CHECKOUT_TIMEOUT_MS when not given. */
+    timeoutMs?: number;
   },
 ): Promise<SellerCheckout> {
   const body: Record<string, unknown> = {
@@ -166,7 +170,7 @@ export async function createSellerCheckout(
     method: 'POST',
     headers: { 'x-store-mode': args.live ? 'live' : 'test' },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(CHECKOUT_TIMEOUT_MS),
+    signal: AbortSignal.timeout(args.timeoutMs ?? CHECKOUT_TIMEOUT_MS),
   });
   if (!res.ok) return fail(res);
   const out = ((await res.json()) ?? {}) as Record<string, unknown>;

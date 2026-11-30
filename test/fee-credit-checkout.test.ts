@@ -12,13 +12,16 @@ import { feeCheckouts, grantFeeCredit, paymentFee } from './helpers/fee-credit.j
 import type { FakeRelay } from './fakes/relay.js';
 import {
   availableFeeCredit,
+  FEE_CHECKOUT_WAIT_MS,
   FEE_CHECKOUTS_PER_BOOKING,
   FEE_HOLD_MS,
   feeCreditCheckoutUrl,
   planFeeCheckout,
+  RELAY_CALL_MIN_MS,
   repairPaymentFees,
   settlePaidFee,
   standardFeeCents,
+  waitOf,
   type FeeCheckoutRequest,
 } from '../src/domain/feeCredit.js';
 import { recordPaidAt } from '../src/domain/paymentReceipt.js';
@@ -367,6 +370,10 @@ test('createSellerCheckout posts the camelCase body with the mode header and an 
     };
     const reduced = await createSellerCheckout('dana', { ...args, feeBps: 329, live: false });
     assert.deepEqual(asked, [8000]);
+    // A caller that has already kept the parent waiting gives the call what is left.
+    await createSellerCheckout('dana', { ...args, feeBps: 329, live: false, timeoutMs: 5300 });
+    assert.deepEqual(asked, [8000, 5300]);
+    assert.equal(relay.charges[1].replay, true, 'the same key and body: the same checkout again');
     const call = relay.charges[0];
     assert.deepEqual(
       { product: call.product, sellerKey: call.sellerKey, modeHeader: call.modeHeader, feeBps: call.feeBps, description: call.description },
@@ -380,8 +387,8 @@ test('createSellerCheckout posts the camelCase body with the mode header and an 
 
     // Without a fee of its own the body carries none, and a live account asks in live mode.
     const plain = await createSellerCheckout('dana', { ...args, idempotencyKey: 'idem-2', live: true });
-    assert.equal(relay.charges[1].feeBps, undefined);
-    assert.equal(relay.charges[1].modeHeader, 'live');
+    assert.equal(relay.charges[2].feeBps, undefined);
+    assert.equal(relay.charges[2].modeHeader, 'live');
     assert.deepEqual([plain.mode, plain.feeCents], ['live', 175]);
 
     // A refusal carries the relay's status and code.
@@ -745,10 +752,13 @@ test('a relay that does not answer in 8 seconds falls back to the signed buy lin
   const logged = quiet(t);
   const asked: number[] = [];
   const realTimeout = AbortSignal.timeout.bind(AbortSignal);
-  // The app waits 8 seconds; the test does not.
+  // The app gives the call what is left of the parent's 8 seconds, which is
+  // nearly all of them here; the test does not wait that long. No other
+  // call of the app's has a limit between 5 and 8 seconds.
+  const checkoutCall = (ms: number) => ms > 5000 && ms <= 8000;
   t.mock.method(AbortSignal, 'timeout', (ms: number) => {
     asked.push(ms);
-    return realTimeout(ms === 8000 ? 200 : ms);
+    return realTimeout(checkoutCall(ms) ? 200 : ms);
   });
   await scene({ ...CREDIT, ...SLACK }, async ({ relay, db, base, alerts }) => {
     const seed = await payableCoach(db, relay, { creditCents: 60 });
@@ -758,7 +768,7 @@ test('a relay that does not answer in 8 seconds falls back to the signed buy lin
     const started = Date.now();
     assertBuyLink(await tap(base, seed, key), 'no answer in time');
     assert.ok(Date.now() - started < 5000, 'the parent did not wait');
-    assert.ok(asked.includes(8000), 'the call is given 8 seconds');
+    assert.equal(asked.filter(checkoutCall).length, 1, `the call is given what is left of 8 seconds (${asked.join(', ')})`);
     assert.equal(relay.charges.length, 1);
     const row = (await feeCheckouts(db))[1];
     assert.deepEqual([row.status, row.checked, row.checkout_ref, row.use_cents], ['held', false, null, 60]);
@@ -767,6 +777,107 @@ test('a relay that does not answer in 8 seconds falls back to the signed buy lin
     assert.deepEqual(alerts, [], 'a slow relay is not a refusal');
     assert.ok(logged().some((line) => /fee-checkout: the relay did not answer for checkout row \d+/.test(line)));
   });
+});
+
+test("the wait for the coach's lock and the relay call share the parent's 8 seconds: the relay gets what is left, and is not asked with too little", async (t) => {
+  const logged = quiet(t);
+  const asked: number[] = [];
+  const realTimeout = AbortSignal.timeout.bind(AbortSignal);
+  t.mock.method(AbortSignal, 'timeout', (ms: number) => {
+    asked.push(ms);
+    return realTimeout(ms);
+  });
+  await scene({ ...CREDIT, ...SLACK }, async ({ relay, db, base, alerts }) => {
+    assert.deepEqual([FEE_CHECKOUT_WAIT_MS, RELAY_CALL_MIN_MS], [8000, 1500]);
+    const seed = await payableCoach(db, relay, { creditCents: 100_000 });
+    await rateReading(db);
+    const key = await startBooking(base, seed);
+    const booking = await bookingByKey(db, key);
+    // Each is a purchase of its own, so none goes back to an earlier checkout.
+    const request = (itemId: number): FeeCheckoutRequest => ({
+      coachId: seed.coach.id,
+      seller: seed.coach.handle,
+      amountCents: 30000,
+      bookingId: booking.id,
+      checkoutToken: key,
+      mode: 'package',
+      itemId,
+      email: 'wait@example.com',
+      handle: seed.coach.handle,
+      description: '10-pack',
+      clientKey: 'test-address',
+    });
+    // What the reservation's transaction does, and how long it lets a
+    // statement wait for a lock. `after` runs once a statement is done.
+    const lockWaits: string[] = [];
+    let after: (sql: string) => void = () => {};
+    const transaction = db.transaction!.bind(db);
+    db.transaction = <T>(fn: (tx: DbClient) => Promise<T>) =>
+      transaction((tx) =>
+        fn({
+          query: (async (sql: string, params?: unknown[]) => {
+            if (sql.includes("set_config('lock_timeout'")) lockWaits.push(String(params?.[0]));
+            const result = await tx.query(sql, params);
+            after(sql);
+            return result;
+          }) as DbClient['query'],
+        }),
+      );
+    const own = async () => (await feeCheckouts(db)).filter((r) => r.coach_id === seed.coach.id);
+    const counted = async () => (await db.query<{ hits: number }>("select hits from request_limit where bucket = 'fee-checkout-ip-hour'")).rows[0]?.hits ?? 0;
+
+    // The parent has waited 2.8 seconds by the time the relay is asked: the
+    // call gets the 5.2 that are left, not 8 more.
+    assert.match((await feeCreditCheckoutUrl(db, request(1), new Date(), () => 5200)) ?? '', HOSTED_PAGE);
+    assert.deepEqual(asked, [5200]);
+    assert.deepEqual(lockWaits, ['3000ms', '3000ms'], 'a lock is waited for 3 seconds at most: the coach\'s, then those the insert takes');
+
+    // With 2 seconds left, a lock is waited for no longer than that either.
+    assert.match((await feeCreditCheckoutUrl(db, request(2), new Date(), () => 2000.9)) ?? '', HOSTED_PAGE);
+    assert.deepEqual(asked, [5200, 2000]);
+    assert.deepEqual(lockWaits.slice(2), ['2000ms', '2000ms']);
+    assert.equal(relay.charges.length, 2);
+    assert.equal(await counted(), 2);
+
+    // Too little is left before anything is reserved: nothing is reserved, asked or counted.
+    assert.equal(await feeCreditCheckoutUrl(db, request(3), new Date(), () => RELAY_CALL_MIN_MS - 1), null);
+    assert.equal((await own()).length, 2);
+    assert.equal(await counted(), 2, 'not counted against the address');
+
+    // The time runs out while the checkout waits for the coach's lock: nothing is reserved.
+    let left = 8000;
+    after = (sql) => {
+      if (sql.includes('pg_advisory_xact_lock')) left = RELAY_CALL_MIN_MS - 1;
+    };
+    assert.equal(await feeCreditCheckoutUrl(db, request(3), new Date(), () => left), null);
+    assert.equal((await own()).length, 2);
+
+    // It runs out while the row is written. The relay was never asked for
+    // that row, so no checkout can exist and the reservation ends at once.
+    left = 8000;
+    after = (sql) => {
+      if (sql.includes('insert into fee_checkout')) left = RELAY_CALL_MIN_MS - 1;
+    };
+    const before = await usable(db, seed.coach.id);
+    assert.equal(await feeCreditCheckoutUrl(db, request(3), new Date(), () => left), null);
+    const rows = await own();
+    assert.equal(rows.length, 3);
+    assert.deepEqual([rows[2].status, rows[2].checked, rows[2].checkout_ref, rows[2].answered_at], ['void', false, null, null]);
+    assert.equal(await usable(db, seed.coach.id), before, 'nothing stays reserved');
+    assert.ok(logged().some((line) => line.includes(`fee-checkout: too little time was left to ask the relay for checkout row ${rows[2].id}`)));
+
+    assert.equal(relay.charges.length, 2, 'the relay was asked for the first two only');
+    assert.deepEqual(asked, [5200, 2000]);
+    await alertsSettled();
+    assert.deepEqual(alerts, [], 'running out of time is not a refusal');
+  });
+
+  // The wait that is counted when the caller gives none: it runs down as time passes.
+  const wait = waitOf(60);
+  const atFirst = wait();
+  assert.ok(atFirst <= 60 && atFirst > 0, `${atFirst} ms left of 60`);
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert.ok(wait() <= 0, 'over after 60 ms');
 });
 
 test('a relay that cannot be reached falls back to the signed buy link, keeps the reservation and raises the alert with nothing in it', async (t) => {
