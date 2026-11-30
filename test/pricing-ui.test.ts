@@ -5,7 +5,7 @@ import { withServer } from './helpers/server.js';
 import { withRelay } from './helpers/relay.js';
 import { seedCoachWithSession } from './helpers/fixtures.js';
 import { createCoachSession } from '../src/domain/auth.js';
-import { createPackage } from '../src/domain/pricing.js';
+import { createPackage, createPlan } from '../src/domain/pricing.js';
 
 function form(body: Record<string, string>, cookie: string) {
   return {
@@ -16,7 +16,7 @@ function form(body: Record<string, string>, cookie: string) {
   };
 }
 
-test('manual package create rejects a duplicate with the same sessions and price', async () => {
+test('manual pack create rejects a duplicate with the same sessions and price but different name', async () => {
   await withRelay(async () => {
     const db = await freshDb();
     const seed = await seedCoachWithSession(db);
@@ -24,7 +24,7 @@ test('manual package create rejects a duplicate with the same sessions and price
     const cookie = `cx_session=${await createCoachSession(db, seed.coach.id)}`;
     await withServer(async (base) => {
       const dup = await fetch(
-        `${base}/app/pricing/package`,
+        `${base}/app/pricing/pack`,
         form({ name: 'Another name', credits: '10', price_dollars: '150', expires_days: '' }, cookie),
       );
       assert.equal(dup.status, 422);
@@ -38,7 +38,45 @@ test('manual package create rejects a duplicate with the same sessions and price
   });
 });
 
-test('the pricing page lists package details with edit and delete', async () => {
+test('exact duplicate pack prompts to add again, then allows a second row', async () => {
+  await withRelay(async () => {
+    const db = await freshDb();
+    const seed = await seedCoachWithSession(db);
+    await createPackage(db, seed.coach.id, '10-session pack', 10, 15000, null);
+    const cookie = `cx_session=${await createCoachSession(db, seed.coach.id)}`;
+    await withServer(async (base) => {
+      const first = await fetch(
+        `${base}/app/pricing/pack`,
+        form({ name: '10-session pack', credits: '10', price_dollars: '150', expires_days: '' }, cookie),
+      );
+      assert.equal(first.status, 422);
+      const body = await first.text();
+      assert.match(body, /You already have a 10-session pack at \$150\. Add it again\?/);
+      assert.match(body, /Add it again/);
+
+      const second = await fetch(
+        `${base}/app/pricing/pack`,
+        form(
+          {
+            name: '10-session pack',
+            credits: '10',
+            price_dollars: '150',
+            expires_days: '',
+            confirm_duplicate: '1',
+          },
+          cookie,
+        ),
+      );
+      assert.equal(second.status, 303);
+      const plans = await db.query<{ c: string }>('select count(*)::text as c from plan where coach_id = $1 and active', [
+        seed.coach.id,
+      ]);
+      assert.equal(plans.rows[0].c, '1', 'second identical never-expire pack is stored as a plan row');
+    });
+  });
+});
+
+test('the pricing page lists session packs with edit and delete chrome', async () => {
   await withRelay(async () => {
     const db = await freshDb();
     const seed = await seedCoachWithSession(db);
@@ -46,20 +84,57 @@ test('the pricing page lists package details with edit and delete', async () => 
     const cookie = `cx_session=${await createCoachSession(db, seed.coach.id)}`;
     await withServer(async (base) => {
       const html = await (await fetch(`${base}/app/pricing`, { headers: { cookie } })).text();
-      assert.match(html, /Prepaid sessions clients buy up front/);
-      assert.match(html, /Session credits from the pack never expire/);
+      assert.match(html, /<h1>Pricing<\/h1>/);
+      assert.match(html, /<h2>Session packs<\/h2>/);
+      assert.match(html, /Pay once, book them one at a time/);
+      assert.doesNotMatch(html, /Pricing & credits/);
+      assert.doesNotMatch(html, /Session packages/);
+      assert.doesNotMatch(html, /One-time packs/);
+      assert.doesNotMatch(html, /<h1>Pricing<\/h1>\s*<p class="muted">Session credits are sessions/);
       assert.match(html, /10 sessions/);
       assert.match(html, /\$150/);
-      assert.match(html, /\$15\.00 per session/);
+      assert.match(html, /\$15 per session/);
+      assert.doesNotMatch(html, /\$15\.00 per session/);
       assert.match(html, /Credits expire after 60 days/);
+      assert.match(html, /coach-pack-pill/);
       assert.match(html, />Edit</);
-      assert.match(html, />Delete</);
+      assert.match(html, /type-delete-confirm/);
+      assert.match(html, /keep their remaining credits/);
+      assert.match(html, />Keep it</);
       assert.match(html, /<details class="pricing-create">/);
       assert.doesNotMatch(html, /<details class="pricing-create" open/);
+      assert.match(html, /\+ New pack/);
       assert.match(html, /inputmode="numeric"/);
       assert.match(html, /inputmode="decimal"/);
       assert.match(html, /pricing-per-session/);
       assert.match(html, /action ghost" href="\/app\/pricing">Cancel/);
+    });
+  });
+});
+
+test('pack card shows save when cheaper per session than drop-in', async () => {
+  await withRelay(async () => {
+    const db = await freshDb();
+    const seed = await seedCoachWithSession(db, { priceCents: 1000 });
+    await createPackage(db, seed.coach.id, '10-session pack', 10, 8000, null);
+    const cookie = `cx_session=${await createCoachSession(db, seed.coach.id)}`;
+    await withServer(async (base) => {
+      const html = await (await fetch(`${base}/app/pricing`, { headers: { cookie } })).text();
+      assert.match(html, /coach-pack-save/);
+      assert.match(html, /Save \$2/);
+    });
+  });
+});
+
+test('pack card warns when more expensive per session than drop-in', async () => {
+  await withRelay(async () => {
+    const db = await freshDb();
+    const seed = await seedCoachWithSession(db, { priceCents: 1000 });
+    await createPlan(db, seed.coach.id, '4-session pack', 12000, 4);
+    const cookie = `cx_session=${await createCoachSession(db, seed.coach.id)}`;
+    await withServer(async (base) => {
+      const html = await (await fetch(`${base}/app/pricing`, { headers: { cookie } })).text();
+      assert.match(html, /This costs more per session than booking one at a time/);
     });
   });
 });
