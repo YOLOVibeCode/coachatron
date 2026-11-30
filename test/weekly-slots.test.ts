@@ -98,10 +98,10 @@ test('weekly times screen: add with a location, list, remove; schedule links eac
         redirect: 'manual',
       });
       assert.equal(addRes.status, 303);
-      assert.equal(
-        addRes.headers.get('location'),
-        `/app/session-types/${seed.sessionTypeId}/generate-week?added=2`,
-      );
+      const addLoc = addRes.headers.get('location') ?? '';
+      assert.ok(addLoc.startsWith(`/app/session-types/${seed.sessionTypeId}/generate-week?`));
+      assert.match(addLoc, /added=2/);
+      assert.match(addLoc, /labels=Tue\+6%3A00pm%3B\+Thu\+6%3A00pm/);
 
       const slots = await db.query<{ id: number }>('select id from weekly_slot where session_type_id = $1 and active', [
         seed.sessionTypeId,
@@ -115,17 +115,20 @@ test('weekly times screen: add with a location, list, remove; schedule links eac
       const confirmPage = await (
         await fetch(`${base}${addRes.headers.get('location')}`, { headers: { cookie } })
       ).text();
-      assert.match(confirmPage, /<strong>Added 2 weekly times\.<\/strong>/);
-      assert.match(confirmPage, /href="\/app\/schedule"/);
+      assert.match(confirmPage, /<strong>Added Tue 6:00pm, Thu 6:00pm\.<\/strong>/);
 
       const page = await (await fetch(`${base}/app/session-types/${seed.sessionTypeId}/generate-week`, { headers: { cookie } })).text();
-      assert.match(page, /href="\/app\/session-types"/);
+      assert.match(page, /class="screen-back" href="\/app\/session-types">‹ Session types/);
+      assert.match(page, /class="weekly-type-name"><strong>/);
+      assert.match(page, /class="muted weekly-policy-note"/);
       assert.match(page, /up to 2 spots/);
       assert.doesNotMatch(page, / athletes/);
       assert.match(page, /Sessions are created 8 weeks ahead and kept up to date\. Existing bookings are never changed\./);
       assert.match(page, /placeholder="e\.g\. Field 3, or Zoom link"/);
       assert.match(page, /id="weekly-times-form"/);
-      assert.match(page, /<button type="submit" disabled>Choose a day and time<\/button>/);
+      assert.match(page, /<button type="submit" disabled>Tick a day to add times<\/button>/);
+      assert.match(page, /weekday-row--has-saved/);
+      assert.match(page, /class="weekday-saved-time">6:00pm/);
       assert.match(page, /weekly-times-form/);
       // Shown on a 12-hour clock, like every other screen; the inputs stay 24-hour.
       assert.match(page, /<ul class="weekly-chips"/);

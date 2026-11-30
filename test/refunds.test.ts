@@ -89,7 +89,7 @@ test('a package nobody has drawn on is refunded from Money and its unused credit
       assert.match(money, /Recent payments/);
       assert.ok(money.includes(`/app/payments?refund=b${bookingId}#refund`), 'a Refund link on Money');
       assert.match(money, /Session credits held by clients/);
-      assert.match(money, /<p><strong>9<\/strong><\/p>/);
+      assert.match(money, /9 session credits/);
 
       const confirm = await getPage(base, `/app/payments?refund=b${bookingId}`, cookie);
       assert.match(confirm, /Refund \$300\?/);
@@ -101,7 +101,7 @@ test('a package nobody has drawn on is refunded from Money and its unused credit
       assert.equal(relay.refunds.length, 1);
 
       const after = await getPage(base, '/app/payments?notice=refund-refunded', cookie);
-      assert.match(after, /<p><strong>0<\/strong><\/p>/);
+      assert.match(after, /0 session credits/);
       assert.match(after, /Refunded \$300\. The spot is free again\. 9 unused session credits were withdrawn\./);
     });
     assert.equal(await creditLeft(db, (await db.query<{ id: number }>("select id from booking where charge_id = 'ns_pay_pkg'")).rows[0].id), 0);
@@ -403,11 +403,11 @@ test('Money leaves a refunded booking out of booked and collected, and shows wha
       });
       const cookie = await coachCookie(db, seed.coach.id);
       const before = await getPage(base, '/app/payments', cookie);
-      assert.match(before, /Paid by clients:<\/strong> \$70\.00/);
+      assert.match(before, /Paid by clients<\/span><span>\$70\.00/);
       await postForm(base, '/app/money/refund', cookie, { target: `b${gone}` });
       const after = await getPage(base, '/app/payments', cookie);
-      assert.match(after, /Paid by clients:<\/strong> \$35\.00/);
-      assert.match(after, /Sessions booked:<\/strong> 1 — \$35\.00/);
+      assert.match(after, /Paid by clients<\/span><span>\$35\.00/);
+      assert.match(after, /Sessions booked<\/span><span>1 · \$35\.00/);
       assert.match(after, /Refunded: \$35\.00 \(1 payment\)\. Refunded bookings are not counted above\./);
       assert.equal(await bookingStatus(db, kept), 'booked');
     });

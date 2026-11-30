@@ -22,6 +22,7 @@ import {
   hasLiveOtp,
   newOtpCode,
   type OtpCheck,
+  OTP_TTL_MINUTES,
   createCoachSession,
   deleteCoachSession,
   getCoachBySessionToken,
@@ -59,7 +60,9 @@ import { mountLocationRoutes, ownPlacesNote, placeFromForm, sessionPlaceSection,
 import {
   SMS_CONSENT_GATED_SUBMIT_SCRIPT,
   coachHeader,
+  type CoachAccountInfo,
   CONTACT_HINT_SCRIPT,
+  VERIFY_CODE_SCRIPT,
   PLATFORM_FEE_DISCLOSURE,
   SESSION_CREDITS_EXPLANATION,
   html,
@@ -70,10 +73,20 @@ import {
   smsConsentCheckbox,
   type SafeHtml,
 } from '../lib/html.js';
+import { displayPhone } from '../lib/phone.js';
 import { cancelReach, cancelScheduledSession, dropInCreditNote, previewSessionCancel, type CancelReach } from '../domain/cancelSession.js';
 import { spotsBookedLabel } from '../lib/copy.js';
-import { DEFAULT_TZ, formatClockLocal, formatCoachDollars, formatDayHeading, formatLocal, formatTimeRange, isValidTimeZone } from '../lib/time.js';
-import { weekWindowUtc } from '../lib/week.js';
+import {
+  DEFAULT_TZ,
+  formatClockLocal,
+  formatCoachDollars,
+  formatDayHeading,
+  formatLocal,
+  formatTimeRange,
+  formatWeekRangeLabel,
+  isValidTimeZone,
+} from '../lib/time.js';
+import { formatCoachWeekHeading, weekWindowUtc } from '../lib/week.js';
 import { liveHoldSql, soldSql, SOLD_BOOKING_STATUSES, takesSpotSql } from '../domain/pricing.js';
 import { clockTime, dollarsToCents, LIMITS, rowId, wholeNumber } from '../lib/input.js';
 import { canWaive, CREDIT_WITHDRAWN_SQL, waiveBooking } from '../domain/policy.js';
@@ -145,6 +158,8 @@ import {
   CODE_CHECK_CONTACT_LIMITS,
   CODE_CHECK_IP_LIMITS,
   SIGNIN_CODE_LIMITS,
+  SIGNIN_RESEND_LIMITS,
+  isOverLimit,
   takeRequest,
 } from '../domain/requestLimits.js';
 
@@ -225,8 +240,18 @@ async function requireAuth(req: Request, res: Response, next: NextFunction): Pro
     res.redirect(303, '/signin');
     return;
   }
+  const coach = await findCoachById(db, coachId);
+  if (!coach) {
+    res.redirect(303, '/signin');
+    return;
+  }
   res.locals.coachId = coachId;
+  res.locals.coach = coach;
   next();
+}
+
+function coachAppHeader(coach: CoachAccountInfo, active: Parameters<typeof coachHeader>[0]): SafeHtml {
+  return coachHeader(active, coach);
 }
 
 // ---- Screen 1: sign in ----
@@ -301,11 +326,21 @@ const RELAY_BUSY = "We can't send codes right now. Try again in a few minutes.";
  * texts to people not signed in): email still works. */
 const TEXTS_BUSY = "We can't text codes right now. Try again later, or use your email instead.";
 const SEND_FAILED = "We couldn't send a code just now. Try again in a minute.";
+const CODE_INCOMPLETE = 'Enter all 6 digits.';
+const CODE_WRONG = "That code didn't work. Check it, or send a new code.";
+const CODE_EXPIRED = 'That code has expired. Send a new code.';
+const CODE_USED_UP = 'Too many wrong tries. Send a new code.';
+
 const CODE_ERRORS: Record<Exclude<OtpCheck, { ok: true }>['reason'], string> = {
-  wrong: 'Invalid or expired code.',
-  none: 'Invalid or expired code.',
-  'used-up': 'That code had too many wrong tries. Go back and ask for a new one.',
+  wrong: CODE_WRONG,
+  none: CODE_WRONG,
+  expired: CODE_EXPIRED,
+  'used-up': CODE_USED_UP,
 };
+
+function signInContactLabel(contact: Contact): string {
+  return contact.kind === 'email' ? contact.email : displayPhone(contact.phone);
+}
 
 function optedOutAtSignIn(): string {
   return optedOutNotice('first, or use your email');
@@ -422,6 +457,15 @@ coachRouter.post('/signin/otp', async (req, res) => {
   // The code is one text the person asked for; the box only covers the
   // texts after it, so leaving it unchecked never blocks signing in. It is
   // recorded once the code proves the number belongs to whoever ticked it.
+  const resend = field(req.body, 'resend') === '1';
+  if (resend && !(await takeRequest(db, SIGNIN_RESEND_LIMITS, contactKey(contact)))) {
+    const consentQ =
+      contact.kind === 'phone' && smsConsentChecked(req.body) ? '&sms_consent=1' : '';
+    res.status(429).send(
+      renderVerifyForm(contact, {}, 'Wait about a minute before sending another code.', smsConsentChecked(req.body), { resendBlocked: true }),
+    );
+    return;
+  }
   const outcome = await sendCode(db, contact, {
     coachId: null,
     smsConsent: contact.kind === 'phone' && smsConsentChecked(req.body),
@@ -430,7 +474,8 @@ coachRouter.post('/signin/otp', async (req, res) => {
   if (outcome === 'sent') {
     const consentQ =
       contact.kind === 'phone' && smsConsentChecked(req.body) ? '&sms_consent=1' : '';
-    res.redirect(303, `/signin/verify?to=${encodeURIComponent(contactValue(contact))}${consentQ}`);
+  const sentQ = resend ? '&sent=1' : '';
+    res.redirect(303, `/signin/verify?to=${encodeURIComponent(contactValue(contact))}${consentQ}${sentQ}`);
     return;
   }
   if (outcome === 'capped') {
@@ -444,7 +489,7 @@ coachRouter.post('/signin/otp', async (req, res) => {
   }
 });
 
-coachRouter.get('/signin/verify', (req, res) => {
+coachRouter.get('/signin/verify', async (req, res) => {
   const to = typeof req.query.to === 'string' ? req.query.to : typeof req.query.phone === 'string' ? req.query.phone : '';
   const contact = parseContact(to);
   if (!contact) {
@@ -452,7 +497,10 @@ coachRouter.get('/signin/verify', (req, res) => {
     return;
   }
   const smsConsent = req.query.sms_consent === '1';
-  res.status(200).send(renderVerifyForm(contact, {}, undefined, smsConsent));
+  const sent = req.query.sent === '1';
+  const db = getDb();
+  const resendBlocked = await isOverLimit(db, SIGNIN_RESEND_LIMITS, contactKey(contact));
+  res.status(200).send(renderVerifyForm(contact, {}, undefined, smsConsent, { sent, resendBlocked }));
 });
 
 // The browser knows the coach's timezone; a typed IANA name was a
@@ -461,34 +509,43 @@ const TZ_SCRIPT = raw(
   `<script>try{var t=document.getElementById('tz');if(t&&!t.value)t.value=Intl.DateTimeFormat().resolvedOptions().timeZone||''}catch(e){}</script>`,
 );
 
+type VerifyChrome = { sent?: boolean; resendBlocked?: boolean };
+
 function renderVerifyForm(
   contact: Contact,
   values: { code?: string },
   error?: string,
   smsConsent = false,
+  chrome: VerifyChrome = {},
 ) {
   const to = contactValue(contact);
+  const label = signInContactLabel(contact);
   const consentField = contact.kind === 'phone' && smsConsent ? html`<input type="hidden" name="sms_consent" value="1" />` : raw('');
+  const resendDisabled = chrome.resendBlocked ? ' disabled' : '';
   return signInPage(
     'Enter your code',
     html`<h1>Enter your code</h1>
-      <p class="muted">Enter the 6-digit code we ${contact.kind === 'email' ? 'emailed' : 'texted'} to ${to}.${contact.kind === 'email' ? ' Check spam if it is not there in a minute.' : ''}</p>
+      <p class="muted">Enter the 6-digit code we ${contact.kind === 'email' ? 'emailed' : 'texted'} to ${label}. It works for ${OTP_TTL_MINUTES} minutes.${contact.kind === 'email' ? ' Check spam if it is not there in a minute.' : ''}</p>
       <form method="post" action="/signin/verify">
         <input type="hidden" name="to" value="${to}" />
-        <label for="code">Code</label>
-        <input id="code" name="code" inputmode="numeric" autocomplete="one-time-code" value="${values.code ?? ''}" required />
+        ${consentField}
+        <label for="code">6-digit code</label>
+        <input id="code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" value="${values.code ?? ''}" required />
+        ${error ? html`<p class="error" role="alert">${error}</p>` : raw('')}
         <button type="submit">Continue</button>
       </form>
-      ${error ? html`<p class="error">${error}</p>` : raw('')}
+      ${chrome.sent ? html`<p class="signin-sent">Code sent.</p>` : raw('')}
       <div class="signin-actions">
         <form method="post" action="/signin/otp">
           <input type="hidden" name="contact" value="${to}" />
+          <input type="hidden" name="resend" value="1" />
           ${consentField}
-          <button type="submit" class="ghost">Send a new code</button>
+          <button type="submit" class="text-link"${resendDisabled}>Send a new code</button>
         </form>
-        <a class="action ghost" href="/signin">Use a different email or phone</a>
-      </div>`,
-    { backHref: '/signin' },
+        ${chrome.resendBlocked ? html`<p class="muted sms-once">Wait about a minute before sending another code.</p>` : raw('')}
+        <a class="text-link" href="/signin">Use a different email or phone</a>
+      </div>
+      ${VERIFY_CODE_SCRIPT}`,
   );
 }
 
@@ -553,15 +610,20 @@ coachRouter.post('/signin/verify', async (req, res) => {
     res.redirect(303, '/signin');
     return;
   }
+  const smsConsent = field(req.body, 'sms_consent') === '1';
+  if (!/^\d{6}$/.test(code)) {
+    res.status(422).send(renderVerifyForm(contact, { code }, CODE_INCOMPLETE, smsConsent));
+    return;
+  }
 
   const db = getDb();
   if (!(await takeCodeCheck(db, req, contact))) {
-    res.status(429).send(renderVerifyForm(contact, { code }, TOO_MANY_TRIES));
+    res.status(429).send(renderVerifyForm(contact, { code }, TOO_MANY_TRIES, smsConsent));
     return;
   }
   const check = await checkOtp(db, contact, code);
   if (!check.ok) {
-    res.status(401).send(renderVerifyForm(contact, { code }, CODE_ERRORS[check.reason]));
+    res.status(401).send(renderVerifyForm(contact, { code }, CODE_ERRORS[check.reason], smsConsent));
     return;
   }
   const otpId = check.id;
@@ -569,7 +631,7 @@ coachRouter.post('/signin/verify', async (req, res) => {
   const coach: CoachRow | null = await findCoachByContact(db, contact);
   if (coach) {
     if (!(await consumeOtp(db, otpId))) {
-      res.status(401).send(renderVerifyForm(contact, { code }, CODE_ERRORS.none));
+      res.status(401).send(renderVerifyForm(contact, { code }, CODE_ERRORS.none, smsConsent));
       return;
     }
     if (contact.kind === 'phone' && check.smsConsent) await recordCodeConsent(db, req, contact.phone, '/signin/otp');
@@ -578,7 +640,7 @@ coachRouter.post('/signin/verify', async (req, res) => {
   }
 
   if (!(await consumeOtp(db, otpId))) {
-    res.status(401).send(renderVerifyForm(contact, { code }, CODE_ERRORS.none));
+    res.status(401).send(renderVerifyForm(contact, { code }, CODE_ERRORS.none, smsConsent));
     return;
   }
 
@@ -1016,25 +1078,36 @@ function formatTypeSpots(capacity: number): string {
   return capacity === 1 ? 'one-on-one' : `up to ${capacity} spots`;
 }
 
-function formatTypeMeta(duration: number, capacity: number, priceCents: number): string {
-  return `${duration} min · ${formatTypeSpots(capacity)} · ${formatCoachDollars(priceCents)} per person`;
+function formatTypeLengthLine(duration: number, capacity: number): string {
+  return `${duration} min · ${formatTypeSpots(capacity)}`;
 }
 
-function formatWeeklySummary(slots: Array<{ weekday: number; time_local: string }>): string {
-  if (slots.length === 0) return 'No weekly times yet';
+function formatTypePriceLine(priceCents: number, capacity: number): string {
+  const price = formatCoachDollars(priceCents);
+  return capacity === 1 ? `${price} per session` : `${price} per person`;
+}
+
+function formatTypeMeta(duration: number, capacity: number, priceCents: number): string {
+  return `${formatTypeLengthLine(duration, capacity)} · ${formatTypePriceLine(priceCents, capacity)}`;
+}
+
+function renderTypeWeeklyChips(slots: Array<{ weekday: number; time_local: string }>): SafeHtml {
+  if (slots.length === 0) {
+    return html`<p class="muted">No weekly times yet</p>`;
+  }
   const groups = new Map<string, number[]>();
   for (const slot of slots) {
     const days = groups.get(slot.time_local) ?? [];
     days.push(slot.weekday);
     groups.set(slot.time_local, days);
   }
-  return [...groups.entries()]
+  const chips = [...groups.entries()]
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([time, days]) => {
       const dayStr = [...new Set(days)].sort((x, y) => x - y).map((d) => WEEKDAY_LABELS[d]).join(', ');
-      return `${dayStr} · ${formatClock(time)}`;
-    })
-    .join('; ');
+      return html`<li class="weekly-chip weekly-chip-readonly"><span>${dayStr} · ${formatClock(time)}</span></li>`;
+    });
+  return html`<ul class="weekly-chips" aria-label="Weekly times">${chips}</ul>`;
 }
 
 function readSessionTypeBody(
@@ -1246,6 +1319,7 @@ function renderSessionTypeForm(
 async function renderSessionTypesPage(
   db: DbClient,
   coachId: number,
+  coach: CoachRow,
   state: SessionTypesViewState = {},
 ): Promise<string> {
   const types = await loadActiveSessionTypes(db, coachId);
@@ -1264,7 +1338,6 @@ async function renderSessionTypesPage(
 
   const typeCards = types.map((t) => {
     const slots = slotsByType.get(t.id) ?? [];
-    const weekly = formatWeeklySummary(slots);
     const editing = state.openEditId === t.id && state.edit?.typeId === t.id;
     const editValues =
       editing && state.edit
@@ -1282,17 +1355,16 @@ async function renderSessionTypesPage(
     const editErrors = editing && state.edit ? state.edit.errors : undefined;
     return html`<div class="card">
       <strong>${t.name}</strong>
-      <div class="meta">
-        <span>${formatTypeMeta(t.duration_min, t.capacity, t.price_cents)}</span>
-      </div>
-      <div class="meta"><span>${weekly}</span></div>
+      <div class="meta"><span>${formatTypeLengthLine(t.duration_min, t.capacity)}</span></div>
+      <div class="meta"><span>${formatTypePriceLine(t.price_cents, t.capacity)}</span></div>
+      ${renderTypeWeeklyChips(slots)}
       ${t.backup_pay_cents ? html`<div class="meta"><span>Backup coach pays ${formatCoachDollars(t.backup_pay_cents)}</span></div>` : raw('')}
       ${state.deleteBlockedId === t.id
         ? html`<p class="error">This type still has upcoming sessions with bookings. Cancel those sessions first, then remove the type.</p>`
         : raw('')}
       <div class="btn-row type-card-actions">
         <details class="type-edit"${editing ? raw(' open') : raw('')}>
-          <summary class="action ghost">Edit</summary>
+          <summary class="action ghost">Edit details</summary>
           ${renderSessionTypeForm(`/app/session-types/${t.id}/edit`, 'Save changes', {
             idPrefix: `edit-${t.id}-`,
             mode: 'edit',
@@ -1302,15 +1374,22 @@ async function renderSessionTypesPage(
           })}
           <p class="muted"><a href="/app/session-types/${t.id}/edit#locations">Saved locations</a></p>
         </details>
-        <a class="action" href="/app/session-types/${t.id}/generate-week">Weekly times ›</a>
+        <a class="action ghost" href="/app/session-types/${t.id}/generate-week">Set weekly times</a>
       </div>
-      <details>
-        <summary class="ghost" style="margin-top:8px;font-family:ui-sans-serif,system-ui,sans-serif;font-size:0.9rem;color:var(--alert);cursor:pointer;">Delete</summary>
-        <p class="muted">Remove ${t.name}? Its weekly times stop and its upcoming sessions with nobody booked are cancelled. A type with booked upcoming sessions can't be removed until you cancel them.</p>
-        <form method="post" action="/app/session-types/${t.id}/delete">
-          <button type="submit" class="ghost">Yes, remove this type</button>
-        </form>
-      </details>
+      <div class="type-card-footer">
+        <details class="type-delete">
+          <summary class="type-delete-trigger">Delete</summary>
+          <div class="type-delete-confirm">
+            <p class="muted">Delete ${t.name}? Its weekly times and upcoming sessions without bookings will be removed. Sessions that already have bookings are not deleted.</p>
+            <div class="btn-row">
+              <form method="post" action="/app/session-types/${t.id}/delete">
+                <button type="submit" class="danger">Delete</button>
+              </form>
+              <a class="action ghost" href="/app/session-types">Keep it</a>
+            </div>
+          </div>
+        </details>
+      </div>
     </div>`;
   });
 
@@ -1320,7 +1399,7 @@ async function renderSessionTypesPage(
 
   return page(
     'Session types',
-    html`${coachHeader('types')}
+    html`${coachAppHeader(coach, 'types')}
       <h1>Session types</h1>
       ${createdBanner}
       ${typeCards}
@@ -1344,8 +1423,36 @@ async function sendSessionTypesPage(
   state: SessionTypesViewState = {},
 ): Promise<void> {
   const db = getDb();
-  res.status(status).send(await renderSessionTypesPage(db, coachId, state));
+  const coach = res.locals.coach as CoachRow;
+  res.status(status).send(await renderSessionTypesPage(db, coachId, coach, state));
 }
+
+function renderAccountPage(coach: CoachRow): string {
+  const emailLine = coach.email.trim()
+    ? html`<p><strong>Email:</strong> ${coach.email}${coach.email_verified ? raw('') : html` <span class="muted">(not confirmed)</span>`}</p>`
+    : html`<p class="muted">No email on this account.</p>`;
+  const phoneLine = coach.phone
+    ? html`<p><strong>Mobile:</strong> ${coach.phone}</p>`
+    : html`<p class="muted">No mobile on this account yet.</p>`;
+  return page(
+    'Account',
+    html`${coachAppHeader(coach, 'schedule')}
+      <h1>Account</h1>
+      <div class="card">
+        <p><strong>Name:</strong> ${coach.name}</p>
+        ${emailLine}
+        ${phoneLine}
+        <p><strong>Time zone:</strong> ${coach.tz}</p>
+      </div>
+      <p class="muted"><a href="/app/schedule">Manage sign-in contacts on Schedule</a></p>
+      <p><a class="action ghost" href="/app/schedule">Back to Schedule</a></p>`,
+  );
+}
+
+coachRouter.get('/app/account', requireAuth, (req, res) => {
+  const coach = res.locals.coach as CoachRow;
+  res.status(200).send(renderAccountPage(coach));
+});
 
 coachRouter.get('/app/session-types', requireAuth, async (_req, res) => {
   const coachId = res.locals.coachId as number;
@@ -1423,7 +1530,7 @@ coachRouter.get('/app/session-types/:id/edit', requireAuth, async (req, res) => 
   res.status(200).send(
     page(
       'Locations',
-      html`${coachHeader('types')}
+      html`${coachAppHeader(res.locals.coach as CoachRow, 'types')}
         <h1>${t.name}</h1>
         <p class="muted">${formatTypeMeta(t.duration_min, t.capacity, t.price_cents)}</p>
         <p class="muted"><a href="/app/session-types">Back to session types</a></p>
@@ -1547,10 +1654,24 @@ coachRouter.get('/app/session-types/:id/generate-week', requireAuth, async (req,
     return;
   }
   const kept = typeof req.query.kept === 'string' ? Number(req.query.kept) : 0;
-  const addedRaw = typeof req.query.added === 'string' ? Number(req.query.added) : 0;
-  const added = Number.isFinite(addedRaw) && addedRaw > 0 ? Math.floor(addedRaw) : 0;
+  const addedLabels =
+    typeof req.query.labels === 'string'
+      ? req.query.labels
+          .split(';')
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : [];
+  const coach = res.locals.coach as CoachRow;
   res.status(200).send(
-    renderWeeklyTimes(typeRows.rows[0], await listWeeklySlots(db, typeId), kept, added, undefined, await weeklyPlaceFields(db, typeId)),
+    renderWeeklyTimes(
+      coach,
+      typeRows.rows[0],
+      await listWeeklySlots(db, typeId),
+      kept,
+      addedLabels,
+      undefined,
+      await weeklyPlaceFields(db, typeId),
+    ),
   );
 });
 
@@ -1558,19 +1679,53 @@ const WEEKLY_TIMES_ADD_SCRIPT = raw(`<script>(function(){
 var form=document.getElementById('weekly-times-form');
 if(!form)return;
 var btn=form.querySelector('button[type=submit]');
-function sync(){
+function dayFlag(i){
+var id='weekday-day-flag-'+i;
+var el=form.querySelector('#'+id);
+if(!el){
+el=document.createElement('input');
+el.type='hidden';
+el.className='weekday-day-flag';
+el.id=id;
+el.value='1';
+form.appendChild(el);
+}
+return el;
+}
+function dayActive(i){
+var day=form.querySelector('input[name="day_'+i+'"]:not([disabled])');
+if(day&&day.checked)return true;
+var box=form.querySelector('.weekday-times[data-day="'+i+'"]');
+if(!box||box.getAttribute('data-has-saved')!=='1')return false;
+var times=box.querySelectorAll('input[type="time"]');
+for(var t=0;t<times.length;t+=1){if(times[t].value)return true;}
+return false;
+}
+function countNew(){
 var n=0;
 for(var i=0;i<7;i+=1){
-var day=form.querySelector('input[name="day_'+i+'"]');
-if(!day||!day.checked)continue;
+if(!dayActive(i))continue;
+var box=form.querySelector('.weekday-times[data-day="'+i+'"]');
+if(!box)continue;
+var flag=box.getAttribute('data-has-saved')==='1'?dayFlag(i):null;
+if(flag)flag.name='day_'+i;
+else flag=null;
 var seen={};
-form.querySelectorAll('input[type=time]').forEach(function(t){
-if((t.name==='time_'+i||t.name.indexOf('time_'+i+'_')===0)&&t.value&&!seen[t.value]){seen[t.value]=1;n+=1;}
-});
+var times=box.querySelectorAll('input[type="time"][name^="time_'+i+'"]');
+for(var j=0;j<times.length;j+=1){
+var tm=times[j];
+if(!tm.value||seen[tm.value])continue;
+seen[tm.value]=1;n+=1;
 }
+if(flag&&n<1)flag.removeAttribute('name');
+}
+return n;
+}
+function sync(){
+var n=countNew();
 if(!btn)return;
-if(n<1){btn.disabled=true;btn.textContent='Choose a day and time';}
-else{btn.disabled=false;btn.textContent=n===1?'Add 1 time':'Add '+n+' times';}
+if(n<1){btn.disabled=true;btn.textContent='Tick a day to add times';}
+else{btn.disabled=false;btn.textContent='Add times';}
 }
 form.addEventListener('change',sync);
 form.addEventListener('input',sync);
@@ -1578,24 +1733,38 @@ form.addEventListener('click',sync);
 sync();
 })();</script>`);
 
+function weeklyAddedConfirmation(labels: string[]): string {
+  if (labels.length === 0) return '';
+  if (labels.length === 1) return `Added ${labels[0]}.`;
+  return `Added ${labels.join(', ')}.`;
+}
+
 function renderWeeklyTimes(
+  coach: CoachRow,
   type: { id: number; name: string; duration_min: number; capacity: number; price_cents: number },
   slots: Array<{ id: number; weekday: number; time_local: string; location_text: string | null }>,
   kept: number,
-  added = 0,
+  addedLabels: string[] = [],
   error?: string,
   where: SafeHtml = raw(''),
 ) {
-  const typeLine = `${type.name} · ${formatTypeMeta(type.duration_min, type.capacity, type.price_cents)}`;
-  const addedTimes = added === 1 ? 'time' : 'times';
+  const slotsByWeekday = new Map<number, typeof slots>();
+  for (const slot of slots) {
+    const onDay = slotsByWeekday.get(slot.weekday) ?? [];
+    onDay.push(slot);
+    slotsByWeekday.set(slot.weekday, onDay);
+  }
+  const addedNote = weeklyAddedConfirmation(addedLabels);
   return page(
     'Weekly times',
-    html`${coachHeader('types')}
-      <p><a href="/app/session-types">Session types</a></p>
+    html`${coachAppHeader(coach, 'types')}
+      <a class="screen-back" href="/app/session-types">‹ Session types</a>
       <h1>Weekly times</h1>
-      <p class="muted">${typeLine}. Sessions are created 8 weeks ahead and kept up to date. Existing bookings are never changed.</p>
-      ${added > 0
-        ? html`<div class="card"><p><strong>Added ${added} weekly ${addedTimes}.</strong> <a href="/app/schedule">Schedule</a></p></div>`
+      <p class="weekly-type-name"><strong>${type.name}</strong></p>
+      <p class="muted">${formatTypeMeta(type.duration_min, type.capacity, type.price_cents)}</p>
+      <p class="muted weekly-policy-note">Sessions are created 8 weeks ahead and kept up to date. Existing bookings are never changed.</p>
+      ${addedNote
+        ? html`<div class="card weekly-added-note"><p><strong>${addedNote}</strong></p></div>`
         : raw('')}
       ${kept > 0
         ? html`<p class="muted">${kept} upcoming ${kept === 1 ? 'session has' : 'sessions have'} bookings and stayed. Cancel ${kept === 1 ? 'it' : 'them'} from the schedule if you need to.</p>`
@@ -1612,19 +1781,27 @@ function renderWeeklyTimes(
         : raw('')}
       <form id="weekly-times-form" method="post" action="/app/session-types/${type.id}/generate-week">
         <p class="muted">Tick each day you run it, then pick its start time.</p>
-        ${WEEKDAY_LABELS.map(
-          (label, i) =>
-            html`<div class="weekday-row">
-              <input type="checkbox" name="day_${i}" value="1" id="weekday-${type.id}-${i}" />
+        ${WEEKDAY_LABELS.map((label, i) => {
+          const existing = slotsByWeekday.get(i) ?? [];
+          const hasSaved = existing.length > 0;
+          return html`<div class="weekday-row${hasSaved ? ' weekday-row--has-saved' : ''}">
+              ${hasSaved
+                ? html`<input type="checkbox" checked disabled class="weekday-existing-check" id="weekday-${type.id}-${i}" aria-label="${label} (already saved)" />`
+                : html`<input type="checkbox" name="day_${i}" value="1" id="weekday-${type.id}-${i}" />`}
               <label class="weekday-name" for="weekday-${type.id}-${i}">${label}</label>
-              <div class="weekday-times" data-day="${i}" data-label="${label}">
-                <div class="weekday-time"><input type="time" name="time_${i}" aria-label="${label} start time" /></div>
-                <button type="button" class="ghost weekday-add" hidden>+ Add another time</button>
+              <div class="weekday-times" data-day="${i}" data-label="${label}"${hasSaved ? raw(' data-has-saved="1"') : raw('')}>
+                ${hasSaved
+                  ? existing.map(
+                      (slot) =>
+                        html`<div class="weekday-time weekday-time--saved"><span class="weekday-saved-time">${formatClock(slot.time_local)}</span></div>`,
+                    )
+                  : html`<div class="weekday-time"><input type="time" name="time_${i}" aria-label="${label} start time" /></div>`}
+                <button type="button" class="ghost weekday-add"${hasSaved ? raw('') : raw(' hidden')}>+ Add another time</button>
               </div>
-            </div>`,
-        )}
+            </div>`;
+        })}
         ${where}
-        <button type="submit" disabled>Choose a day and time</button>
+        <button type="submit" disabled>Tick a day to add times</button>
       </form>
       ${error ? html`<p class="error">${error}</p>` : raw('')}
       ${WEEKLY_TIMES_SCRIPT}
@@ -1700,7 +1877,9 @@ coachRouter.post('/app/session-types/:id/generate-week', requireAuth, async (req
   const locationText = place.ok ? place.text : null;
   const current = await listWeeklySlots(db, typeId);
   const where = await weeklyPlaceFields(db, typeId);
-  const refuse = (message: string) => res.status(422).send(renderWeeklyTimes(typeRows.rows[0], current, 0, 0, message, where));
+  const coach = res.locals.coach as CoachRow;
+  const refuse = (message: string) =>
+    res.status(422).send(renderWeeklyTimes(coach, typeRows.rows[0], current, 0, [], message, where));
   if (!place.ok) {
     refuse(place.error);
     return;
@@ -1747,9 +1926,10 @@ coachRouter.post('/app/session-types/:id/generate-week', requireAuth, async (req
   }
 
   await createWeeklySlots(db, typeId, tz, slots, new Date());
-  const coach = await findCoachById(db, coachId);
   if (coach) await notePublished(db, coach);
-  res.redirect(303, `/app/session-types/${typeId}/generate-week?added=${slots.length}`);
+  const labels = slots.map((s) => slotLabel({ weekday: s.weekday, time_local: s.timeLocal }));
+  const qs = new URLSearchParams({ added: String(slots.length), labels: labels.join('; ') });
+  res.redirect(303, `/app/session-types/${typeId}/generate-week?${qs.toString()}`);
 });
 
 coachRouter.get('/app/session-types/:id/slots/:slotId/remove', requireAuth, async (req, res) => {
@@ -1772,7 +1952,7 @@ coachRouter.get('/app/session-types/:id/slots/:slotId/remove', requireAuth, asyn
   res.status(200).send(
     page(
       'Remove weekly time',
-      html`${coachHeader('types')}
+      html`${coachAppHeader(res.locals.coach as CoachRow, 'types')}
         <h1>Remove weekly time?</h1>
         <p>Stop running ${slot.name} on <strong>${slotLabel(slot)}${slot.location_text ? ` at ${slot.location_text}` : ''}</strong>?</p>
         <p class="muted">Upcoming sessions at this time with nobody booked are cancelled. Sessions that already have bookings stay on your schedule, and nobody is texted. Cancel those one at a time from the schedule if you need to.</p>
@@ -1833,7 +2013,7 @@ function renderSetupScreen(
   const submit = !draft ? 'Set it up' : questions.length > 0 ? 'Answer' : 'Update';
   return page(
     'Edit schedule',
-    html`${coachHeader('schedule')}
+    html`${coachAppHeader(coach, 'schedule')}
       <h1>Edit schedule</h1>
       ${hasSchedule
         ? html`<p class="muted">Set it up adds to your current schedule. Tap Publish when the preview looks right.</p>`
@@ -2043,7 +2223,7 @@ coachRouter.post('/app/schedule/public-page', requireAuth, async (req, res) => {
     res.status(422).send(
       page(
         'Schedule',
-        html`${coachHeader('schedule')}
+        html`${coachAppHeader(coach, 'schedule')}
           <h1>Coming up</h1>
           ${renderPublicPageEditCard(coach, 'Keep the description shorter.')}`,
       ),
@@ -2124,7 +2304,7 @@ coachRouter.get('/app/schedule', requireAuth, async (req, res) => {
     page(
       'Schedule',
       html`<div class="screen-main">
-          ${coachHeader('schedule')}
+          ${coachAppHeader(coach, 'schedule')}
           <h1>${weekLabel}</h1>
           ${paymentsBanner}
           ${req.query.published === '1' ? await ownPlacesNote(db, coachId) : raw('')}
@@ -2597,7 +2777,7 @@ coachRouter.get('/app/sessions/:id', requireAuth, async (req, res) => {
   res.status(200).send(
     page(
       session.name,
-      html`${coachHeader('schedule')}
+      html`${coachAppHeader(res.locals.coach as CoachRow, 'schedule')}
         <h1>${session.name}</h1>
         <p class="muted">${formatLocal(session.starts_at_utc, session.tz)}</p>
         ${notice ? html`<div class="card"><p>${notice}</p></div>` : raw('')}
@@ -2998,7 +3178,7 @@ coachRouter.get('/app/sessions/:id/cancel', requireAuth, async (req, res) => {
   res.status(200).send(
     page(
       'Cancel session',
-      html`${coachHeader('schedule')}
+      html`${coachAppHeader(res.locals.coach as CoachRow, 'schedule')}
         <h1>Cancel session</h1>
         <p>Cancel ${when}? ${preview.textable} ${preview.textable === 1 ? 'athlete' : 'athletes'} will get a text.</p>
         ${untextable > 0
@@ -3064,7 +3244,7 @@ coachRouter.get('/app/roster', requireAuth, async (_req, res) => {
   res.status(200).send(
     page(
       'Roster',
-      html`${coachHeader('roster')}
+      html`${coachAppHeader(res.locals.coach as CoachRow, 'roster')}
         <h1>Overflow roster</h1>
         ${members.length === 0
           ? html`<p class="muted">No roster members yet.</p>`
@@ -3182,8 +3362,37 @@ function netAfterPlatformFee(grossCents: number): number {
   return Math.round((grossCents * (10000 - APP_FEE_BPS)) / 10000);
 }
 
-function renderPaymentsStatusCompact(state: PaymentsState, notice: string | null, error: string | null) {
+function sessionCreditsLabel(count: number): string {
+  return `${count} session credit${count === 1 ? '' : 's'}`;
+}
+
+function renderPaymentsPageTopBanner(state: PaymentsState, notice: string | null, error: string | null) {
+  if (state.kind !== 'start' && state.kind !== 'finish') return raw('');
   const feePercent = `${APP_FEE_BPS / 100}%`;
+  if (state.kind === 'finish') {
+    return html`<div class="payments-banner" role="status">
+        <p><strong>Clients can't book yet</strong></p>
+        <p class="payments-banner-lead">Finish connecting payments to open your booking page.</p>
+        ${notice ? html`<p>${notice}</p>` : raw('')}
+        <form method="post" action="${PAYMENTS_CONNECT_PATH}">
+          <button type="submit" class="action">${FINISH_CONNECTING_PAYMENTS}</button>
+        </form>
+        ${error ? html`<p class="error">${error}</p>` : raw('')}
+      </div>`;
+  }
+  return html`<div class="payments-banner" role="status">
+      <p><strong>Clients can't book yet</strong></p>
+      <p class="payments-banner-lead">Connect a payment account so clients can pay you when they book. Coachatron keeps ${feePercent} of each payment.</p>
+      ${notice ? html`<p>${notice}</p>` : raw('')}
+      <form method="post" action="${PAYMENTS_CONNECT_PATH}">
+        <label><input type="checkbox" name="agree" value="1" /> I accept the Coachatron marketplace terms (${SELLER_AGREEMENT_VERSION}).</label>
+        <button type="submit" class="action">${CONNECT_PAYMENTS}</button>
+      </form>
+      ${error ? html`<p class="error">${error}</p>` : raw('')}
+    </div>`;
+}
+
+function renderPaymentsStatusCompact(state: PaymentsState, notice: string | null, error: string | null) {
   if (state.kind === 'connected') {
     if (!notice && !error && !state.testOnly && state.payoutsEnabled) return raw('');
     return html`<div class="card payments-banner">
@@ -3204,27 +3413,7 @@ function renderPaymentsStatusCompact(state: PaymentsState, notice: string | null
         ${error ? html`<p class="error">${error}</p>` : raw('')}
       </div>`;
   }
-  if (state.kind === 'finish') {
-    return html`<div class="card payments-banner">
-        <p><strong>Clients can't book yet</strong></p>
-        <p class="muted">Finish setting up your payment account so clients can pay you.</p>
-        ${notice ? html`<p>${notice}</p>` : raw('')}
-        <form method="post" action="${PAYMENTS_CONNECT_PATH}">
-          <button type="submit" class="action">${FINISH_CONNECTING_PAYMENTS}</button>
-        </form>
-        ${error ? html`<p class="error">${error}</p>` : raw('')}
-      </div>`;
-  }
-  return html`<div class="card payments-banner">
-      <p><strong>Clients can't book yet</strong></p>
-      <p class="muted">Connect a payment account so clients can pay you when they book. Coachatron keeps ${feePercent} of each payment.</p>
-      ${notice ? html`<p>${notice}</p>` : raw('')}
-      <form method="post" action="${PAYMENTS_CONNECT_PATH}">
-        <label><input type="checkbox" name="agree" value="1" /> I accept the Coachatron marketplace terms (${SELLER_AGREEMENT_VERSION}).</label>
-        <button type="submit" class="action">${CONNECT_PAYMENTS}</button>
-      </form>
-      ${error ? html`<p class="error">${error}</p>` : raw('')}
-    </div>`;
+  return raw('');
 }
 
 /** Payments that did not simply become a booking, and refunds that did not
@@ -3339,38 +3528,47 @@ async function renderPaymentsPage(
 
   const formatDollars = (cents: number) => `$${(cents / 100).toFixed(2)}`;
   const receiveCents = netAfterPlatformFee(summary.collectedThisWeekCents);
+  const now = new Date();
+  const nextWeekNetCents = netAfterPlatformFee(summary.nextWeekCents);
+  const nextWeekDates = formatCoachWeekHeading(now, coach.tz, 1);
+  const { from: weekFrom, to: weekTo } = weekWindowUtc(now, coach.tz, 0);
+  const weekDates = formatWeekRangeLabel(weekFrom, weekTo, coach.tz);
+  const notice = opts.notice ?? null;
+  const error = opts.error ?? null;
 
   res.status(opts.status ?? 200).send(
     page(
       'Payments',
-      html`${coachHeader('payments')}
+      html`${coachAppHeader(coach, 'payments')}
         <h1>Payments</h1>
         ${confirm ? renderRefundConfirm(confirm, { action: '/app/payments/refund', keepHref: PAYMENTS_SCREEN, hidden: { target: confirmTarget } }) : raw('')}
-        <h2>This week</h2>
+        ${renderPaymentsPageTopBanner(payments, notice, error)}
+        <h2>This week <span class="muted">· ${weekDates}</span></h2>
         <div class="card">
-          <p class="money-figure" aria-label="Paid by clients">${formatDollars(summary.collectedThisWeekCents)}</p>
-          <p><strong>Paid by clients:</strong> ${formatDollars(summary.collectedThisWeekCents)}</p>
-          <p><strong>You receive, after fees:</strong> ${formatDollars(receiveCents)}</p>
-          <p class="muted">${PLATFORM_FEE_DISCLOSURE}</p>
-          <p><strong>Sessions booked:</strong> ${summary.bookedThisWeekCount} — ${formatDollars(summary.bookedThisWeekCents)}</p>
+          <p class="muted money-card-hero-label">You receive, after fees</p>
+          <p class="money-figure">${formatDollars(receiveCents)}</p>
+          <div class="meta"><span>Paid by clients</span><span>${formatDollars(summary.collectedThisWeekCents)}</span></div>
+          <div class="meta"><span>Sessions booked</span><span>${summary.bookedThisWeekCount} · ${formatDollars(summary.bookedThisWeekCents)}</span></div>
           ${summary.refundedThisWeekCount > 0
             ? html`<p class="muted">Refunded: ${formatDollars(summary.refundedThisWeekCents)} (${summary.refundedThisWeekCount} ${summary.refundedThisWeekCount === 1 ? 'payment' : 'payments'}). Refunded bookings are not counted above.</p>`
             : raw('')}
+          <p class="muted">${PLATFORM_FEE_DISCLOSURE}</p>
         </div>
         <h2>Session credits held by clients</h2>
         <div class="card">
-          <p><strong>${summary.outstandingCreditCount}</strong></p>
+          <p class="money-figure">${sessionCreditsLabel(summary.outstandingCreditCount)}</p>
           <p class="muted">${SESSION_CREDITS_EXPLANATION}</p>
         </div>
         ${await renderOwedToAssistants(db, coach.id)}
-        <h2>If every spot next week is booked</h2>
+        <h2>If every spot next week is booked <span class="muted week-dates">${nextWeekDates}</span></h2>
         <div class="card">
-          <p><strong>${summary.nextWeekCount} sessions</strong> — ${formatDollars(summary.nextWeekCents)}</p>
+          <p class="muted">You receive, after fees</p>
+          <p class="money-figure">${summary.nextWeekCount} sessions · ${formatDollars(nextWeekNetCents)}</p>
           <p class="muted">Based on your scheduled spots and session prices today. This is not money received.</p>
         </div>
         ${renderPaymentAttention(attention, refunds, needing)}
         ${renderDisputes(disputes)}
-        ${renderPaymentsStatusCompact(payments, opts.notice ?? null, opts.error ?? null)}
+        ${renderPaymentsStatusCompact(payments, notice, error)}
         ${renderRecentPayments(recent, refunds, checks)}
         ${renderRefunds(refundList.filter((r) => !needsAttention(r)))}
         ${renderDownloadBlock(coach.tz)}`,

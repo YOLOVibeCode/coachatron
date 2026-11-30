@@ -15,7 +15,7 @@ import {
   type RangePreset,
 } from '../domain/moneyExport.js';
 import { isOverLimit, takeRequest } from '../domain/requestLimits.js';
-import { coachHeader, html, page, raw, type SafeHtml } from '../lib/html.js';
+import { coachHeader, html, page, raw, type CoachAccountInfo, type SafeHtml } from '../lib/html.js';
 import { DEFAULT_TZ, isValidTimeZone } from '../lib/time.js';
 
 /** The Download block on Payments (screen 7) and the two files behind it: the
@@ -112,13 +112,21 @@ export function renderDownloadBlock(tz: string, now: Date = new Date()): SafeHtm
           <label for="download_to">To (up to ${MAX_CUSTOM_DAYS} days)</label>
           <input id="download_to" name="to" type="date" />
         </div>
-        <div class="download-btn-wrap">
-          <button type="submit" class="ghost">Download payments</button>
-          <p class="muted download-btn-desc">What clients paid, listed by the day they paid.</p>
-        </div>
-        <div class="download-btn-wrap">
-          <button type="submit" class="ghost" formaction="${BOOKINGS_PATH}">Download bookings</button>
-          <p class="muted download-btn-desc">Who booked what, listed by the day of the session.</p>
+        <div class="download-rows">
+          <div class="download-row">
+            <div class="download-row-text">
+              <h3>Payments</h3>
+              <p class="muted">What clients paid, listed by the day they paid.</p>
+            </div>
+            <button type="submit" class="ghost">Download</button>
+          </div>
+          <div class="download-row">
+            <div class="download-row-text">
+              <h3>Bookings</h3>
+              <p class="muted">Who booked what, listed by the day of the session.</p>
+            </div>
+            <button type="submit" class="ghost" formaction="${BOOKINGS_PATH}">Download</button>
+          </div>
         </div>
         <p id="download_feedback" class="muted" role="status"></p>
         <p class="muted download-refund-note">A part-refund made outside Coachatron appears in the file but not in Payments totals.</p>
@@ -129,10 +137,11 @@ export function renderDownloadBlock(tz: string, now: Date = new Date()): SafeHtm
 
 /** A short page in place of a file that was not made, with the way back. */
 function refusal(res: Response, status: number, title: string, message: string): void {
+  const coach = res.locals.coach as CoachAccountInfo;
   res.status(status).send(
     page(
       title,
-      html`${coachHeader('payments')}
+      html`${coachHeader('payments', coach)}
         <h1>${title}</h1>
         <p class="muted">${message}</p>
         <a class="action" href="/app/payments#download">Back to Payments</a>`,

@@ -4,6 +4,7 @@ import { OPT_OUT_LINE, fitsOneSegment, segmentRoom, sendEmailMessage, sendText, 
 import { APP_BASE_URL } from '../config.js';
 import { expireLivePendingForCoach } from './assistantPending.js';
 import { formatConfirmWhen } from '../lib/time.js';
+import { coachatronEmail } from '../lib/emailTemplate.js';
 import { hasActiveConsent } from './sms-consent.js';
 import { plain, textWithLink } from './bookingMessages.js';
 import { newBookingToken } from './pricing.js';
@@ -62,10 +63,16 @@ async function notifyCoach(
       if (outcome !== 'refused') return;
     }
     if (!info.coachEmail) return;
+    const scheduleUrl = `${appBaseUrl()}/app/schedule`;
+    const mail = coachatronEmail({
+      title: notice.subject,
+      paragraphs: [notice.email],
+      ctas: [{ href: scheduleUrl, label: 'Your schedule' }],
+    });
     await sendEmailMessage(db, {
       to: info.coachEmail,
       subject: notice.subject,
-      text: `${notice.email}\n\nYour schedule: ${appBaseUrl()}/app/schedule`,
+      ...mail,
       coachId: info.coachId,
       template,
     });

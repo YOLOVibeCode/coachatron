@@ -16,6 +16,44 @@ function form(body: Record<string, string>, cookie?: string) {
   };
 }
 
+test('session types list shows card labels, pricing, and account chrome', async () => {
+  await withRelay(async () => {
+    const db = await freshDb();
+    const seed = await seedCoachWithSession(db);
+    await db.query(
+      `insert into session_type (coach_id, name, duration_min, capacity, price_cents, active)
+       values ($1, 'Solo tune-up', 60, 1, 1000, true)`,
+      [seed.coach.id],
+    );
+    await createWeeklySlots(
+      db,
+      seed.sessionTypeId,
+      seed.coach.tz,
+      [
+        { weekday: 2, timeLocal: '16:00' },
+        { weekday: 4, timeLocal: '16:00' },
+      ],
+      new Date(),
+    );
+    const cookie = `cx_session=${await createCoachSession(db, seed.coach.id)}`;
+    await withServer(async (base) => {
+      const html = await (await fetch(`${base}/app/session-types`, { headers: { cookie } })).text();
+      assert.match(html, /Edit details/);
+      assert.match(html, /Set weekly times/);
+      assert.match(html, /\$10 per session/);
+      assert.match(html, /per person/);
+      assert.match(html, /class="weekly-chips"/);
+      assert.match(html, /type-delete-trigger/);
+      assert.match(html, /Keep it/);
+      assert.match(html, /coach-account-avatar/);
+      const account = await (await fetch(`${base}/app/account`, { headers: { cookie } })).text();
+      assert.equal((await fetch(`${base}/app/account`, { headers: { cookie } })).status, 200);
+      assert.match(account, />Account</);
+      assert.ok(account.includes(seed.coach.name));
+    });
+  });
+});
+
 test('session types list hides the create form until + New session type is opened', async () => {
   await withRelay(async () => {
     const db = await freshDb();
@@ -75,6 +113,8 @@ test('weekly times page uses compact weekday rows', async () => {
       const html = await (await fetch(`${base}/app/session-types/${seed.sessionTypeId}/generate-week`, { headers: { cookie } })).text();
       assert.match(html, /class="weekday-row"/);
       assert.match(html, /class="weekday-name"/);
+      assert.match(html, /class="screen-back" href="\/app\/session-types">‹ Session types/);
+      assert.match(html, /Tick a day to add times/);
     });
   });
 });
