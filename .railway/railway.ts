@@ -76,6 +76,7 @@ export default defineRailway((ctx) => {
       RELAY_APP_ENV: preserve(),
       RELAY_WEBHOOK_SECRET: preserve(),
       SESSION_SECRET: preserve(),
+      SENTRY_DSN: preserve(),
       SLACK_ALERT_CHANNEL: preserve(),
       SLACK_ALERT_TOKEN: preserve(),
       SMS_DAILY_RESERVE: preserve(),

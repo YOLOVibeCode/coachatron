@@ -544,10 +544,24 @@ export const POSTCARD_TOKENS_CSS = `
     margin-top: 8px;
   }
   .download-custom-field label { margin-top: 0; }
-  .download-btn-wrap { margin: 12px 0 0; }
-  .download-btn-desc { margin: 4px 0 0; font-size: 0.85rem; }
-  #download_feedback { min-height: 1.4em; margin-top: 12px; }
-  .download-refund-note { margin-top: 12px; font-size: 0.85rem; }
+  .download-rows { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; }
+  .download-row {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    align-items: stretch;
+  }
+  .download-row h3 { margin: 0; font-size: 1rem; font-weight: 600; }
+  .download-row-text .muted { margin: 2px 0 0; font-size: 0.85rem; }
+  .download-row button.ghost { width: 100%; margin-top: 0; }
+  #download_feedback { min-height: 1.4em; margin-top: 8px; }
+  .download-refund-note {
+    margin-top: 12px;
+    padding-top: 12px;
+    font-size: 0.85rem;
+    border-top: 1px solid var(--line);
+  }
+  h2 .week-dates { font-weight: 400; font-size: 0.85rem; }
   .page-link-compact { margin-bottom: 10px; }
   .page-link-share-note { margin-top: 6px; font-size: 0.85rem; }
   button[disabled], .action[aria-disabled="true"] {
@@ -610,6 +624,12 @@ export const POSTCARD_TOKENS_CSS = `
       border-radius: 0 0 18px 18px;
     }
     .card { padding: 14px 16px; border-radius: 16px; }
+    .download-row {
+      flex-direction: row;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .download-row button.ghost { width: auto; flex-shrink: 0; }
   }
   @media (min-width: 1024px) {
     :root { --shell-max: min(720px, 100%); }
