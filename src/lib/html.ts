@@ -437,7 +437,9 @@ export const POSTCARD_TOKENS_CSS = `
   .weekly-chip-readonly { padding-right: 12px; cursor: default; }
   .payments-banner { margin-bottom: 12px; }
   .payments-banner p { margin: 0 0 8px; }
+  .payments-banner-lead { font-weight: 400; color: var(--screen-ink); }
   .payments-banner .action { margin-top: 8px; }
+  .money-card-hero-label { margin: 0 0 4px; font-size: 0.85rem; }
   .coach-header {
     display: flex;
     align-items: center;
