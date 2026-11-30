@@ -6,6 +6,7 @@ import {
   CUSTOM_RANGE,
   DOWNLOAD_LIMITS,
   downloadLimitKey,
+  formatExportRangeSpan,
   MAX_CUSTOM_DAYS,
   MAX_EXPORT_ROWS,
   paymentsCsv,
@@ -32,19 +33,45 @@ const PRESET_WORDS: Record<RangePreset, string> = {
   'last-year': 'Last year',
 };
 
-const DOWNLOAD_FORM_SCRIPT = raw(`<script>
+function downloadFormScript(presetSpans: Record<RangePreset, string>): SafeHtml {
+  const presetsJson = JSON.stringify(presetSpans);
+  return raw(`<script>
 (function(){
   var form=document.getElementById('download_form');
   var range=document.getElementById('download_range');
   var custom=document.getElementById('download_custom');
+  var span=document.getElementById('download_range_span');
   var feedback=document.getElementById('download_feedback');
+  var presets=${presetsJson};
   if(!form||!range||!custom)return;
+  function customSpan(fromVal,toVal){
+    if(!fromVal||!toVal)return '';
+    var fp=fromVal.split('-'),tp=toVal.split('-');
+    if(fp.length!==3||tp.length!==3)return '';
+    var fd=new Date(Number(fp[0]),Number(fp[1])-1,Number(fp[2]));
+    var td=new Date(Number(tp[0]),Number(tp[1])-1,Number(tp[2]));
+    var short=function(d){return d.toLocaleDateString('en-US',{month:'short',day:'numeric'});};
+    if(fp[0]===tp[0])return short(fd)+' – '+short(td)+', '+tp[0];
+    var full=function(d){return d.toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'});};
+    return full(fd)+' – '+full(td);
+  }
+  function syncSpan(){
+    if(!span)return;
+    if(range.value==='${CUSTOM_RANGE}'){
+      var f=document.getElementById('download_from');var t=document.getElementById('download_to');
+      span.textContent=(f&&t)?customSpan(f.value,t.value):'';
+    }else span.textContent=presets[range.value]||'';
+  }
   function syncCustom(){
     var on=range.value==='${CUSTOM_RANGE}';
     custom.hidden=!on;
     if(!on){var f=document.getElementById('download_from');var t=document.getElementById('download_to');if(f)f.value='';if(t)t.value='';}
+    syncSpan();
   }
   range.addEventListener('change',syncCustom);
+  var fromEl=document.getElementById('download_from');var toEl=document.getElementById('download_to');
+  if(fromEl)fromEl.addEventListener('input',syncSpan);
+  if(toEl)toEl.addEventListener('input',syncSpan);
   syncCustom();
   form.addEventListener('submit',function(ev){
     var sub=ev.submitter;
@@ -88,6 +115,7 @@ const DOWNLOAD_FORM_SCRIPT = raw(`<script>
   });
 })();
 </script>`);
+}
 
 function coachZone(tz: string): string {
   return isValidTimeZone(tz) ? tz : DEFAULT_TZ;
@@ -97,20 +125,31 @@ function coachZone(tz: string): string {
  * dates, feedback, and the file save; without JS the GET form still works. */
 export function renderDownloadBlock(tz: string, now: Date = new Date()): SafeHtml {
   const zone = coachZone(tz);
+  const presetSpans = Object.fromEntries(
+    RANGE_PRESETS.map((preset) => [preset, formatExportRangeSpan(presetRange(preset, zone, now), zone)]),
+  ) as Record<RangePreset, string>;
+  const defaultSpan = presetSpans['this-month'];
   return html`<h2 id="download">Download</h2>
     <div class="card download">
       <p class="muted">Download your payments and bookings as CSV files for your records.</p>
       <form id="download_form" method="get" action="${PAYMENTS_PATH}">
         <label for="download_range">Range</label>
         <select id="download_range" name="range">
-          ${RANGE_PRESETS.map((preset) => html`<option value="${preset}">${PRESET_WORDS[preset]} (${presetRange(preset, zone, now).words})</option>`)}
+          ${RANGE_PRESETS.map((preset) => html`<option value="${preset}">${PRESET_WORDS[preset]}</option>`)}
           <option value="${CUSTOM_RANGE}">Custom dates</option>
         </select>
+        <p id="download_range_span" class="muted download-range-span">${defaultSpan}</p>
         <div id="download_custom" class="download-custom" hidden>
-          <label for="download_from">From</label>
-          <input id="download_from" name="from" type="date" />
-          <label for="download_to">To (up to ${MAX_CUSTOM_DAYS} days)</label>
-          <input id="download_to" name="to" type="date" />
+          <div class="download-custom-pair">
+            <div class="download-custom-field">
+              <label for="download_from">From</label>
+              <input id="download_from" name="from" type="date" />
+            </div>
+            <div class="download-custom-field">
+              <label for="download_to">To (up to ${MAX_CUSTOM_DAYS} days)</label>
+              <input id="download_to" name="to" type="date" />
+            </div>
+          </div>
         </div>
         <div class="download-btn-wrap">
           <button type="submit" class="ghost">Download payments</button>
@@ -123,7 +162,7 @@ export function renderDownloadBlock(tz: string, now: Date = new Date()): SafeHtm
         <p id="download_feedback" class="muted" role="status"></p>
         <p class="muted download-refund-note">A part-refund made outside Coachatron appears in the file but not in Payments totals.</p>
       </form>
-      ${DOWNLOAD_FORM_SCRIPT}
+      ${downloadFormScript(presetSpans)}
     </div>`;
 }
 

@@ -10,7 +10,7 @@ import { coachCookie, getPage, postForm, quiet } from './helpers/refunds.js';
 import { bookAndPay, csvRecords, daysAroundNow, download, downloadRecords, fileText, readCsv, sessionTypeName } from './helpers/csv.js';
 import { cancelScheduledSession } from '../src/domain/cancelSession.js';
 import { getConnectRecipientKey } from '../src/domain/auth.js';
-import { BOOKINGS_HEADER, PAYMENTS_HEADER, paymentStatusWords, presetRange } from '../src/domain/moneyExport.js';
+import { BOOKINGS_HEADER, formatExportRangeSpan, PAYMENTS_HEADER, paymentStatusWords, presetRange } from '../src/domain/moneyExport.js';
 import { isoInZone } from '../src/lib/csv.js';
 import type { DbClient } from '../src/db/client.js';
 
@@ -748,15 +748,32 @@ test('Money has a Download block: one range, custom dates, and a button for each
     assert.ok(block.includes("A part-refund made outside Coachatron appears in the file but not in Payments totals."), 'says where a part-refund shows');
     assert.match(block, /<label for="download_range">Range<\/label>\s*<select id="download_range" name="range">/);
     assert.deepEqual(
-      [...block.matchAll(/<option value="([^"]+)">/g)].map((m) => m[1]),
-      ['this-month', 'last-month', 'this-year', 'last-year', 'custom'],
+      [...block.matchAll(/<option value="([^"]+)">([^<]*)<\/option>/g)].map((m) => [m[1], m[2]]),
+      [
+        ['this-month', 'This month'],
+        ['last-month', 'Last month'],
+        ['this-year', 'This year'],
+        ['last-year', 'Last year'],
+        ['custom', 'Custom dates'],
+      ],
     );
-    // Each range is named with the days it covers, in the coach's timezone.
-    const words = [before, new Date()].map((now) => `<option value="last-month">Last month (${presetRange('last-month', TZ, now).words})</option>`);
-    assert.ok(words.some((w) => block.includes(w)), 'last month is named');
+    const thisMonthSpan = [before, new Date()].map((now) => formatExportRangeSpan(presetRange('this-month', TZ, now), TZ));
+    assert.ok(
+      thisMonthSpan.some((s) => block.includes(`<p id="download_range_span" class="muted download-range-span">${s}</p>`)),
+      'shows this-month span under the select',
+    );
     assert.match(block, /<div id="download_custom" class="download-custom" hidden>/);
-    assert.match(block, /<label for="download_from">From<\/label>\s*<input id="download_from" name="from" type="date" \/>/);
-    assert.match(block, /<label for="download_to">To \(up to 366 days\)<\/label>\s*<input id="download_to" name="to" type="date" \/>/);
+    assert.match(block, /<div class="download-custom-pair">/);
+    assert.match(
+      block,
+      /<label for="download_from">From<\/label>\s*<input id="download_from" name="from" type="date" \/>/,
+    );
+    assert.match(
+      block,
+      /<label for="download_to">To \(up to 366 days\)<\/label>\s*<input id="download_to" name="to" type="date" \/>/,
+    );
+    assert.ok(block.includes('download_range_span'), 'script syncs the range span');
+    assert.ok(block.includes('customSpan'), 'script formats custom spans');
     assert.match(block, /<button type="submit" class="ghost">Download payments<\/button>/);
     assert.ok(block.includes('What clients paid, listed by the day they paid.'));
     assert.match(block, /<button type="submit" class="ghost" formaction="\/app\/money\/download\/bookings\.csv">Download bookings<\/button>/);
