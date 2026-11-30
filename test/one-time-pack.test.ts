@@ -23,8 +23,10 @@ test('the pricing screen lists a plan as a one-time pack', async () => {
       const res = await fetch(`${base}/app/pricing`, { headers: { cookie } });
       assert.equal(res.status, 200);
       const body = await res.text();
-      assert.match(body, /One-time packs/);
-      assert.match(body, /4 sessions · \$120 · \$30\.00 per session · Sessions do not expire/);
+      assert.match(body, /Session packs/);
+      assert.match(body, /4 sessions · \$120/);
+      assert.match(body, /\$30 per session/);
+      assert.match(body, /Credits never expire/);
       assert.match(body, /Number of sessions/);
       assert.doesNotMatch(body, RECURRING);
     });
