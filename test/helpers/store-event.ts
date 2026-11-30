@@ -30,6 +30,9 @@ export async function postStorePaid(
     occurredAt?: Date;
     /** Test or live money; test by default, as the relay's rows are today. */
     mode?: 'test' | 'live';
+    /** money.feeCents. The relay sends null on a paid event, so that is
+     * the default; a number is for showing the app never reads the field. */
+    feeCents?: number | null;
   },
 ): Promise<Response> {
   const callbackUrl = `${base}/webhooks/store`;
@@ -44,12 +47,13 @@ export async function postStorePaid(
     buyer: { userId: args.userId, email: 'parent@example.com' },
     item: { code: 'NOCTU-COACHATRON-CHARGE', key: 'charge', kind: 'sku', name: 'Charge', quantity: 1 },
     // The relay's paid event for a hosted checkout carries no fee
-    // (store/event-v1.js: money.feeCents is null), so none is sent here.
+    // (store/event-v1.js: money.feeCents is null), so none is sent here
+    // unless a test asks for one.
     money: {
       amountCents: args.amountCents,
       currency: 'USD',
       refundedCents: 0,
-      feeCents: null,
+      feeCents: args.feeCents ?? null,
       discountCents: null,
       taxCents: null,
     },

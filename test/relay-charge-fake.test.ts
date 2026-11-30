@@ -9,7 +9,7 @@ import { withRelay } from './helpers/relay.js';
  * to refuse and answer the way the relay does, or the tests built on it
  * prove nothing. */
 
-test('the fake relay charge route answers as the relay does: required fields, the ceiling, an idempotent replay, floor arithmetic, and the mode header', async () => {
+test('the fake relay charge route answers as the relay does: required fields, the ceiling, an idempotent replay, floor arithmetic, the mode header, a row pinned to test, and a seller account per mode', async () => {
   await withRelay(async (relay) => {
     relay.enableCharges('coachatron', 'dana');
     const ask = (body: Record<string, unknown>, headers: Record<string, string> = {}, seller = 'dana') =>
@@ -65,6 +65,24 @@ test('the fake relay charge route answers as the relay does: required fields, th
     assert.deepEqual([pending.status, ((await pending.json()) as { code: string }).code], [409, 'SELLER_NOT_CONNECTED']);
     relay.seller('coachatron', 'dana')!.chargesEnabled = true;
 
+    // A seller's account is one per mode. A seller with a live account only
+    // is not connected for a call that asks in test mode, and is for one
+    // that asks in live mode or names no mode.
+    relay.seller('coachatron', 'dana')!.accountModes = ['live'];
+    const inTest = await ask({ ...whole, idempotencyKey: 'k-mode-1' }, { 'x-store-mode': 'test' });
+    assert.deepEqual([inTest.status, ((await inTest.json()) as { code: string }).code], [409, 'SELLER_NOT_CONNECTED']);
+    assert.equal((await ask({ ...whole, idempotencyKey: 'k-mode-2' }, { 'x-store-mode': 'live' })).status, 200);
+    assert.equal(((await (await ask({ ...whole, idempotencyKey: 'k-mode-3' })).json()) as { mode: string }).mode, 'live');
+    // On a row pinned to test every call is a test one, whatever it asks for.
+    relay.testPinned = true;
+    relay.seller('coachatron', 'dana')!.accountModes = ['test'];
+    for (const [key, headers] of [['k-pin-1', { 'x-store-mode': 'live' }], ['k-pin-2', { 'x-store-mode': 'test' }], ['k-pin-3', {}]] as const) {
+      const pinned = (await (await ask({ ...whole, idempotencyKey: key }, headers)).json()) as { mode: string };
+      assert.equal(pinned.mode, 'test', `pinned, asked with ${JSON.stringify(headers)}`);
+    }
+    relay.testPinned = false;
+    relay.seller('coachatron', 'dana')!.accountModes = undefined;
+
     // The next call can be made to fail, once.
     relay.chargeNext = { status: 503, code: 'PLATFORM_NOT_CONFIGURED' };
     assert.equal((await ask({ ...whole, idempotencyKey: 'k5' })).status, 503);
@@ -87,7 +105,7 @@ test('the fake relay charge route answers as the relay does: required fields, th
     assert.deepEqual([page.status, page.headers.get('location')], [303, 'https://coachatron.test/back']);
     assert.equal((await fetch(`${relay.url}/pay/ns_chk_doesnotexist`, { redirect: 'manual' })).status, 404);
     assert.deepEqual(relay.payVisits, [first.checkoutRef]);
-    assert.equal(relay.charges.filter((c) => c.status === 200).length, 7);
+    assert.equal(relay.charges.filter((c) => c.status === 200).length, 12);
     assert.equal(relay.charges.filter((c) => c.replay).length, 1);
     assert.equal(relay.charges.filter((c) => c.status === 0).length, 1, 'the call left unanswered is recorded too');
   });

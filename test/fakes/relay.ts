@@ -41,6 +41,11 @@ export interface FakeSeller {
   payoutsEnabled?: boolean;
   /** The account's mode as the relay reports it; defaults to the relay's sellerMode. */
   mode?: 'test' | 'live';
+  /** The modes the seller has a payment account in, when not both. The
+   * relay keeps a seller's account per mode, and refuses a charge asked for
+   * in a mode the seller has no account in as it refuses a seller who has
+   * not connected (connect/seller-row.js context). */
+  accountModes?: Array<'test' | 'live'>;
 }
 
 export interface FakeOnboard {
@@ -128,6 +133,11 @@ export interface FakeRelay {
   feeDefaultBps: number;
   /** The highest feeBps the charge route takes: 500 by default. */
   feeCeilingBps: number;
+  /** When true, the product's row is pinned to test mode: the charge route
+   * then makes a test checkout whatever X-Store-Mode header the call sent
+   * (store/provider/registry.js modeForRow). False by default: the header
+   * decides, and a call without one is live. */
+  testPinned: boolean;
   /** The next call to the charge route only: answer this error, or never
    * answer ('hang', until the app gives up or the fake closes). */
   chargeNext: { status: number; code: string } | 'hang' | null;
@@ -181,6 +191,7 @@ export async function startFakeRelay(): Promise<FakeRelay> {
     refundError: null as { status: number; code: string } | null,
     feeDefaultBps: 500,
     feeCeilingBps: 500,
+    testPinned: false,
     chargeNext: null as { status: number; code: string } | 'hang' | null,
     chargeTamper: null as ((view: FakeChargeView) => FakeChargeView) | null,
   };
@@ -295,7 +306,10 @@ export async function startFakeRelay(): Promise<FakeRelay> {
   // The relay's authenticated charge route for one seller (connect/v1-routes.js
   // sellerCharge, store/routes.js orderCheckout, store/marketplace.js): a
   // hosted checkout of one amount. The fee is the product's default unless
-  // the call asks for another, up to the ceiling, and is rounded down.
+  // the call asks for another, up to the ceiling, and is rounded down. The
+  // checkout is made in the mode of the call (the X-Store-Mode header, else
+  // live; always test on a row pinned to test), on the seller's account in
+  // that mode.
   app.post(`${seller}/charge`, (req, res) => {
     if (!requireApiKey(req, res)) return;
     const { product, sellerKey } = req.params;
@@ -366,11 +380,12 @@ export async function startFakeRelay(): Promise<FakeRelay> {
       refuse(400, 'FEE_EXCEEDS_CEILING', `feeBps ${feeBps} is above this product's ceiling of ${relay.feeCeilingBps}.`);
       return;
     }
-    if (!s.chargesEnabled) {
+    // A row pinned to test is always test; otherwise the header, else live.
+    const mode: 'test' | 'live' = relay.testPinned || normalized === 'test' ? 'test' : 'live';
+    if (!s.chargesEnabled || (s.accountModes && !s.accountModes.includes(mode))) {
       refuse(409, 'SELLER_NOT_CONNECTED', 'This seller has not finished connecting a payment account.');
       return;
     }
-    const mode: 'test' | 'live' = normalized === 'test' ? 'test' : 'live';
     const key = `${product}/${sellerKey}/${mode}/${String(body.idempotencyKey)}`;
     const asked = JSON.stringify(body);
     const before = checkoutsByKey.get(key);
