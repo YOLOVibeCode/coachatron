@@ -1,6 +1,6 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { pauseAfter, raceDb, settle, skipWithoutPostgres, untilWaitingOrDone, type RaceDb } from './helpers.js';
+import { pauseAfter, raceDb, settle, skipWithoutPostgres, untilWaitingOrDone, within, type RaceDb } from './helpers.js';
 import { withRelay } from '../helpers/relay.js';
 import { withServer } from '../helpers/server.js';
 import { seedCoachWithSession, type SeededSession } from '../helpers/fixtures.js';
@@ -21,9 +21,15 @@ import type { DbClient } from '../../src/db/client.js';
  * both reserve the same cents. Each test holds the first one still right
  * after it has taken that lock, starts the second, waits until the second
  * is waiting on a lock (or has finished without one), and only then lets
- * the first go on. */
+ * the first go on.
+ *
+ * No wait here is without an end. Were the lock to stop working, or to be
+ * waited for without a limit, the test that shows it fails within WAIT_MS,
+ * the first checkout is let go all the same, and nothing is left waiting on
+ * the database when the file is done. */
 
 const RACE = { skip: skipWithoutPostgres, timeout: 60_000 };
+const WAIT_MS = 15_000;
 
 let race: RaceDb | null = null;
 const db = (): DbClient => {
@@ -127,6 +133,40 @@ async function reserved(coachId: number): Promise<number[]> {
   return rows.rows.map((r) => r.use_cents);
 }
 
+type Outcome = { ok: true; value: string | null } | { ok: false; error: unknown };
+
+/** Two checkouts at the same moment. The first is held still right after it
+ * has taken its coach's lock, the second is started, and `during` runs while
+ * the first still holds the lock. Then the first goes on and both finish.
+ * Whatever goes wrong on the way, the first is let go and both are waited
+ * for, so no transaction outlives the test. */
+async function atOnce<T>(
+  first: FeeCheckoutRequest,
+  second: FeeCheckoutRequest,
+  now: Date,
+  during: (second: Promise<Outcome>) => Promise<T>,
+): Promise<{ ra: Outcome; rb: Outcome; seen: T }> {
+  const held = pauseAfter(db(), takesFeeLock);
+  const a = settle(feeCreditCheckoutUrl(held.db, first, now));
+  let b: Promise<Outcome> | null = null;
+  try {
+    // A checkout that finishes without taking the lock is seen at once.
+    const took = await within(Promise.race([held.reached.then(() => true), a.then(() => false)]), WAIT_MS, "the first checkout reaching the coach's lock");
+    assert.ok(took, "the first checkout takes the coach's lock before it reserves");
+    b = settle(feeCreditCheckoutUrl(db(), second, now));
+    const seen = await during(b);
+    held.release();
+    const [ra, rb] = await within(Promise.all([a, b]), WAIT_MS, 'both checkouts finishing');
+    return { ra, rb, seen };
+  } finally {
+    held.release();
+    await within(Promise.all([a, b ?? a]), WAIT_MS, 'the checkouts ending').catch(() => {});
+  }
+}
+
+/** While the first holds the lock: is the second waiting on it, or done? */
+const waitingOrDone = (second: Promise<Outcome>) => untilWaitingOrDone(db(), second);
+
 test('two parents paying one coach at once, with fee credit for one full reduction: one gets it, the other pays the standard fee', RACE, async () => {
   await withEnv(CREDIT, async () => {
     await withRelay(async (relay) => {
@@ -139,12 +179,7 @@ test('two parents paying one coach at once, with fee credit for one full reducti
       const now = new Date();
 
       // The first has taken the lock and has not yet read what can be used.
-      const first = pauseAfter(db(), takesFeeLock);
-      const a = settle(feeCreditCheckoutUrl(first.db, ana, now));
-      await first.reached;
-      const b = settle(feeCreditCheckoutUrl(db(), ben, now));
-      const second = await untilWaitingOrDone(db(), b).finally(first.release);
-      const [ra, rb] = await Promise.all([a, b]);
+      const { ra, rb, seen: second } = await atOnce(ana, ben, now, waitingOrDone);
       assert.equal(second, 'waiting', 'the second waited for the lock the first held');
       assert.ok(ra.ok && rb.ok, 'neither failed');
       assert.match(ra.value ?? '', HOSTED_PAGE, 'the first is sent to a checkout with the lower fee');
@@ -170,12 +205,7 @@ test('with fee credit for one and a half reductions, two parents at once take it
       await grantFeeCredit(db(), seed.coach.id, 260);
       const now = new Date();
 
-      const first = pauseAfter(db(), takesFeeLock);
-      const a = settle(feeCreditCheckoutUrl(first.db, ana, now));
-      await first.reached;
-      const b = settle(feeCreditCheckoutUrl(db(), ben, now));
-      const second = await untilWaitingOrDone(db(), b).finally(first.release);
-      const [ra, rb] = await Promise.all([a, b]);
+      const { ra, rb, seen: second } = await atOnce(ana, ben, now, waitingOrDone);
       assert.equal(second, 'waiting', 'the second waited its turn');
       assert.ok(ra.ok && rb.ok, 'neither failed');
       assert.match(ra.value ?? '', HOSTED_PAGE);
@@ -203,12 +233,7 @@ test("a parent paying another coach does not wait for this coach's checkout", RA
       await grantFeeCredit(db(), other.coach.id, 60);
       const now = new Date();
 
-      const first = pauseAfter(db(), takesFeeLock);
-      const a = settle(feeCreditCheckoutUrl(first.db, ana, now));
-      await first.reached;
-      const b = settle(feeCreditCheckoutUrl(db(), ben, now));
-      const second = await untilWaitingOrDone(db(), b).finally(first.release);
-      const [ra, rb] = await Promise.all([a, b]);
+      const { ra, rb, seen: second } = await atOnce(ana, ben, now, waitingOrDone);
       assert.equal(second, 'done', "the lock is one coach's, not everyone's");
       assert.ok(ra.ok && rb.ok, 'neither failed');
       assert.match(ra.value ?? '', HOSTED_PAGE);
@@ -232,15 +257,13 @@ test('a checkout does not wait long behind one that is stuck: after three second
       const original = console.error;
       console.error = (...args: unknown[]) => logged.push(args.map(String).join(' '));
       try {
-        // The first holds the lock and does not go on.
-        const first = pauseAfter(db(), takesFeeLock);
-        const a = settle(feeCreditCheckoutUrl(first.db, ana, now));
-        await first.reached;
-        const started = Date.now();
-        const rb = await settle(feeCreditCheckoutUrl(db(), ben, now));
-        const waited = Date.now() - started;
-        first.release();
-        const ra = await a;
+        // The first holds the lock and does not go on until the second has
+        // given up waiting for it.
+        const { ra, rb, seen: waited } = await atOnce(ana, ben, now, async (second) => {
+          const started = Date.now();
+          await within(second, WAIT_MS, 'the second checkout giving up its wait for the lock');
+          return Date.now() - started;
+        });
         assert.ok(rb.ok, 'the second did not fail');
         assert.equal(rb.value, null, 'it uses the signed buy link');
         assert.ok(waited >= 2500 && waited < 8000, `it waited about three seconds (${waited} ms)`);
