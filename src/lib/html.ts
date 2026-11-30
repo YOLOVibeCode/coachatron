@@ -118,7 +118,9 @@ export const POSTCARD_TOKENS_CSS = `
     padding: 12px 14px;
     margin-bottom: 10px;
   }
-  .payments-banner p { margin: 0 0 8px; font-weight: 600; }
+  .payments-banner p { margin: 0 0 8px; }
+  .payments-banner p strong { font-weight: 600; }
+  .payments-banner p.muted { font-weight: 400; }
   .share-disabled {
     opacity: 0.45;
     pointer-events: none;
@@ -131,16 +133,78 @@ export const POSTCARD_TOKENS_CSS = `
     color: var(--screen-muted);
   }
   .schedule-day-heading:first-child { margin-top: 0; }
+  .session-card { padding: 12px 14px; }
+  .session-card-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .session-card-main { min-width: 0; flex: 1 1 auto; }
+  .session-card-aside {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
   .session-card .session-when {
-    font-size: 0.9rem;
+    display: block;
+    font-size: 0.85rem;
     color: var(--screen-muted);
     margin-bottom: 4px;
   }
   .session-card .session-price {
     margin: 4px 0 0;
-    font-size: 0.95rem;
+    font-size: 0.85rem;
     color: var(--screen-muted);
   }
+  .spots-pill {
+    display: inline-block;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: var(--line);
+    font-size: 0.8rem;
+    color: var(--screen-muted);
+    font-family: ui-sans-serif, system-ui, sans-serif;
+    white-space: nowrap;
+  }
+  .session-chevron {
+    font-size: 1.25rem;
+    line-height: 1;
+    color: var(--screen-muted);
+  }
+  .schedule-card-title {
+    font-size: 1.1rem;
+    margin: 0 0 8px;
+    font-weight: 600;
+  }
+  .page-link-url {
+    margin: 0 0 10px;
+    font-size: 0.95rem;
+    color: var(--screen-muted);
+    font-family: ui-sans-serif, system-ui, sans-serif;
+    word-break: break-all;
+  }
+  .page-link-copy-src {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+  .email-signin-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px 12px;
+  }
+  .email-signin-row p.muted { margin: 0; flex: 1 1 12rem; }
+  .email-signin-row form { margin: 0; flex: 0 0 auto; }
   .schedule-edit-wrap {
     flex-shrink: 0;
     position: sticky;
@@ -373,25 +437,85 @@ export const POSTCARD_TOKENS_CSS = `
   .payments-banner .action { margin-top: 8px; }
   .coach-header {
     display: flex;
-    align-items: flex-start;
+    align-items: center;
     justify-content: space-between;
     gap: 12px;
     margin-bottom: 8px;
+    flex-wrap: wrap;
   }
-  .coach-header .coach-nav { margin-bottom: 0; flex: 1 1 auto; }
+  .coach-header .coach-nav { margin-bottom: 0; flex: 1 1 auto; min-width: 0; }
   .coach-account {
     flex: 0 0 auto;
     font-size: 0.9rem;
+    position: relative;
   }
   .coach-account > summary {
+    list-style: none;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-height: var(--touch-min);
+    padding: 6px 14px 6px 6px;
+    border: 2px solid var(--teal);
+    border-radius: 999px;
+    background: var(--card);
     font-family: ui-sans-serif, system-ui, sans-serif;
     font-weight: 600;
-    color: var(--screen-muted);
-    cursor: pointer;
-    list-style: none;
+    color: var(--screen-ink);
   }
   .coach-account > summary::-webkit-details-marker { display: none; }
-  .coach-account form { margin: 8px 0 0; }
+  .coach-account-avatar {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    background: var(--teal);
+    color: #fff;
+    font-size: 0.75rem;
+    font-weight: 700;
+    flex-shrink: 0;
+  }
+  .coach-account-panel {
+    position: absolute;
+    right: 0;
+    top: calc(100% + 6px);
+    z-index: 10;
+    min-width: 12rem;
+    padding: 6px 0;
+    border-radius: 14px;
+    border: 1px solid var(--line);
+    background: var(--card);
+    box-shadow: 0 8px 24px rgb(0 0 0 / 12%);
+  }
+  .coach-account-email {
+    margin: 0;
+    padding: 10px 14px;
+    font-size: 0.85rem;
+    border-bottom: 1px solid var(--line);
+  }
+  .coach-account-panel a {
+    display: block;
+    padding: 10px 14px;
+    min-height: var(--touch-min);
+    box-sizing: border-box;
+    color: var(--screen-ink);
+    text-decoration: none;
+    font-family: ui-sans-serif, system-ui, sans-serif;
+  }
+  .coach-account-panel a:hover, .coach-account-panel a:focus { background: color-mix(in srgb, var(--line) 40%, transparent); }
+  .coach-account-panel form { margin: 0; padding: 0 8px 8px; }
+  .coach-account-panel button[type="submit"] {
+    width: 100%;
+    margin-top: 0;
+    min-height: var(--touch-min);
+  }
+  .calendar-feed-actions .btn-row { margin-top: 10px; }
+  .calendar-feed-actions .btn-row .ghost { flex: 1 1 auto; text-align: center; }
+  .calendar-private-note { margin: 10px 0 0; font-size: 0.85rem; }
+  .calendar-new-link { margin-top: 6px; display: inline-block; }
   .download-custom[hidden] { display: none; }
   .download-btn-wrap { margin: 12px 0 0; }
   .download-btn-desc { margin: 4px 0 0; font-size: 0.85rem; }
@@ -490,19 +614,40 @@ export function coachNav(active?: CoachNavKey): SafeHtml {
   </nav>`;
 }
 
-/** Sign out on coach screens. */
-export function coachAccountMenu(): SafeHtml {
+export type CoachHeaderIdentity = { name: string; email: string };
+
+export function coachInitials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return '?';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+}
+
+/** Account menu on coach screens: email, account details link, sign out. */
+export function coachAccountMenu(coach?: CoachHeaderIdentity): SafeHtml {
+  const initials = coach ? coachInitials(coach.name) : '';
+  const avatar = coach ? html`<span class="coach-account-avatar" aria-hidden="true">${initials}</span>` : raw('');
+  const email = coach?.email
+    ? html`<p class="coach-account-email muted">${coach.email}</p>`
+    : raw('');
+  const details = coach
+    ? html`<a href="/app/schedule#public-page">Account details</a>`
+    : raw('');
   return html`<details class="coach-account">
-    <summary>Account</summary>
-    <form method="post" action="/signout">
-      <button type="submit" class="ghost">Sign out</button>
-    </form>
+    <summary>${avatar} Account ▾</summary>
+    <div class="coach-account-panel">
+      ${email}
+      ${details}
+      <form method="post" action="/signout">
+        <button type="submit" class="ghost">Sign out</button>
+      </form>
+    </div>
   </details>`;
 }
 
 /** Top bar: main nav and account menu. */
-export function coachHeader(active: CoachNavKey): SafeHtml {
-  return html`<div class="coach-header">${coachNav(active)}${coachAccountMenu()}</div>`;
+export function coachHeader(active: CoachNavKey, coach?: CoachHeaderIdentity): SafeHtml {
+  return html`<div class="coach-header">${coachNav(active)}${coachAccountMenu(coach)}</div>`;
 }
 
 export const SESSION_CREDITS_EXPLANATION =

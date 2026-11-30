@@ -303,7 +303,8 @@ test('north star: a coach texts their week in, and a parent books and pays', asy
           handle = link[1];
           assert.equal(handle, 'dana-rivera', 'the handle comes from the name');
           assert.match(live, /Clients can't book yet/);
-          assert.match(live, /Clients can't book until payments are set up\./);
+          assert.match(live, /Finish connecting payments to open your booking page/);
+          assert.doesNotMatch(live, /Clients can't book until payments are set up\./);
 
           const texts = textsToCoach();
           assert.equal(texts.length, 2, 'one more text to the coach: the start link, then this one');

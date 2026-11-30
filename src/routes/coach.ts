@@ -71,7 +71,7 @@ import {
   type SafeHtml,
 } from '../lib/html.js';
 import { cancelReach, cancelScheduledSession, dropInCreditNote, previewSessionCancel, type CancelReach } from '../domain/cancelSession.js';
-import { spotsBookedLabel } from '../lib/copy.js';
+import { schedulePriceLabel, spotsBookedLabel } from '../lib/copy.js';
 import { DEFAULT_TZ, formatClockLocal, formatCoachDollars, formatDayHeading, formatLocal, formatTimeRange, isValidTimeZone } from '../lib/time.js';
 import { weekWindowUtc } from '../lib/week.js';
 import { liveHoldSql, soldSql, SOLD_BOOKING_STATUSES, takesSpotSql } from '../domain/pricing.js';
@@ -1248,6 +1248,7 @@ async function renderSessionTypesPage(
   coachId: number,
   state: SessionTypesViewState = {},
 ): Promise<string> {
+  const coach = await findCoachById(db, coachId);
   const types = await loadActiveSessionTypes(db, coachId);
   const slotsByType = await loadWeeklySlotsByType(
     db,
@@ -1320,7 +1321,7 @@ async function renderSessionTypesPage(
 
   return page(
     'Session types',
-    html`${coachHeader('types')}
+    html`${coachHeader('types', coach ? coachHeaderIdentity(coach) : undefined)}
       <h1>Session types</h1>
       ${createdBanner}
       ${typeCards}
@@ -1420,10 +1421,11 @@ coachRouter.get('/app/session-types/:id/edit', requireAuth, async (req, res) => 
     return;
   }
   const t = typeRows.rows[0];
+  const coach = await findCoachById(db, coachId);
   res.status(200).send(
     page(
       'Locations',
-      html`${coachHeader('types')}
+      html`${coachHeader('types', coach ? coachHeaderIdentity(coach) : undefined)}
         <h1>${t.name}</h1>
         <p class="muted">${formatTypeMeta(t.duration_min, t.capacity, t.price_cents)}</p>
         <p class="muted"><a href="/app/session-types">Back to session types</a></p>
@@ -1549,8 +1551,17 @@ coachRouter.get('/app/session-types/:id/generate-week', requireAuth, async (req,
   const kept = typeof req.query.kept === 'string' ? Number(req.query.kept) : 0;
   const addedRaw = typeof req.query.added === 'string' ? Number(req.query.added) : 0;
   const added = Number.isFinite(addedRaw) && addedRaw > 0 ? Math.floor(addedRaw) : 0;
+  const coach = await findCoachById(db, coachId);
   res.status(200).send(
-    renderWeeklyTimes(typeRows.rows[0], await listWeeklySlots(db, typeId), kept, added, undefined, await weeklyPlaceFields(db, typeId)),
+    renderWeeklyTimes(
+      typeRows.rows[0],
+      await listWeeklySlots(db, typeId),
+      kept,
+      added,
+      undefined,
+      await weeklyPlaceFields(db, typeId),
+      coach ? coachHeaderIdentity(coach) : undefined,
+    ),
   );
 });
 
@@ -1585,12 +1596,13 @@ function renderWeeklyTimes(
   added = 0,
   error?: string,
   where: SafeHtml = raw(''),
+  headerCoach?: ReturnType<typeof coachHeaderIdentity>,
 ) {
   const typeLine = `${type.name} · ${formatTypeMeta(type.duration_min, type.capacity, type.price_cents)}`;
   const addedTimes = added === 1 ? 'time' : 'times';
   return page(
     'Weekly times',
-    html`${coachHeader('types')}
+    html`${coachHeader('types', headerCoach)}
       <p><a href="/app/session-types">Session types</a></p>
       <h1>Weekly times</h1>
       <p class="muted">${typeLine}. Sessions are created 8 weeks ahead and kept up to date. Existing bookings are never changed.</p>
@@ -1700,7 +1712,10 @@ coachRouter.post('/app/session-types/:id/generate-week', requireAuth, async (req
   const locationText = place.ok ? place.text : null;
   const current = await listWeeklySlots(db, typeId);
   const where = await weeklyPlaceFields(db, typeId);
-  const refuse = (message: string) => res.status(422).send(renderWeeklyTimes(typeRows.rows[0], current, 0, 0, message, where));
+  const coachRow = await findCoachById(db, coachId);
+  const headerCoach = coachRow ? coachHeaderIdentity(coachRow) : undefined;
+  const refuse = (message: string) =>
+    res.status(422).send(renderWeeklyTimes(typeRows.rows[0], current, 0, 0, message, where, headerCoach));
   if (!place.ok) {
     refuse(place.error);
     return;
@@ -1747,8 +1762,7 @@ coachRouter.post('/app/session-types/:id/generate-week', requireAuth, async (req
   }
 
   await createWeeklySlots(db, typeId, tz, slots, new Date());
-  const coach = await findCoachById(db, coachId);
-  if (coach) await notePublished(db, coach);
+  if (coachRow) await notePublished(db, coachRow);
   res.redirect(303, `/app/session-types/${typeId}/generate-week?added=${slots.length}`);
 });
 
@@ -1769,10 +1783,11 @@ coachRouter.get('/app/session-types/:id/slots/:slotId/remove', requireAuth, asyn
     return;
   }
   const slot = found.rows[0];
+  const coach = await findCoachById(db, coachId);
   res.status(200).send(
     page(
       'Remove weekly time',
-      html`${coachHeader('types')}
+      html`${coachHeader('types', coach ? coachHeaderIdentity(coach) : undefined)}
         <h1>Remove weekly time?</h1>
         <p>Stop running ${slot.name} on <strong>${slotLabel(slot)}${slot.location_text ? ` at ${slot.location_text}` : ''}</strong>?</p>
         <p class="muted">Upcoming sessions at this time with nobody booked are cancelled. Sessions that already have bookings stay on your schedule, and nobody is texted. Cancel those one at a time from the schedule if you need to.</p>
@@ -1833,7 +1848,7 @@ function renderSetupScreen(
   const submit = !draft ? 'Set it up' : questions.length > 0 ? 'Answer' : 'Update';
   return page(
     'Edit schedule',
-    html`${coachHeader('schedule')}
+    html`${coachHeader('schedule', coachHeaderIdentity(coach))}
       <h1>Edit schedule</h1>
       ${hasSchedule
         ? html`<p class="muted">Set it up adds to your current schedule. Tap Publish when the preview looks right.</p>`
@@ -1885,28 +1900,22 @@ const FINISH_CONNECTING_PAYMENTS = 'Finish connecting payments';
 const TEST_ONLY_PAYMENTS = 'This payment account takes test payments only, so clients cannot book paid sessions yet.';
 const PAYMENTS_SCREEN = '/app/payments';
 
-/** Schedule's line and link for a coach who cannot take payments yet. */
-function paymentsStepCard(step: PaymentsStep) {
-  if (step === 'test-only') {
-    return html`<div class="banner-warn">${TEST_ONLY_PAYMENTS}</div>
-      <a class="action" href="${PAYMENTS_SCREEN}">See payments</a>`;
-  }
-  return html`<div class="banner-warn">Clients can't book until payments are set up.</div>
-    <a class="action" href="${PAYMENTS_SCREEN}">${step === 'finish' ? FINISH_CONNECTING_PAYMENTS : CONNECT_PAYMENTS}</a>`;
+function coachHeaderIdentity(coach: CoachRow) {
+  return { name: coach.name, email: coach.email };
 }
 
 /** Top-of-schedule notice when parents cannot pay yet. */
 function renderPaymentsBanner(step: PaymentsStep) {
   if (step === 'test-only') {
-    return html`<div class="card payments-banner" role="status">
+    return html`<div class="payments-banner" role="status">
       <p><strong>Clients can't book yet</strong></p>
       <p class="muted">${TEST_ONLY_PAYMENTS}</p>
       <a class="action" href="${PAYMENTS_SCREEN}">See payments</a>
     </div>`;
   }
-  return html`<div class="card payments-banner" role="status">
+  return html`<div class="payments-banner" role="status">
     <p><strong>Clients can't book yet</strong></p>
-    <p class="muted">Clients can't book until payments are set up.</p>
+    <p class="muted">Finish connecting payments to open your booking page.</p>
     <a class="action" href="${PAYMENTS_SCREEN}">${step === 'finish' ? FINISH_CONNECTING_PAYMENTS : CONNECT_PAYMENTS}</a>
   </div>`;
 }
@@ -1924,8 +1933,8 @@ type PageLinkOpts = {
  * sharing it, or, until payments work, the next payments step. Money has
  * its own. */
 function renderPublicPageEditCard(coach: CoachRow, error?: string): SafeHtml {
-  return html`<details class="public-page-edit"${error ? raw(' open') : raw('')}>
-    <summary>Your booking page</summary>
+  return html`<details class="public-page-edit" id="public-page"${error ? raw(' open') : raw('')}>
+    <summary>Edit page description</summary>
     <p class="muted">Parents see this on ${coachPageUrl(coach.handle).replace(/^https?:\/\//, '')}.</p>
     <form method="post" action="/app/schedule/public-page">
       <label for="public_bio">What you teach and who it is for</label>
@@ -1939,36 +1948,31 @@ function renderPublicPageEditCard(coach: CoachRow, error?: string): SafeHtml {
 }
 
 function renderPageLinkCard(coach: CoachRow, opts: PageLinkOpts) {
-  const layout = opts.layout ?? 'card';
   const sharingOpen = opts.sharingOpen ?? true;
-  const paymentsInCard = opts.paymentsInCard ?? true;
   const link = coachPageUrl(coach.handle);
+  const linkLabel = link.replace(/^https?:\/\//, '');
   const share = `sms:?&body=${encodeURIComponent(`Book with me: ${link}`)}`;
-  const wrapClass = layout === 'compact' ? 'page-link page-link-compact' : 'card page-link';
   const copyBtn = sharingOpen
     ? html`<button type="button" class="ghost" onclick="${COPY_LINK_SCRIPT}">Copy link</button>`
     : html`<button type="button" class="ghost" disabled>Copy link</button>`;
   const shareCtrl = sharingOpen
-    ? html`<a class="action${opts.main === 'share' ? '' : ' ghost'}" href="${share}">Share your link</a>`
-    : html`<span class="action ghost" aria-disabled="true">Share your link</span>`;
-  const shareNote =
-    !sharingOpen && layout === 'compact'
-      ? html`<p class="muted page-link-share-note">${
-          opts.main === 'test-only' ? TEST_ONLY_PAYMENTS : "Clients can't book until payments are set up."
-        }</p>`
-      : raw('');
-  return html`<div class="${wrapClass}">
-    ${opts.justPublished
-      ? html`<p><strong>You're live.</strong> Clients book at ${link.replace(/^https?:\/\//, '')}</p>`
-      : raw('')}
-    <label for="page-link">Your page</label>
-    <input id="page-link" type="text" readonly value="${link}" onfocus="this.select()" />
+    ? html`<a class="action ghost" href="${share}">Share</a>`
+    : html`<span class="action ghost" aria-disabled="true">Share</span>`;
+  const shareNote = !sharingOpen
+    ? html`<p class="muted page-link-share-note">${
+        opts.main === 'test-only' ? TEST_ONLY_PAYMENTS : 'Available once payments are connected.'
+      }</p>`
+    : raw('');
+  return html`<div class="card page-link">
+    ${opts.justPublished ? html`<p><strong>You're live.</strong> Clients book at ${linkLabel}</p>` : raw('')}
+    <h2 class="schedule-card-title">Your booking page</h2>
+    <p class="page-link-url">${linkLabel}</p>
+    <input id="page-link" class="page-link-copy-src" type="text" readonly value="${link}" tabindex="-1" aria-hidden="true" />
     <div class="btn-row">
       ${copyBtn}
       ${shareCtrl}
     </div>
     ${shareNote}
-    ${paymentsInCard && opts.main !== 'share' && opts.main !== 'none' ? paymentsStepCard(opts.main) : raw('')}
   </div>`;
 }
 
@@ -1988,12 +1992,17 @@ function renderScheduleSession(s: ScheduleSessionRow): SafeHtml {
   const booked = Number(s.booked);
   const holding = Number(s.holding);
   return html`<a class="card session-card" href="/app/sessions/${s.id}">
-    <div class="meta">
-      <span class="session-when">${formatTimeRange(s.starts_at_utc, s.duration_min, s.tz)}</span>
-      <span class="spots">${spotsBookedLabel(booked, s.capacity, holding)}</span>
+    <div class="session-card-row">
+      <div class="session-card-main">
+        <span class="session-when">${formatTimeRange(s.starts_at_utc, s.duration_min, s.tz)}</span>
+        <strong>${s.name}</strong>
+        <p class="session-price">${schedulePriceLabel(s.price_cents, s.capacity)}</p>
+      </div>
+      <div class="session-card-aside">
+        <span class="spots-pill">${spotsBookedLabel(booked, s.capacity, holding)}</span>
+        <span class="session-chevron" aria-hidden="true">›</span>
+      </div>
     </div>
-    <strong>${s.name}</strong>
-    <p class="session-price">${formatCoachDollars(s.price_cents)}</p>
   </a>`;
 }
 
@@ -2043,7 +2052,7 @@ coachRouter.post('/app/schedule/public-page', requireAuth, async (req, res) => {
     res.status(422).send(
       page(
         'Schedule',
-        html`${coachHeader('schedule')}
+        html`${coachHeader('schedule', coachHeaderIdentity(coach))}
           <h1>Coming up</h1>
           ${renderPublicPageEditCard(coach, 'Keep the description shorter.')}`,
       ),
@@ -2080,9 +2089,7 @@ coachRouter.get('/app/schedule', requireAuth, async (req, res) => {
   const live = renderPageLinkCard(coach, {
     main: sharingOpen ? 'share' : paymentsStepNow!,
     justPublished: req.query.published === '1',
-    layout: 'compact',
     sharingOpen,
-    paymentsInCard: false,
   });
   const askCard = renderAskCard(await pendingAskForCoach(db, coachId));
   const cascadeCards = renderRunningCascades(await runningCascadesForCoach(db, coachId));
@@ -2124,9 +2131,9 @@ coachRouter.get('/app/schedule', requireAuth, async (req, res) => {
     page(
       'Schedule',
       html`<div class="screen-main">
-          ${coachHeader('schedule')}
-          <h1>${weekLabel}</h1>
+          ${coachHeader('schedule', coachHeaderIdentity(coach))}
           ${paymentsBanner}
+          <h1>${weekLabel}</h1>
           ${req.query.published === '1' ? await ownPlacesNote(db, coachId) : raw('')}
           ${askCard}
           ${cascadeCards}
@@ -2150,8 +2157,8 @@ coachRouter.get('/app/schedule', requireAuth, async (req, res) => {
           ${weekOffset === 0
             ? html`<p><a class="action ghost" href="/app/schedule?week=1">Show next week</a></p>`
             : html`<p><a class="action ghost" href="/app/schedule">Back to this week</a></p>`}
-          ${calendar}
           ${live}
+          ${calendar}
           ${renderPublicPageEditCard(coach)}
           ${phoneCard}
           ${emailCard}
@@ -2296,7 +2303,7 @@ function renderConfirmEmailCard(coach: CoachRow, state: string) {
   const notice = Object.hasOwn(EMAIL_NOTICES, state) ? EMAIL_NOTICES[state] : null;
   if (state === 'sent' || state === 'wrong' || state === 'slow') {
     return html`<div class="card">
-      <h2>Also sign in with your email.</h2>
+      <h2 class="schedule-card-title">Also sign in with your email</h2>
       <p>We emailed a code to ${coach.email}.</p>
       <form method="post" action="/app/email/verify">
         <label for="email-code">Code</label>
@@ -2307,11 +2314,13 @@ function renderConfirmEmailCard(coach: CoachRow, state: string) {
     </div>`;
   }
   return html`<div class="card">
-    <h2>Also sign in with your email.</h2>
-    <p class="muted">Confirm ${coach.email} with a code to use it as a second way in.</p>
-    <form method="post" action="/app/email">
-      <button type="submit" class="ghost">Email me a code</button>
-    </form>
+    <h2 class="schedule-card-title">Also sign in with your email</h2>
+    <div class="email-signin-row">
+      <p class="muted">Confirm ${coach.email} with a code to use it as a second way in.</p>
+      <form method="post" action="/app/email">
+        <button type="submit" class="ghost">Email me a code</button>
+      </form>
+    </div>
     ${notice ? html`<p class="error">${notice}</p>` : raw('')}
   </div>`;
 }
@@ -2593,11 +2602,12 @@ coachRouter.get('/app/sessions/:id', requireAuth, async (req, res) => {
       ? await checkRefund(db, coachId, { bookingId: confirmId })
       : null;
   const notice = refundNotice(req.query.notice);
+  const coach = await findCoachById(db, coachId);
 
   res.status(200).send(
     page(
       session.name,
-      html`${coachHeader('schedule')}
+      html`${coachHeader('schedule', coach ? coachHeaderIdentity(coach) : undefined)}
         <h1>${session.name}</h1>
         <p class="muted">${formatLocal(session.starts_at_utc, session.tz)}</p>
         ${notice ? html`<div class="card"><p>${notice}</p></div>` : raw('')}
@@ -2995,10 +3005,11 @@ coachRouter.get('/app/sessions/:id/cancel', requireAuth, async (req, res) => {
   const preview = await previewSessionCancel(db, sessionId);
   const when = formatLocal(session.starts_at_utc, session.tz);
   const untextable = preview.total - preview.textable;
+  const coach = await findCoachById(db, coachId);
   res.status(200).send(
     page(
       'Cancel session',
-      html`${coachHeader('schedule')}
+      html`${coachHeader('schedule', coach ? coachHeaderIdentity(coach) : undefined)}
         <h1>Cancel session</h1>
         <p>Cancel ${when}? ${preview.textable} ${preview.textable === 1 ? 'athlete' : 'athletes'} will get a text.</p>
         ${untextable > 0
@@ -3060,11 +3071,12 @@ coachRouter.get('/app/roster', requireAuth, async (_req, res) => {
     if (await hasActiveConsent(db, m.phone)) consented.add(m.phone);
     else optInLinks.set(m.id, await rosterOptInLink(db, m.id));
   }
+  const coach = await findCoachById(db, coachId);
 
   res.status(200).send(
     page(
       'Roster',
-      html`${coachHeader('roster')}
+      html`${coachHeader('roster', coach ? coachHeaderIdentity(coach) : undefined)}
         <h1>Overflow roster</h1>
         ${members.length === 0
           ? html`<p class="muted">No roster members yet.</p>`
@@ -3343,7 +3355,7 @@ async function renderPaymentsPage(
   res.status(opts.status ?? 200).send(
     page(
       'Payments',
-      html`${coachHeader('payments')}
+      html`${coachHeader('payments', coachHeaderIdentity(coach))}
         <h1>Payments</h1>
         ${confirm ? renderRefundConfirm(confirm, { action: '/app/payments/refund', keepHref: PAYMENTS_SCREEN, hidden: { target: confirmTarget } }) : raw('')}
         <h2>This week</h2>

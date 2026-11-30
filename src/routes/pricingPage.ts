@@ -1,4 +1,5 @@
 import type { Request, Response, Router } from 'express';
+import { findCoachById } from '../domain/auth.js';
 import { getDb } from '../db/client.js';
 import { coachHeader, html, page, raw, SESSION_CREDITS_EXPLANATION, type SafeHtml } from '../lib/html.js';
 import { formatCoachDollars } from '../lib/time.js';
@@ -348,6 +349,8 @@ function renderPolicySection(policy: BookingPolicy, contactChannel: ClientContac
 
 async function renderPricingPage(coachId: number, state: PricingViewState = {}): Promise<string> {
   const db = getDb();
+  const coach = await findCoachById(db, coachId);
+  const headerCoach = coach ? { name: coach.name, email: coach.email } : undefined;
   const packagesList = await getPackagesForCoach(db, coachId);
   const plansList = await getPlansForCoach(db, coachId);
   const policy = await getBookingPolicy(db, coachId);
@@ -422,7 +425,7 @@ async function renderPricingPage(coachId: number, state: PricingViewState = {}):
 
   return page(
     'Pricing',
-    html`${coachHeader('pricing')}
+    html`${coachHeader('pricing', headerCoach)}
       <h1>Pricing & credits</h1>
       <p class="muted">${SESSION_CREDITS_EXPLANATION}</p>
       <h2>Session packages</h2>
