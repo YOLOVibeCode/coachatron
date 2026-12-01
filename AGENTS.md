@@ -26,6 +26,11 @@ Fill these in as the project gains them, and keep them true:
 | Dev | `npm run dev` |
 | Eval voice setup (calls the live model; run on purpose only) | `LITELLM_API_KEY=... npm run eval:setup` |
 
+`npm test` runs four test files at a time (`--test-concurrency=4`). Run tests
+through it. Node's default is one worker per core, and three agents testing at
+once filled every core and 44 GB of a 16-core Mac. If you run several test
+files by hand, pass the same flag; do not raise it.
+
 ## Testing texts end to end
 
 Coachatron's number (`+1 833-364-5083`) cannot text itself, so the round trip needs a

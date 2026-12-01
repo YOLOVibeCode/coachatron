@@ -52,6 +52,8 @@ test('an expired sign-in code shows the expired message', async () => {
   });
 });
 
+const OPERATOR = 'Coachatron is operated by <a href="https://noctusoft.com">Noctusoft, Inc.</a>';
+
 test('coach app pages include Contact in the footer', async () => {
   const db = await freshDb();
   await createCoach(db, { phone: '+15550008888', email: 'footer@example.com', name: 'Footer', tz: 'America/Chicago' });
@@ -60,6 +62,20 @@ test('coach app pages include Contact in the footer', async () => {
     for (const path of ['/app/schedule', '/app/session-types', '/app/pricing', '/app/roster', '/app/payments']) {
       const html = await (await fetch(`${base}${path}`, { headers: { cookie } })).text();
       assert.match(html, /mailto:support@coachatron\.com">Contact</, path);
+    }
+  });
+});
+
+test('coach app pages name the operator in the footer without a bare URL', async () => {
+  const db = await freshDb();
+  await createCoach(db, { phone: '+15550009999', email: 'op@example.com', name: 'Operator', tz: 'America/Chicago' });
+  const cookie = `cx_session=${await createCoachSession(db, (await db.query<{ id: number }>('select id from coach limit 1')).rows[0].id)}`;
+  await withServer(async (base) => {
+    for (const path of ['/app/schedule', '/app/session-types', '/app/pricing', '/app/roster', '/app/payments']) {
+      const html = await (await fetch(`${base}${path}`, { headers: { cookie } })).text();
+      const footer = html.slice(html.lastIndexOf('<footer class="site-footer">'));
+      assert.ok(footer.includes(OPERATOR), path);
+      assert.doesNotMatch(footer, /(?<!href=")https:\/\/noctusoft\.com/, path);
     }
   });
 });

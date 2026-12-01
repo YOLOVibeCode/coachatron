@@ -62,6 +62,9 @@ export default defineRailway((ctx) => {
       // production only: the relay routes texts to this number to coachatron.com.
       COACHATRON_SMS_NUMBER: preserve(),
       COACH_INVITES: preserve(),
+      COACH_INVITE_LIMIT: preserve(),
+      COACH_INVITE_LINKS: preserve(),
+      COACH_INVITE_BY_TEXT: preserve(),
       DATABASE_URL: preserve(),
       LITELLM_API_KEY: preserve(),
       LITELLM_BASE: preserve(),
