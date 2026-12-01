@@ -1268,6 +1268,118 @@ test('when the fee record cannot be written the payment still books, and the tic
   });
 });
 
+test('the tick settles a payment as its event would have: one the event named only by its order, and in production one made with test money, give nothing when the record is written later', async (t) => {
+  quiet(t);
+  await scene(CREDIT, async (s) => {
+    const { db, base } = s;
+    const dana = await inviting(s, 'Dana Lopez');
+    const riley = await invitedBy(s, dana, 'Riley Park');
+    const refuse = refusable(db);
+    // A payment known only by its order ref, whose fee record could not be
+    // written when its event arrived.
+    const key = await startBooking(base, riley);
+    const userId = buyerFromLocation(await tap(base, riley, key));
+    refuse(/payment_fee/);
+    const paid = await postStorePaid(base, { userId, amountCents: 6000, paymentId: null, orderId: 'ns_ord_repaironly0001', eventId: 'rel_evt_repair_only_order', sellerKey: riley.coach.handle });
+    refuse(null);
+    assert.equal(paid.status, 200);
+    assert.deepEqual([(await bookingByKey(db, key)).status, (await bookingByKey(db, key)).charge_id], ['booked', 'ns_ord_repaironly0001']);
+    assert.equal(await paymentFee(db, 'ns_ord_repaironly0001'), null);
+    const kept = await db.query("select from_payment_id, mode from payment_receipt where payment_ref = 'ns_ord_repaironly0001'");
+    assert.deepEqual(kept.rows, [{ from_payment_id: false, mode: 'test' }], 'what the event said is kept with the receipt');
+    // The tick writes the record as the event would have: the payment was
+    // not named by a payment ref of its own, so no refund could ever find
+    // it, and it gives nothing.
+    assert.equal(await repairPaymentFees(db, new Date()), 1);
+    const fee = await paymentFee(db, 'ns_ord_repaironly0001');
+    assert.deepEqual([fee?.fee_cents, fee?.fee_source, fee?.from_payment_id, fee?.credit_decided_at === null], [300, 'rate', false, false]);
+    assert.deepEqual(await given(db), []);
+    // One named by a payment ref, repaired the same way, gives: it was the
+    // naming and nothing else.
+    refuse(/payment_fee/);
+    await pay(s, riley, 'ns_pay_repair_named');
+    refuse(null);
+    assert.equal(await repairPaymentFees(db, new Date()), 1);
+    assert.equal((await paymentFee(db, 'ns_pay_repair_named'))?.from_payment_id, true);
+    assert.deepEqual(await given(db), [[dana.coach.id, riley.coach.id, 'ns_pay_repair_named', 300, 60]]);
+  });
+
+  // In production, where test payments are being taken for a while.
+  await scene({ ...CREDIT_IN_PRODUCTION, ALLOW_TEST_PAYMENTS: '1' }, async (s) => {
+    const { db } = s;
+    s.relay.sellerMode = 'live';
+    const dana = await inviting(s, 'Dana Lopez', { live: true });
+    const riley = await invitedBy(s, dana, 'Riley Park', { live: true });
+    const refuse = refusable(db);
+    refuse(/payment_fee/);
+    const test = await pay(s, riley, 'ns_pay_repair_test_money', { mode: 'test' });
+    const live = await pay(s, riley, 'ns_pay_repair_live_money', { mode: 'live' });
+    refuse(null);
+    assert.equal((await bookingByKey(db, test.key)).status, 'booked');
+    assert.equal((await bookingByKey(db, live.key)).status, 'booked');
+    assert.equal(await repairPaymentFees(db, new Date()), 2);
+    assert.deepEqual([(await paymentFee(db, 'ns_pay_repair_test_money'))?.fee_cents, (await paymentFee(db, 'ns_pay_repair_test_money'))?.live], [300, false]);
+    assert.deepEqual([(await paymentFee(db, 'ns_pay_repair_live_money'))?.fee_cents, (await paymentFee(db, 'ns_pay_repair_live_money'))?.live], [300, true]);
+    const rows = await creditRows(db, 'invite');
+    assert.deepEqual(rows.map((r) => [r.coach_id, r.payment_ref, r.amount_cents, r.live]), [[dana.coach.id, 'ns_pay_repair_live_money', 60, true]], 'only the live one');
+  });
+});
+
+test('a second row for one payment, or a second welcome for one coach, is refused quietly: nothing fails, and nothing is given twice', async (t) => {
+  const logged = quiet(t);
+  await scene({ ...CREDIT, ...SLACK }, async (s) => {
+    const { db, base, alerts } = s;
+    const dana = await inviting(s, 'Dana Lopez');
+    const riley = await invitedBy(s, dana, 'Riley Park');
+    const one = [[dana.coach.id, riley.coach.id, 'ns_pay_guarded', 300, 60]];
+
+    // Asked twice in one transaction to give for the same payment: one row,
+    // and the transaction goes on.
+    const recorded = { ...facts(riley, 'ns_pay_guarded', 6000), feeCents: 300, feeSource: 'rate' as const };
+    await inTransaction(db, async (tx) => {
+      await giveInviteCredit(tx, recorded, new Date());
+      await giveInviteCredit(tx, recorded, new Date());
+      // Still usable: a statement that failed would have ended it.
+      assert.equal((await tx.query('select 1 from fee_credit where payment_ref = $1', ['ns_pay_guarded'])).rows.length, 1);
+    });
+    assert.deepEqual(await given(db), one);
+
+    // A payment that gave, whose fee record is then lost (taken out by
+    // hand here): the tick writes the record again, the row it would give
+    // is already there, and nothing fails or is given twice.
+    const paid = await pay(s, riley, 'ns_pay_record_lost');
+    assert.equal((await bookingByKey(db, paid.key)).status, 'booked');
+    const two = [...one, [dana.coach.id, riley.coach.id, 'ns_pay_record_lost', 300, 60]];
+    assert.deepEqual(await given(db), two);
+    await db.query("delete from payment_fee where payment_ref = 'ns_pay_record_lost'");
+    assert.equal(await repairPaymentFees(db, new Date()), 1);
+    assert.deepEqual([(await paymentFee(db, 'ns_pay_record_lost'))?.fee_cents, (await paymentFee(db, 'ns_pay_record_lost'))?.fee_source], [300, 'rate'], 'the record is written again');
+    assert.deepEqual(await given(db), two, 'and the payment has given once');
+    assert.equal(await repairPaymentFees(db, new Date()), 0, 'the tick is done with it');
+    await alertsSettled();
+    assert.deepEqual(alerts, [], 'no alert');
+    assert.deepEqual(logged().filter((line) => line.includes('payment-fee')), [], 'and nothing failed');
+
+    // A coach who was told, whose row is set back to unanswered (by hand
+    // here): the card asks again, and OK is recorded again with the welcome
+    // they already hold. One welcome, and no error.
+    await db.query('update coach_inviter set notice_version = null, notice_at = null where coach_id = $1', [riley.coach.id]);
+    const cookie = await coachCookie(db, riley.coach.id);
+    assert.ok(cardOn(await getPage(base, '/app/payments', cookie)), 'the card asks again');
+    const ok = await postForm(base, '/app/payments/invite-notice', cookie, { answer: 'ok' });
+    assert.deepEqual([ok.status, ok.headers.get('location')], [303, '/app/payments']);
+    assert.deepEqual(await toldRow(db, riley.coach.id), { inviter_id: dana.coach.id, level: 1, notice_version: 'v1', told: true, ended: false });
+    assert.equal((await creditRows(db, 'welcome')).filter((r) => r.coach_id === riley.coach.id).length, 1);
+    // The same at sign-up, under the lock.
+    await db.query('update coach_inviter set notice_version = null, notice_at = null where coach_id = $1', [riley.coach.id]);
+    await inTransaction(db, async (tx) => {
+      await tellAtSignUp(tx, riley.coach.id, dana.coach.id, 'long', new Date());
+      assert.equal((await tx.query('select 1 from coach_inviter where coach_id = $1 and notice_at is not null', [riley.coach.id])).rows.length, 1);
+    });
+    assert.equal((await creditRows(db, 'welcome')).filter((r) => r.coach_id === riley.coach.id).length, 1);
+  });
+});
+
 // ---- Telling the invited coach, and the welcome ----
 
 /** The welcome a coach holds, as the ledger has it, or null. */
@@ -1782,6 +1894,72 @@ test('the card on Payments: only for a coach who joined before fees could change
   });
 });
 
+test('the times kept are when it happened: when a coach was told, when they said no, and when their welcome was given', async () => {
+  await scene(CREDIT, async (s) => {
+    const { db, base } = s;
+    const dana = await inviting(s, 'Dana Lopez');
+    const at = (day: number) => new Date(Date.UTC(2026, 10, day, 12, 34, 56, 789));
+    const iso = (value: string | Date | null | undefined) => (value === null || value === undefined ? null : new Date(value).toISOString());
+    const times = async (coachId: number) => {
+      const row = (await db.query<{ notice_at: string | Date | null; ended_at: string | Date | null }>('select notice_at, ended_at from coach_inviter where coach_id = $1', [coachId])).rows[0];
+      const welcome = (await creditRows(db, 'welcome')).find((r) => r.coach_id === coachId);
+      return { told: iso(row.notice_at), ended: iso(row.ended_at), welcomeFrom: iso(welcome?.usable_at), welcomeWritten: iso(welcome?.created_at) };
+    };
+    let n = 0;
+    const signUp = (shown: NoticeShown | null, when: Date) => {
+      n += 1;
+      return createCoach(db, { phone: null, email: `timed${n}@example.com`, name: `Timed Coach ${n}`, tz: TZ, invite: { inviterId: dana.coach.id, shown } }, when);
+    };
+
+    // Told at sign-up, while a place is free: told then, and the welcome
+    // is written and can be used from that moment.
+    const riley = await signUp('long', at(3));
+    assert.deepEqual(await times(riley.id), { told: at(3).toISOString(), ended: null, welcomeFrom: at(3).toISOString(), welcomeWritten: at(3).toISOString() });
+    assert.equal(await usable(db, riley.id, new Date(at(3).getTime() - 1)), 0);
+    assert.equal(await usable(db, riley.id, at(3)), 1000, 'usable at once');
+    // Shown the short notice: no time told, since they were not told about
+    // the inviting coach's fee, and the welcome from when they signed up.
+    const casey = await signUp('short', at(4));
+    assert.deepEqual(await times(casey.id), { told: null, ended: null, welcomeFrom: at(4).toISOString(), welcomeWritten: at(4).toISOString() });
+
+    // Joined before, and answered the card later.
+    let devon!: CoachRow;
+    let emery!: CoachRow;
+    let finley!: CoachRow;
+    await withEnv(ON, async () => {
+      devon = await signUp(null, at(5));
+      emery = await signUp(null, at(5));
+      finley = await signUp(null, at(5));
+    });
+    const unanswered = { told: null, ended: null, welcomeFrom: null, welcomeWritten: null };
+    assert.deepEqual(await times(devon.id), unanswered);
+    await answerInviteNotice(db, devon.id, 'ok', at(6));
+    assert.deepEqual(await times(devon.id), { told: at(6).toISOString(), ended: null, welcomeFrom: at(6).toISOString(), welcomeWritten: at(6).toISOString() });
+    await answerInviteNotice(db, emery.id, 'no', at(7));
+    assert.deepEqual(await times(emery.id), { ...unanswered, ended: at(7).toISOString() });
+    // Answered again, neither time moves.
+    await answerInviteNotice(db, devon.id, 'ok', at(8));
+    await answerInviteNotice(db, devon.id, 'no', at(8));
+    await answerInviteNotice(db, emery.id, 'no', at(8));
+    await answerInviteNotice(db, emery.id, 'ok', at(8));
+    assert.equal((await times(devon.id)).told, at(6).toISOString());
+    assert.deepEqual(await times(emery.id), { ...unanswered, ended: at(7).toISOString() });
+
+    // From the screens the time is now: the card's button, and a sign-up form.
+    const within = (value: string | null, from: number) => value !== null && new Date(value).getTime() >= from - 1000 && new Date(value).getTime() <= Date.now() + 1000;
+    let from = Date.now();
+    await postForm(base, '/app/payments/invite-notice', await coachCookie(db, finley.id), { answer: 'ok' });
+    const answered = await times(finley.id);
+    assert.ok(within(answered.told, from) && within(answered.welcomeFrom, from) && within(answered.welcomeWritten, from), JSON.stringify(answered));
+    from = Date.now();
+    const opened = await openProfileForm(s, holding(dana.code), 'Gray Nolan');
+    assert.equal((await opened.send()).status, 303);
+    const signedUp = await times(await coachNamed(db, 'Gray Nolan'));
+    assert.ok(within(signedUp.told, from) && within(signedUp.welcomeFrom, from) && within(signedUp.welcomeWritten, from), JSON.stringify(signedUp));
+    assert.equal(signedUp.ended, null);
+  });
+});
+
 // ---- The block on Payments ----
 
 test('the block once an invite can lower a fee: how it lowers it, five rules, and the names of the coaches who joined in two lists', async () => {
@@ -1887,6 +2065,56 @@ test('the block once an invite can lower a fee: how it lowers it, five rules, an
       visible(await blockOn(base, cookie, '?invite=turned-off')),
       TITLE + INTRO_OPEN + LOWER_FEE + FIVE_RULES + 'Get your invite link Joined with your link: Riley Park, Finley Brooks, Casey Reed, Emery Vance.',
     );
+  });
+});
+
+test('once an invite can lower a fee, a name is cleaned wherever one coach reads another: in both notices, on the card and in both lists of names', async () => {
+  await scene(CREDIT, async (s) => {
+    const { db, base } = s;
+    // Names that carry a phone number and a web or email address.
+    const dana = await inviting(s, 'Dana 512-555-0142 Lopez www.example.com');
+    const danaCookie = await coachCookie(db, dana.coach.id);
+    let riley!: SeededSession;
+    await withEnv(ON, async () => {
+      riley = await invitedBy(s, dana, 'Riley 512 555 0143 Park riley@example.com');
+    });
+    await invitedBy(s, dana, 'Casey Reed https://example.com/casey +1 (512) 555-0144');
+    const carried = /512|555|014\d|example|www|https|riley@/i;
+
+    // The card says the inviting coach's name three times, cleaned each time.
+    const card = cardOn(await getPage(base, '/app/payments', await coachCookie(db, riley.coach.id)));
+    assert.ok(card);
+    assert.equal(visible(card), `${cardWords('Dana Lopez')} OK No thanks`);
+    assert.equal(card.match(/Dana Lopez/g)?.length, 3);
+    assert.doesNotMatch(card, carried);
+
+    // Both lists of names in the block.
+    const block = await blockOn(base, danaCookie);
+    assert.match(block, /<p>Joined with your link: Casey Reed\.<\/p>\s*<p>Joined before fees could change: Riley Park\.<\/p>/);
+    // What a person reads in the block: the link's own address is in a box, not in the words.
+    assert.doesNotMatch(visible(block), carried);
+    // And once the coach who joined before has answered, the one list.
+    await answerInviteNotice(db, riley.coach.id, 'ok', new Date());
+    const one = await blockOn(base, danaCookie);
+    assert.match(one, /<p>Joined with your link: Riley Park, Casey Reed\.<\/p>/);
+    assert.doesNotMatch(visible(one), carried);
+
+    // The long notice says it four times, on sign-in and on a form that
+    // makes the account.
+    const invited = holding(dana.code);
+    for (const page of [await pageAt(base, '/signin', invited), (await openProfileForm(s, invited, 'Emery Vance')).page]) {
+      const notice = noticeOn(page);
+      assert.ok(notice);
+      assert.equal(visible(notice), `${longNotice('Dana Lopez')} Sign up without this invite`);
+      assert.equal(notice.match(/Dana Lopez/g)?.length, 4);
+      assert.doesNotMatch(notice, carried);
+    }
+    // The short notice says it once.
+    await joinTold(db, dana.coach.id, INVITE_COUNTED_MAX);
+    const short = noticeOn(await pageAt(base, '/signin', invited));
+    assert.ok(short);
+    assert.equal(visible(short), `${shortNotice('Dana Lopez')} Sign up without this invite`);
+    assert.doesNotMatch(short, carried);
   });
 });
 
