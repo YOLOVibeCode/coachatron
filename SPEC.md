@@ -590,6 +590,68 @@ relay's buy link names one open amount with no quantity, so several
 children's drop-ins are one charge of the price for each, and a package or
 pack is offered only when it covers every child.)*
 
+### 9.6 Coach invites
+
+*(Added 2026-11-30 on the owner's decision.)* A coach with connected payments
+can get an invite link on the Payments screen and send it themselves to a
+coach they know. The link lets a new coach sign up while sign-up is
+invite-only (`COACH_INVITES`), 5 per coach by default (`COACH_INVITE_LIMIT`),
+and records who invited whom. It is behind a switch, `COACH_INVITE_LINKS`:
+unset, the link's address is not found and no coach sees anything new.
+
+- **Where.** The "Invite a coach to Coachatron" block on Payments (screen 7,
+  Money in §8.1) makes the link, `coachatron.com/i/<code>`, replaces it, and
+  turns it off; a link that was replaced or turned off stops working at
+  once. Opening a link goes on to Sign in (screen 1), which says who invited
+  them. No new product screen: `/i/<code>/send` is the link's handoff, not a
+  thirteenth screen.
+- **Who.** A coach can get or replace a link once clients can pay them
+  (`coach_payments.charges_enabled`), whether their payment account is a
+  test or a live one. A coach who holds a link keeps seeing it and can turn
+  it off when clients cannot pay them for now; the link keeps working until
+  they do.
+- **One level only.** A link records the coach it brought in and nothing
+  beyond that: a database check pins `coach_inviter.level` to 1.
+- **Coachatron sends nothing to the invited coach.** No text or email goes
+  out from the Coachatron number because a coach was invited. The Payments
+  block is unchanged: it writes no message and takes no other person's
+  number. Behind `COACH_INVITE_BY_TEXT=on`, and only while invite links are
+  on, a coach who texts `refer` or `invite` gets one reply with a link that
+  opens *their own* Messages with the invite written (a pre-written,
+  pre-addressed `sms:` handoff; the other number rides after `#` so the
+  server never sees it). Unset, those texts are handled as they are today
+  and `/i/:code/send` is not found. Decision of 2026-11-30: the owner
+  lifted "composes nothing" for this path; the switch stays off until the
+  attorney answers the Washington CEMA question.
+- **The limit.** Only a sign-up the link is what let in counts toward the 5;
+  a coach who is on the list, or who signs up while sign-up is open to
+  everyone, is not counted. Only a phone or an email the person has proved
+  puts them on the list: one they typed at sign-up and never proved does
+  not. With `COACH_INVITE_LIMIT=0` no link lets anyone in. Two sign-ups at
+  once cannot both take the last place.
+- **What each coach sees.** The new coach sees the name of the coach who
+  invited them, and that coach sees the names of the coaches who joined with
+  their link. While sign-up is open to everyone, a coach can sign up without
+  the invite. Who invited whom is recorded for a sign-up whose forms named
+  the inviting coach, counted or not, and for no other: a link that cannot
+  let in more coaches names nobody, so a coach on the list who still carries
+  it signs up as if without it.
+- **A text from an unknown number is unchanged.** While sign-up is
+  invite-only it still gets the invite-only reply and no start link, so a
+  coach who was invited signs up from the link.
+- **Limits.** Links opened are limited per client address. While sign-up is
+  invite-only, a sign-in code for a person who has no account and is not on
+  the list is sent only with a link that can still let someone in, and
+  counts for the inviting coach (10 an hour, 20 a day). That holds at every
+  step of sign-up that sends a code (asking for one, adding a mobile,
+  linking to an account a coach already has) and is decided from the list,
+  so leaving the link out of a request, replacing the link, turning it off
+  or unsetting the switch stops the codes at once. A link that reached the
+  wrong hands therefore cannot use up the app-wide ceiling on texts to
+  people who are not signed in (`docs/PLATFORM.md` §4.5).
+- **Not built yet.** A later change will lower Coachatron's fee for the
+  inviting coach.
+
 ---
 
 ## 10. Messaging
@@ -634,7 +696,11 @@ gave, with the amount, what it was for, and the manage link.)*
 ask (§7.3). Anything else gets a single reply pointing at the web link.
 *(Updated 2026-11-03: an inbound text or status callback is acted on only
 when the relay confirms Twilio's own signature checked out; anything else
-changes nothing. `docs/PLATFORM.md` §3.)*
+changes nothing. `docs/PLATFORM.md` §3. Updated 2026-12-01: a reply that
+fails on the send path (the relay is down or at its limit) still reaches a
+coach as TwiML when it is a question or the result of a Y or N; "I didn't
+catch that" does not, so it cannot loop. A picture with no words from a
+coach gets a one-line answer.)*
 
 In Slice 2 this grows into **natural-language control** — the coach runs the
 business by texting in plain English. Intent extraction goes through one
@@ -713,14 +779,15 @@ message_log(id, to_phone, template, body, provider_id, sent_at, status)
 `credit.contact_phone` is the join key for a buyer, by design (§9.2). Normalize
 to E.164 on write.
 
-*(Numbers 0033–0044 are Slice 2, §8.2: 0033 refund policy, 0034 locations,
+*(Numbers 0033–0045 are Slice 2, §8.2: 0033 refund policy, 0034 locations,
 0035 my-sessions link, 0036 assistant pay, 0037 calendar feed, 0038 payment
 receipt, 0039 setup draft warnings, 0040 texts consent prompt dismissed, 0041 one active
 session type name per coach, 0042 client contact channel on the public page,
 0043 coach public bio and sessions place, 0044 session listing note and
-hide-from-public.)*
+hide-from-public, 0045 the text assistant's review link. 0046 is coach
+invite links, §9.6.)*
 
-Added since the sketch (migrations 0013–0044): `request_limit` (fixed-window
+Added since the sketch (migrations 0013–0046): `request_limit` (fixed-window
 counts per client address, phone, or email) and `otp_code.attempts`;
 `coach.email_verified_at`; `coach_payments` (whether the coach can take
 charges, and the payment texts owed) and `payments_link`;
@@ -756,6 +823,9 @@ link: the booking, the session it left and the one it joined), and 0032
 `message_log.inbound_reply` (the start link that answers a text from a
 number we do not know, counted in its own app-wide budget, apart from the
 web forms' visitor ceiling).
+Migration 0046 adds `coach_invite` (a coach's invite link: one row per
+coach, kept when the link is replaced or turned off) and `coach_inviter`
+(who invited whom, with a check that pins `level` to 1) (§9.6).
 
 Two column names predate the move to Stripe and were kept: `square_merchant_id`
 is unused (a coach reaches their Stripe account through

@@ -3,6 +3,10 @@ export interface RelayFetchOptions {
   appEnv?: boolean;
 }
 
+/** How long a text or email send waits for the relay. A hung relay used to
+ * hang the inbound webhook and the tick. */
+export const RELAY_SEND_TIMEOUT_MS = 8_000;
+
 function relayBaseUrl(): string {
   return (process.env.RELAY_BASE_URL ?? 'http://localhost:4000').replace(/\/$/, '');
 }

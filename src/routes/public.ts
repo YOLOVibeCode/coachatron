@@ -93,6 +93,7 @@ import { cancelRefundState, cancelUnderPolicy, inTimeCancel, type CancelRefundSt
 import { cancelRefundNote, checkoutCancelLine, inTimeCancelNote } from './cancelRefund.js';
 import {
   BOOKING_HOLD_MINUTES,
+  coachInviteStage,
   OTP_DAILY_MAX_PER_CONTACT,
   SMS_BRAND,
   SMS_OPT_IN_CONFIRMATION,
@@ -261,6 +262,14 @@ function consentMeta(req: Request, source: string): { ip: string | null; userAge
   };
 }
 
+/** On the Privacy Policy only while coach invite links are on (SPEC.md
+ * §9.6): what is kept when a coach signs up with another coach's link, and
+ * who sees what. */
+const INVITES_BETWEEN_COACHES = html`<h2>Invites between coaches</h2>
+        <p>
+          A coach can invite another coach with a link. When someone signs up with it, Coachatron keeps a record of which coach invited them, and the coach who invited them sees their name. Coachatron does not text or email anyone because a coach invited them, and no screen takes another person's phone number or email for an invite. When sign-up is open to everyone, a coach can sign up without the invite.
+        </p>`;
+
 publicRouter.get('/privacy', (_req, res) => {
   res.status(200).send(
     page(
@@ -273,7 +282,8 @@ publicRouter.get('/privacy', (_req, res) => {
         </p>
         <p>
           We do not share, sell, or provide your mobile phone number or SMS opt-in data to third parties or affiliates for marketing or promotional purposes.
-        </p>`,
+        </p>
+        ${coachInviteStage() === 'off' ? raw('') : INVITES_BETWEEN_COACHES}`,
       { canonicalPath: '/privacy' },
     ),
   );
