@@ -259,6 +259,12 @@ SPEC.md §8.1.
     Everything else, and every case of doubt below, is the signed buy link
     at the standard fee: the lower fee can never keep a parent from paying,
     and the checkout step's error page is never shown because of it.
+    Operators: set `COACH_INVITE_LINKS` back to `on` (or unset it) before
+    rolling the service back to a build from before this change, because an
+    older build books a payment made through a lower-fee checkout but does
+    not mark its reservation spent, so that fee credit would count again
+    once the reservation lapses (a checkout already open when the switch is
+    set back can still be paid for up to 24 hours).
   - **The plan**, in whole cents: the standard fee is
     `floor(amount × 500 / 10000)`; the fee aimed at is that less what the
     coach can use, and never under 1 cent; the rate asked for is the lowest
@@ -308,12 +314,18 @@ SPEC.md §8.1.
     coach has fee credit to use. Nothing is lost by any of it: a
     reservation lapses, and fee credit has no end date.
   - **The answer is checked** before the parent is sent on: the checkout
-    ref has the relay's shape, the amount is the one asked for, test or live
-    matches the coach's payment account, and the fee is exactly the plan's.
-    The parent is then sent to `STORE_BASE_URL` + `/pay/<checkoutRef>`,
-    built from the ref; the `url` in the answer is not used. A second tap on
-    the same purchase within 23 hours goes back to the same checkout with no
-    relay call; another way to pay is another purchase.
+    ref has the relay's shape (`ns_chk_` and 8 to 64 lower-case letters and
+    digits; the relay's are 31 characters in all), the amount is the one
+    asked for, test or live matches the coach's payment account, and the
+    fee is exactly the plan's. The parent is then sent to `STORE_BASE_URL`
+    (read without its trailing slashes, as for a signed buy link) +
+    `/pay/<checkoutRef>`, built from the ref; the `url` in the answer is
+    not used. A second tap on the same purchase within 23 hours goes back
+    to the same checkout with no relay call, once that checkout has been
+    answered and checked; another way to pay is another purchase. A tap
+    made while the first relay call is still running finds no checkout to
+    go back to and is a new checkout like any other: it gets one of its own
+    when something is left to use, and the signed buy link when nothing is.
   - **When it fails.** A 400 or 422 means no checkout exists, and the
     reservation ends at once (`void`). After anything else (no answer in
     time, a network error, any other status, an answer that fails a check) a

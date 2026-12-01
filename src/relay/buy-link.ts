@@ -7,9 +7,11 @@ export type PayMode = 'dropin' | 'package' | 'plan';
 
 /** The relay's public address: where a signed buy link opens, and the base
  * of the hosted page a checkout the app asked for is paid on
- * (`/pay/<checkout ref>`). Read at call time so tests can set it. */
+ * (`/pay/<checkout ref>`). Every trailing slash is dropped, as the buy
+ * link's signer drops them, so the two never differ. Read at call time so
+ * tests can set it. */
 export function storeBaseUrl(): string {
-  return (process.env.STORE_BASE_URL ?? process.env.RELAY_BASE_URL ?? 'https://store.noctusoft.com').replace(/\/$/, '');
+  return (process.env.STORE_BASE_URL ?? process.env.RELAY_BASE_URL ?? 'https://store.noctusoft.com').replace(/\/+$/, '');
 }
 
 /** Where the parent comes back to from the hosted payment page: their

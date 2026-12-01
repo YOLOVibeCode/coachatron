@@ -161,13 +161,15 @@ export function planFeeCheckout(amountCents: number, availableCents: number): Fe
 // ---- The checkout ----
 
 /** A relay ref for a hosted checkout: the only text that goes into the
- * address a parent is sent to. */
+ * address a parent is sent to. The relay's refs are 31 characters in all.
+ * Text with more than 64 after the prefix is not taken for one, and is
+ * neither stored nor put into an address. */
 function isCheckoutRef(value: string | null): value is string {
-  return value !== null && /^ns_chk_[a-z0-9]{8,}$/.test(value);
+  return value !== null && /^ns_chk_[a-z0-9]{8,64}$/.test(value);
 }
 
 function isOrderRef(value: string | null): value is string {
-  return value !== null && /^ns_ord_[a-z0-9]{8,}$/.test(value);
+  return value !== null && /^ns_ord_[a-z0-9]{8,64}$/.test(value);
 }
 
 /** The relay's own page for a checkout it made. The address is built here

@@ -1316,6 +1316,158 @@ test('the parent is sent to the relay\'s own page built from the checkout ref, n
   });
 });
 
+test("the relay's public address is read without its trailing slashes, for the hosted page as for the signed buy link", async () => {
+  await scene(CREDIT, async ({ relay, db, base }) => {
+    const seed = await payableCoach(db, relay, { creditCents: 60 });
+    await rateReading(db);
+    const key = await startBooking(base, seed, { contact_email: 'base@example.com' });
+    const booking = await bookingByKey(db, key);
+    const ref = hostedRef(await tap(base, seed, key), relay);
+    const purchase = {
+      seller: seed.coach.handle,
+      amountCents: 3500,
+      bookingId: booking.id,
+      checkoutToken: key,
+      mode: 'dropin' as const,
+      email: 'base@example.com',
+      handle: seed.coach.handle,
+      description: 'Goalkeeper Group',
+    };
+    /** Where the signed buy link for this purchase opens: all of it before the path the relay serves. */
+    const buyLinkBase = () => connectBuyUrl(purchase).split('/buy/connect/')[0];
+    // STORE_BASE_URL as it may be set, and the address it stands for. Unset,
+    // it is RELAY_BASE_URL, which is the fake relay here.
+    const settings: Array<[string | undefined, string]> = [
+      [undefined, relay.url],
+      ['https://store.example', 'https://store.example'],
+      ['https://store.example/', 'https://store.example'],
+      ['https://store.example/relay', 'https://store.example/relay'],
+      ['https://store.example/relay/', 'https://store.example/relay'],
+      ['https://store.example//', 'https://store.example'],
+      ['https://store.example/relay///', 'https://store.example/relay'],
+    ];
+    // The signed buy link opens at the same address for each of them as it always did.
+    for (const [setting, address] of settings) {
+      await withEnv({ STORE_BASE_URL: setting }, async () => {
+        assert.equal(buyLinkBase(), address, `the buy link with STORE_BASE_URL=${String(setting)}`);
+      });
+    }
+    // And the hosted page of a checkout the app asked for is at that address too.
+    for (const [setting, address] of settings) {
+      await withEnv({ STORE_BASE_URL: setting }, async () => {
+        assert.equal(storeBaseUrl(), address, `STORE_BASE_URL=${String(setting)}`);
+        // A second tap goes back to the checkout: the address is built again, with no relay call.
+        assert.equal(await tap(base, seed, key), `${address}/pay/${ref}`, `the hosted page with STORE_BASE_URL=${String(setting)}`);
+      });
+    }
+    assert.equal(relay.charges.length, 1);
+    // With neither address set, both are at the relay's store host.
+    await withEnv({ STORE_BASE_URL: undefined, RELAY_BASE_URL: undefined }, async () => {
+      assert.equal(storeBaseUrl(), 'https://store.noctusoft.com');
+      assert.equal(buyLinkBase(), 'https://store.noctusoft.com');
+    });
+  });
+});
+
+test('a ref longer than any the relay makes is not taken for a ref: the signed buy link is used and neither ref is stored', async (t) => {
+  const logged = quiet(t);
+  await scene({ ...CREDIT, ...SLACK }, async ({ relay, db, base, alerts }) => {
+    const seed = await payableCoach(db, relay, { creditCents: 100_000 });
+    await rateReading(db);
+    const key = await startBooking(base, seed);
+    // 65 letters and digits after the prefix: one more than is taken.
+    const tooLong = 'a'.repeat(65);
+    relay.chargeTamper = (v) => ({ ...v, checkoutRef: `ns_chk_${tooLong}`, orderRef: `ns_ord_${tooLong}` });
+    assertBuyLink(await tap(base, seed, key), 'an over-long checkout ref');
+    // The relay's own refs are 31 characters.
+    assert.deepEqual([relay.charges[0].checkoutRef?.length, relay.charges[0].orderRef?.length], [31, 31]);
+    const row = (await feeCheckouts(db)).at(-1)!;
+    assert.deepEqual([row.status, row.checked, row.checkout_ref, row.order_ref], ['held', false, null, null]);
+    assert.notEqual(row.answered_at, null);
+    assert.ok(logged().some((line) => line.includes(`checkout row ${row.id} did not pass its check (ref)`)));
+    assert.ok(!logged().some((line) => line.includes(tooLong)), 'and the text is not logged');
+    await alertsSettled();
+    assert.deepEqual(alerts, ['Coachatron fee_checkout_refused']);
+
+    // 64 is still a ref: the parent is sent to its page, and both refs are kept.
+    const longest = 'b'.repeat(64);
+    relay.chargeTamper = (v) => ({ ...v, checkoutRef: `ns_chk_${longest}`, orderRef: `ns_ord_${longest}` });
+    assert.equal(await tap(base, seed, key), `${relay.url}/pay/ns_chk_${longest}`);
+    const kept = (await feeCheckouts(db)).at(-1)!;
+    assert.deepEqual([kept.checked, kept.checkout_ref, kept.order_ref], [true, `ns_chk_${longest}`, `ns_ord_${longest}`]);
+  });
+});
+
+test('a tap made while the first relay call for the same purchase is still running is a new checkout like any other: one of its own when something is left to use, the signed buy link when nothing is', async (t) => {
+  quiet(t);
+  // The relay takes the next checkout call and does not answer it, and the
+  // call is not given up on until the test ends it, the way a call that ran
+  // out of time ends.
+  let holdNext = false;
+  const heldCalls: AbortController[] = [];
+  const realTimeout = AbortSignal.timeout.bind(AbortSignal);
+  t.mock.method(AbortSignal, 'timeout', (ms: number) => {
+    // No other call of the app's has a limit between 5 and 8 seconds.
+    if (!holdNext || !(ms > 5000 && ms <= 8000)) return realTimeout(ms);
+    holdNext = false;
+    const call = new AbortController();
+    heldCalls.push(call);
+    return call.signal;
+  });
+  await scene(CREDIT, async ({ relay, db, base }) => {
+    // One coach with plenty to use, and one with exactly one purchase's worth.
+    const plenty = await payableCoach(db, relay, { creditCents: 5000 });
+    const exact = await payableCoach(db, relay, { creditCents: 174 });
+    await rateReading(db);
+    const firstTaps: Array<Promise<string>> = [];
+    /** The first tap on a purchase, left running: returns once the relay has its call. */
+    const tapAndLeaveRunning = async (seed: SeededSession, key: string) => {
+      const asked = relay.charges.length;
+      holdNext = true;
+      relay.chargeNext = 'hang';
+      firstTaps.push(tap(base, seed, key));
+      for (let i = 0; i < 500 && relay.charges.length === asked; i += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+      assert.equal(relay.charges.length, asked + 1, 'the relay has the first call');
+    };
+    const own = async (seed: SeededSession) => (await feeCheckouts(db)).filter((r) => r.coach_id === seed.coach.id);
+    try {
+      // Something is left to use: the second tap gets a checkout of its own.
+      const key = await startBooking(base, plenty);
+      await tapAndLeaveRunning(plenty, key);
+      const second = hostedRef(await tap(base, plenty, key), relay);
+      let rows = await own(plenty);
+      assert.equal(rows[0].buyer_ref, rows[1].buyer_ref, 'two rows for the one purchase');
+      assert.deepEqual(
+        rows.map((r) => [r.status, r.checked, r.checkout_ref, r.answered_at === null, r.use_cents]),
+        [
+          ['held', false, null, true, 174],
+          ['held', true, second, false, 174],
+        ],
+      );
+      assert.equal(await usable(db, plenty.coach.id), 5000 - 2 * 174);
+
+      // Nothing is left to use: the second tap pays through the signed buy link.
+      const other = await startBooking(base, exact);
+      await tapAndLeaveRunning(exact, other);
+      assertBuyLink(await tap(base, exact, other), 'nothing left to use');
+      rows = await own(exact);
+      assert.deepEqual(rows.map((r) => [r.status, r.checked, r.use_cents]), [['held', false, 174]]);
+      assert.equal(relay.charges.length, 3, 'two calls left running and one answered');
+
+      // Neither first tap has been answered yet. Once its call ends, each
+      // pays through the signed buy link, and its reservation stays.
+      assert.equal(heldCalls.length, 2);
+      for (const call of heldCalls) call.abort(new DOMException('The operation timed out.', 'TimeoutError'));
+      for (const location of await Promise.all(firstTaps)) assertBuyLink(location, 'the first tap, once its call ended');
+      assert.deepEqual((await own(plenty)).map((r) => r.status), ['held', 'held']);
+      assert.deepEqual((await own(exact)).map((r) => r.status), ['held']);
+    } finally {
+      for (const call of heldCalls) call.abort(new DOMException('The operation timed out.', 'TimeoutError'));
+      await Promise.allSettled(firstTaps);
+    }
+  });
+});
+
 test('nothing the lower fee does can keep a parent from paying: when its tables cannot be read, the signed buy link is used', async (t) => {
   const logged = quiet(t);
   await scene(CREDIT, async ({ relay, db, base }) => {
