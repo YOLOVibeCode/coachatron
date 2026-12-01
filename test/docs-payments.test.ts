@@ -131,6 +131,18 @@ test('docs name the signed buy link as the default and the relay charge route fo
   assert.match(read('docs/legal/privacy-payments.md'), /asks the relay for the checkout directly instead\s+of creating a signed link\. The request carries the same details/);
 });
 
+test('docs say a tap made while the first relay call is still running is counted like any new checkout', () => {
+  const paid = section(read('docs/PLATFORM.md'), '### 2.2 From publish to a paid booking');
+  assert.match(paid, /A tap\s+made\s+while\s+the\s+first\s+relay\s+call\s+is\s+still\s+running[^.]*is\s+a\s+new\s+checkout\s+like\s+any\s+other,\s+counted\s+by\s+the\s+limits\s+above/);
+  assert.match(paid, /when\s+something\s+is\s+left\s+to\s+use\s+and\s+none\s+of\s+those\s+limits\s+is\s+reached,\s+and\s+the\s+signed\s+buy\s+link\s+otherwise/);
+  // It said that what is left to use decides by itself. Since one address
+  // is limited to two new checkouts a day for one coach, such a tap can get
+  // the signed buy link with fee credit left (test/fee-credit-checkout.test.ts).
+  for (const doc of ['SPEC.md', 'docs/PLATFORM.md']) {
+    assert.doesNotMatch(read(doc), /left\s+to\s+use,\s+and\s+the\s+signed\s+buy\s+link\s+when\s+nothing\s+is/, `${doc} still says only what is left to use decides`);
+  }
+});
+
 test('docs describe refunds as built and name the relay refund route and events', () => {
   const refunds = section(read('SPEC.md'), '### 9.4 Refunds');
   assert.doesNotMatch(refunds, /Not built yet/);

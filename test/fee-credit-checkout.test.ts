@@ -1492,7 +1492,7 @@ test('a ref longer than any the relay makes is not taken for a ref: the signed b
   });
 });
 
-test('a tap made while the first relay call for the same purchase is still running is a new checkout like any other: one of its own when something is left to use, the signed buy link when nothing is', async (t) => {
+test('a tap made while the first relay call for the same purchase is still running is a new checkout like any other, counted by the limits: one of its own when something is left to use and no limit is reached, the signed buy link otherwise', async (t) => {
   quiet(t);
   // The relay takes the next checkout call and does not answer it, and the
   // call is not given up on until the test ends it, the way a call that ran
@@ -1555,6 +1555,37 @@ test('a tap made while the first relay call for the same purchase is still runni
       for (const location of await Promise.all(firstTaps)) assertBuyLink(location, 'the first tap, once its call ended');
       assert.deepEqual((await own(plenty)).map((r) => r.status), ['held', 'held']);
       assert.deepEqual((await own(exact)).map((r) => r.status), ['held']);
+
+      // Such a tap is counted like any new checkout. A third coach has
+      // plenty to use, and this address has started one checkout with them
+      // today. The first tap on its next purchase is the address's second
+      // for the coach. A tap made while that call is still running would be
+      // the third: it pays through the signed buy link, with fee credit
+      // left to use, and reserves nothing.
+      const counted = await payableCoach(db, relay, { creditCents: 5000 });
+      hostedRef(await tap(base, counted, await startBooking(base, counted)), relay);
+      const next = await startBooking(base, counted);
+      await tapAndLeaveRunning(counted, next);
+      const asked = relay.charges.length;
+      assertBuyLink(await tap(base, counted, next), 'the third new checkout from one address for one coach in a day');
+      assert.equal(relay.charges.length, asked, 'the relay is not asked for it');
+      assert.deepEqual(
+        (await own(counted)).map((r) => [r.status, r.checked, r.use_cents]),
+        [
+          ['held', true, 174],
+          ['held', false, 174],
+        ],
+        'one row for each purchase and none for the tap that was refused',
+      );
+      assert.equal(await usable(db, counted.coach.id), 5000 - 2 * 174, 'fee credit is left to use');
+      const address = (await db.query<{ key: string }>("select key from request_limit where bucket = 'fee-checkout-ip-hour'")).rows[0].key;
+      const times = await db.query<{ hits: number }>("select hits from request_limit where bucket = 'fee-checkout-coach-ip-day' and key = $1", [
+        feeCheckoutCoachKey(counted.coach.id, address),
+      ]);
+      assert.deepEqual(times.rows.map((r) => r.hits), [FEE_CHECKOUT_COACH_LIMITS[0].max + 1], 'all three taps were counted for the coach and the address');
+      // The count is what refused it: the same tap from another address gets a checkout of its own.
+      hostedRef(await tap(base, counted, next, { mode: 'dropin' }, from('203.0.113.77')), relay);
+      assert.equal(await usable(db, counted.coach.id), 5000 - 3 * 174);
     } finally {
       for (const call of heldCalls) call.abort(new DOMException('The operation timed out.', 'TimeoutError'));
       await Promise.allSettled(firstTaps);

@@ -324,8 +324,9 @@ SPEC.md §8.1.
     to the same checkout with no relay call, once that checkout has been
     answered and checked; another way to pay is another purchase. A tap
     made while the first relay call is still running finds no checkout to
-    go back to and is a new checkout like any other: it gets one of its own
-    when something is left to use, and the signed buy link when nothing is.
+    go back to and is a new checkout like any other, counted by the limits
+    above: it gets one of its own when something is left to use and none of
+    those limits is reached, and the signed buy link otherwise.
   - **When it fails.** A 400 or 422 means no checkout exists, and the
     reservation ends at once (`void`). After anything else (no answer in
     time, a network error, any other status, an answer that fails a check) a
