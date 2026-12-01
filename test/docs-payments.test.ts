@@ -136,7 +136,8 @@ test('docs name the signed buy link as the default and the relay charge route fo
   const readme = read('README.md');
   assert.match(readme, /^\| `STORE_BASE_URL` \|[^\n]*hosted page a checkout with a lower fee sends the parent to/m);
   assert.match(readme, /^\| `COACH_INVITE_LINKS` \|[^\n]*`credit`: the links as with `on`, and a checkout for a coach who holds fee credit takes a lower Coachatron fee/m);
-  assert.match(readme, /^\| `COACH_INVITE_LINKS` \|[^\n]*Nothing gives a coach fee credit yet/m);
+  assert.match(readme, /^\| `COACH_INVITE_LINKS` \|[^\n]*A coach comes to hold it from payments made to coaches they invited/m);
+  assert.doesNotMatch(readme, /Nothing gives a coach fee credit yet/);
   assert.doesNotMatch(readme, /`credit` is reserved/);
   assert.match(read('docs/legal/privacy-payments.md'), /asks the relay for the checkout directly instead\s+of creating a signed link\. The request carries the same details/);
 });
@@ -183,6 +184,28 @@ test('docs say how an invite lowers a fee, with the numbers the code works with,
   assert.match(platform, /`POST \/app\/payments\/invite-notice`/);
   assert.match(platform, /nobody else is looked up, and `level` is 1 on every row/);
   assert.doesNotMatch(platform, /Nothing gives\s+a coach fee credit yet/);
+
+  const readme = read('README.md');
+  assert.match(readme, new RegExp(`^\\| \`COACH_INVITE_LINKS\` \\|[^\\n]*${share} of the fee Coachatron took from each, usable ${INVITE_CREDIT_WAIT_DAYS} days later`, 'm'));
+  assert.match(readme, /^\| `COACH_INVITE_LINKS` \|[^\n]*Nothing is paid out\. Not set in production\./m);
+  assert.match(readme, /^\| 7 \| Money[^\n]*`\/app\/payments\/invite`, `\/app\/payments\/invite-notice`/m);
+
+  // The legal drafts say what is built, and the parent terms no longer say every payment takes 5%.
+  const rules = read('docs/legal/invite-rules.md');
+  assert.match(rules, /They are built behind a switch\s+\(`COACH_INVITE_LINKS=credit`\) that is not set in production/);
+  assert.doesNotMatch(rules, /Nothing here is built or switched on yet/);
+  assert.match(rules, new RegExp(`\\*\\*${share} of the fee\\s+Coachatron took on that payment\\*\\*`));
+  assert.match(rules, new RegExp(`It starts ${INVITE_CREDIT_WAIT_DAYS} days after each payment`));
+  assert.match(rules, new RegExp(`At most ${INVITE_COUNTED_MAX} coaches you invited count at one time`));
+  assert.match(rules, new RegExp(`We take ${welcome} off our own fee on their first client payments`));
+  assert.match(rules, /You get nothing from coaches they\s+invite/);
+  const privacy = read('docs/legal/privacy-payments.md');
+  assert.match(privacy, /Built behind a\s+switch \(`COACH_INVITE_LINKS=credit`\) that is not set in production/);
+  assert.doesNotMatch(privacy, /\(`invite-rules\.md`\)\. Not built\./);
+  assert.match(privacy, /the version of the invite rules the inviting\s+coach accepted and when/);
+  const parents = read('docs/legal/parent-terms.md');
+  assert.match(parents, /Coachatron's fee \(up to 5%\)\s+comes out of the coach's side of the payment/);
+  assert.doesNotMatch(parents, /Coachatron's fee \(5%\)/);
 });
 
 test('docs describe refunds as built and name the relay refund route and events', () => {
