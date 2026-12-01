@@ -1145,7 +1145,8 @@ test('in production only live money gives fee credit, and a test-mode payment gi
   // Outside production a test-mode payment gives, as every test above shows.
 });
 
-test('a payment that arrives while an invite changes no fee gives nothing, also once it can: not when its event comes again, and not from the tick', async () => {
+test('a payment whose fee record is written while an invite changes no fee gives nothing, also once it can: not when its event comes again, and not from the tick', async (t) => {
+  quiet(t);
   await scene(CREDIT, async (s) => {
     const { db, base } = s;
     const dana = await inviting(s, 'Dana Lopez');
@@ -1177,6 +1178,36 @@ test('a payment that arrives while an invite changes no fee gives nothing, also 
     // A payment that arrives now gives, so it was the stage and nothing else.
     await pay(s, riley, 'ns_pay_while_credit');
     assert.deepEqual((await given(db)).map((r) => r[2]), ['ns_pay_while_credit']);
+
+    // The rule goes by when the fee record is first written. Nothing else
+    // is kept about what the switch said when an event arrived. So a
+    // payment whose record could not be written while an invite changed no
+    // fee is settled when the tick writes it, by the switch as it is then.
+    const refuse = refusable(db);
+    const unwritten = async (paymentId: string): Promise<void> => {
+      refuse(/payment_fee/);
+      const paid = await pay(s, riley, paymentId).finally(() => refuse(null));
+      assert.equal((await bookingByKey(db, paid.key)).status, 'booked', 'the payment books all the same');
+      assert.equal(await paymentFee(db, paymentId), null);
+    };
+    await withEnv(ON, async () => {
+      // The tick comes while the switch is as it was, as it does within a
+      // minute or so: the record is written, and the payment gives nothing.
+      await unwritten('ns_pay_unwritten_tick_on');
+      assert.equal(await repairPaymentFees(db, new Date()), 1);
+      assert.deepEqual([(await paymentFee(db, 'ns_pay_unwritten_tick_on'))?.fee_cents, (await paymentFee(db, 'ns_pay_unwritten_tick_on'))?.credit_decided_at === null], [300, false]);
+      // Another, which no tick has reached before the switch changes.
+      await unwritten('ns_pay_unwritten_tick_credit');
+    });
+    assert.deepEqual((await given(db)).map((r) => r[2]), ['ns_pay_while_credit']);
+    // The switch says "credit" by the time the tick writes that record: the
+    // payment is settled under it, and gives.
+    assert.equal(await repairPaymentFees(db, new Date()), 1);
+    assert.deepEqual((await given(db)).map((r) => r[2]), ['ns_pay_while_credit', 'ns_pay_unwritten_tick_credit']);
+    // The one the tick settled while an invite changed no fee stays settled.
+    assert.equal(await repairPaymentFees(db, new Date()), 0);
+    await settlePaidFee(db, facts(riley, 'ns_pay_unwritten_tick_on', 6000), new Date());
+    assert.equal((await given(db)).length, 2);
   });
 });
 

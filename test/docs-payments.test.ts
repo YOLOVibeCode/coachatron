@@ -230,6 +230,28 @@ test('docs say that a payment counts only when it was made after its coach was t
   assert.match(read('README.md'), /^\| `SESSION_SECRET` \|[^\n]*the hidden fields that say which notice a sign-up form showed and which rules the invite block listed/m);
 });
 
+test('docs say that a payment is settled by the switch when its fee record is first written, and where the rate reading is described', () => {
+  const invites = section(read('SPEC.md'), '### 9.6 Coach invites').replace(/\s+/g, ' ');
+  const platform = section(read('docs/PLATFORM.md'), '### 2.2 From publish to a paid booking').replace(/\s+/g, ' ');
+
+  // Settled by when the fee record is first written, which is all that is kept.
+  assert.match(invites, /A payment whose fee record is first written while the switch is not `credit` gives nothing, also once it is\./);
+  assert.match(invites, /a payment whose record could not be written then is settled when the tick writes it, by the switch as it is at that moment/);
+  assert.match(invites, /A payment whose fee record was written in the meantime never gives fee credit later\./);
+  assert.doesNotMatch(invites, /A payment that arrives while the switch is not|A payment that arrived in the meantime/);
+  assert.match(platform, /The repair reads the switch when it writes the record, since no column keeps what the switch said when the event arrived/);
+
+  // The rate reading is described in PLATFORM §2.2, under the rate guard,
+  // and nowhere in SPEC.md. So each sentence there that leans on it says
+  // where to look, and does not point "above".
+  const leaning = invites.split(/(?<=\.) /).filter((sentence) => /rate reading/.test(sentence));
+  assert.equal(leaning.length, 2, 'the invited coach, and paused');
+  for (const sentence of leaning) assert.ok(sentence.includes('(`docs/PLATFORM.md` §2.2, the rate guard)'), sentence);
+  assert.doesNotMatch(invites, /(?:rate reading|standard rate) \(above\)/);
+  assert.equal(read('SPEC.md').match(/rate reading/g)?.length, 2, 'SPEC.md says nothing else about it');
+  assert.match(platform, /\*\*The rate guard\.\*\* The plan assumes the relay's default is still 500\. That is confirmed by a reading: a checkout of \$20 or more asked for without `feeBps`/);
+});
+
 test('docs describe refunds as built and name the relay refund route and events', () => {
   const refunds = section(read('SPEC.md'), '### 9.4 Refunds');
   assert.doesNotMatch(refunds, /Not built yet/);
