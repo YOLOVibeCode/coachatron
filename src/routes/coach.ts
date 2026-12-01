@@ -2390,13 +2390,15 @@ coachRouter.get('/app/schedule', requireAuth, async (req, res) => {
   const cascadeCards = renderRunningCascades(await runningCascadesForCoach(db, coachId));
   const phoneState = typeof req.query.phone === 'string' ? req.query.phone : '';
   const phoneCard = coach.phone
-    ? phoneState === 'done'
-      ? html`<p class="muted">Texts about your sessions will go to ${coach.phone}.</p>`
-      : (await hasActiveConsent(db, coach.phone))
-        ? raw('')
-        : coach.texts_consent_prompt_dismissed_at
+    ? (await isOptedOut(db, coach.phone))
+      ? renderTextsStoppedCard()
+      : phoneState === 'done'
+        ? html`<p class="muted">Texts about your sessions will go to ${coach.phone}.</p>`
+        : (await hasActiveConsent(db, coach.phone))
           ? raw('')
-          : renderTextsOnCard(phoneState)
+          : coach.texts_consent_prompt_dismissed_at
+            ? raw('')
+            : renderTextsOnCard(phoneState)
     : renderAddPhoneCard(
         typeof req.query.phone === 'string' ? req.query.phone : '',
         typeof req.query.to === 'string' ? req.query.to : '',
@@ -2535,6 +2537,14 @@ function phoneNotice(state: string): string | null {
 /** For a coach who signed in with a mobile but left the box unchecked: the
  * same box, to turn on texts when a session fills. Until then those go by
  * email when there is one, and always wait on this screen. */
+/** A coach who texted STOP (or cancel/end/quit): the box cannot turn
+ * texts back on while the carrier still blocks them. */
+function renderTextsStoppedCard() {
+  return html`<div class="card">
+    <p class="muted">${optedOutNotice('to get texts about your sessions')}</p>
+  </div>`;
+}
+
 function renderTextsOnCard(state: string) {
   const notice = state === 'consent' ? PHONE_NOTICES.consent : null;
   return html`<div class="card">
@@ -2714,6 +2724,10 @@ coachRouter.post('/app/phone/consent', requireAuth, async (req, res) => {
   }
   if (!smsConsentChecked(req.body)) {
     res.redirect(303, '/app/schedule?phone=consent');
+    return;
+  }
+  if (await isOptedOut(db, coach.phone)) {
+    res.redirect(303, '/app/schedule?phone=stopped');
     return;
   }
   // The coach's own number, proved when it was added to the account.

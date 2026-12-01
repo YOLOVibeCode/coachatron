@@ -414,6 +414,19 @@ export async function sendText(db: DbClient, msg: OutboundText, now: Date = new 
   throw new RelayHttpError(`relay sms send failed: ${sent.code} ${sent.message}`, sent.status);
 }
 
+/** Records a reply that rode the inbound TwiML instead of the send path:
+ * the relay was down, busy, or refused, and the coach still needs the
+ * words. Counted as sent (Twilio delivers the TwiML) with provider_id
+ * `twiml`. `body` is the composed one-segment text, same as a relay send. */
+export async function logTwimlReply(
+  db: DbClient,
+  msg: Pick<OutboundText, 'to' | 'template' | 'coachId'>,
+  body: string,
+  now: Date = new Date(),
+): Promise<void> {
+  await log(db, msg, body, 'sent', 'twiml', now);
+}
+
 export interface OutboundEmail {
   to: string;
   subject: string;
