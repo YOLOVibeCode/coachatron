@@ -347,7 +347,10 @@ SPEC.md §8.1.
     `fee_checkout_refused` (the HTTP status and the relay's code when it
     refused; nothing when it could not be reached or its answer could not
     be used; a relay that was only slow raises none),
-    `fee_checkout_unmatched` and `fee_settle_failed`.
+    `fee_checkout_unmatched` and `fee_settle_failed`. A code is passed on,
+    to the alert and to the log, only when it is shaped as the relay writes
+    its codes: capital letters, digits and underscores, starting with a
+    letter. Any other text in its place is dropped whole.
 - **Confirmations.** A booked parent gets one confirmation with the manage
   link: a text when they ticked the texts box, an email when they gave an
   address. The page they return to after paying shows the link as well.

@@ -291,11 +291,15 @@ async function reserve(
   });
 }
 
-/** A relay code as it may be logged and sent in an alert: only a code made
- * of letters, digits and underscores, and not a long one. Anything else is
- * not a code, and none of it is passed on. */
+/** A relay code as it may be logged and sent in an alert: only text shaped
+ * as the relay writes its codes, in capital letters, digits and
+ * underscores, starting with a letter, and not long (INVALID_REQUEST,
+ * FEE_EXCEEDS_CEILING). Anything else is not a code, and none of it is
+ * passed on. That leaves out text with a lower-case letter in it or a
+ * digit first, such as a link's token, a handle or a phone number. A word
+ * written in capitals still has the shape of a code. */
 function plainCode(code: string): string {
-  return /^[A-Za-z0-9_]{1,60}$/.test(code) ? code : '';
+  return /^[A-Z][A-Z0-9_]{1,59}$/.test(code) ? code : '';
 }
 
 /** Whether a failed call ran out of time (AbortSignal.timeout). */
