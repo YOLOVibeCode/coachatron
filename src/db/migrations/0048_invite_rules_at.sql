@@ -1,0 +1,23 @@
+-- Fee credit from invited coaches (SPEC.md section 9.6). Once an invite can
+-- lower a fee, no payment gives a coach fee credit until that coach has
+-- accepted the invite rules that say so. This records when they did.
+--   rules_at: when the coach accepted the rules version on the row
+--           (rules_version). Null on a row from before this migration,
+--           whose created_at stands in.
+alter table coach_invite add column if not exists rules_at timestamptz;
+
+-- Nothing else changes shape. Columns that migrations 0045 and 0046 made
+-- and nothing wrote are written from now on:
+--   coach_inviter.notice_version, notice_at: which notice the invited coach
+--           was shown, and when they were told that their client payments
+--           lower the fee of the coach who invited them. notice_at stays
+--           null for a coach who was not told that. Such a coach never
+--           counts.
+--   coach_inviter.ended_at: when the invited coach said no to it, or
+--           support ended it. Nothing counts for that row from then on.
+--   fee_credit rows with source invite (from a payment to an invited
+--           coach, for the coach who invited them) and welcome (for an
+--           invited coach, once). level stays 1 on every row.
+--   payment_fee.credit_decided_at: still when it was settled whether the
+--           payment gives anyone fee credit. That is settled once, as the
+--           row is first written, and never again.
