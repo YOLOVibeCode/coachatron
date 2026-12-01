@@ -69,6 +69,28 @@ function envCount(name: string, fallback: number): number {
   return raw !== '' && Number.isInteger(n) && n >= 0 ? n : fallback;
 }
 
+/** Coach invite links (SPEC.md §9.6), from COACH_INVITE_LINKS: unset, blank
+ * or any other value is 'off' (no link works and no coach sees the block),
+ * "on" turns the links on, and "credit" is reserved for a later change and
+ * behaves like "on" for now. Read at call time so tests can set it. */
+export type CoachInviteStage = 'off' | 'on' | 'credit';
+
+export function coachInviteStage(): CoachInviteStage {
+  const raw = (process.env.COACH_INVITE_LINKS ?? '').trim().toLowerCase();
+  return raw === 'on' || raw === 'credit' ? raw : 'off';
+}
+
+/** How many sign-ups one coach's link lets in while sign-up is invite-only
+ * (COACH_INVITES is set). COACH_INVITE_LIMIT changes it; with 0 no link
+ * lets anyone in. Read at call time so tests can set it. */
+export function coachInviteLimit(): number {
+  return envCount('COACH_INVITE_LIMIT', 5);
+}
+
+/** The version of the invite rules a coach reads above "Get your invite
+ * link", recorded on their link when they get or replace it. */
+export const INVITE_LINK_RULES_VERSION = 'links-1';
+
 /** Sign-in codes per phone or email address in 24 hours. */
 export const OTP_DAILY_MAX_PER_CONTACT = 5;
 /** Wrong tries before a sign-in code stops working. */

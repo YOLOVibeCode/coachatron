@@ -17,6 +17,7 @@ Disallow: /booking/
 Disallow: /offer/
 Disallow: /start/
 Disallow: /p/
+Disallow: /i/
 Disallow: /c/*/checkout/
 Disallow: /signin/verify
 Disallow: /my/

@@ -16,7 +16,7 @@ const root = new URL('..', import.meta.url);
 const read = (p: string) => readFileSync(new URL(p, root), 'utf8');
 
 const BANNER = '**DRAFT for attorney review. Not in effect. Not legal advice.**';
-const LEGAL_DRAFTS = ['marketplace-terms.md', 'parent-terms.md', 'privacy-payments.md'];
+const LEGAL_DRAFTS = ['invite-rules.md', 'marketplace-terms.md', 'parent-terms.md', 'privacy-payments.md'];
 
 /** Payment flows the docs used to describe, none of which exist. */
 const RETIRED_PAYMENT_CLAIMS = [

@@ -11,7 +11,11 @@ export type AlertKind =
   | 'payment_attention'
   | 'refund_failed'
   | 'dispute'
-  | 'checkout_502';
+  | 'checkout_502'
+  /** A coach's invite link let a sign-up in while sign-up was invite-only
+   * (SPEC.md §9.6). It carries the inviting coach's id and how many the
+   * link has let in, and nothing about either coach. */
+  | 'invite_admitted';
 
 export type AlertFields = Record<string, string | number>;
 
