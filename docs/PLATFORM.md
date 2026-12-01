@@ -390,10 +390,10 @@ SPEC.md §8.1.
     `payment_fee` row decides (the insert answers whether it was new). A
     second event for the payment, a redelivery, the update that fills in an
     `unknown` fee, and a later change of the switch decide nothing:
-    `credit_decided_at` is when it was settled. If the transaction fails,
-    neither row exists, the alert `fee_settle_failed` is raised, the booking
-    is unaffected, and the tick's repair settles the payment later exactly
-    as its event would have, once.
+    `credit_decided_at` is when it was settled. The transaction waits at
+    most 3 seconds for a lock. If it fails, neither row exists, the alert
+    `fee_settle_failed` is raised, the booking is unaffected, and the tick's
+    repair settles the payment later exactly as its event would have, once.
   - **When a payment gives it.** All of: the switch is `credit`; the fee is
     known (`fee_source` `checkout` or `rate`); the event named the payment
     by a payment ref of its own (`from_payment_id`), which is how a refund

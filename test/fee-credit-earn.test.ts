@@ -1537,7 +1537,8 @@ test('the block once an invite can lower a fee: how it lowers it, five rules, an
     await postForm(base, '/app/payments/invite', cookie, { action: 'get' });
     const link = await db.query<{ code: string; rules_version: string; rules_at: string }>('select code, rules_version, rules_at from coach_invite where coach_id = $1', [dana.coach.id]);
     assert.equal(link.rows[0].rules_version, 'v1');
-    assert.ok(Math.abs(new Date(link.rows[0].rules_at).getTime() - pressed) < 5000, 'accepted now');
+    const acceptedAt = new Date(link.rows[0].rules_at).getTime();
+    assert.ok(acceptedAt >= pressed - 1000 && acceptedAt <= Date.now() + 1000, 'accepted when the button was pressed');
     const code = link.rows[0].code;
     const withLink = await blockOn(base, cookie);
     assert.match(withLink, /^<details id="invite" class="invite-coach" open>/);
