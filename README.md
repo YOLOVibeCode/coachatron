@@ -47,9 +47,12 @@ npm run build      # compile to dist/
 npm run dev        # start the server on http://localhost:3000
 ```
 
-`npm test` is `node --import tsx --test` over `test/*.test.ts` and
-`test/pg/*.test.ts`. To run one file:
-`node --import tsx --test test/tick.test.ts`.
+`npm test` is `node --import tsx --test --test-concurrency=4` over
+`test/*.test.ts` and `test/pg/*.test.ts`: four test files at a time. Node's
+default is one worker per core, and each worker loads tsx and its own
+PGlite, so a few runs at once can fill a machine. To run one file:
+`node --import tsx --test test/tick.test.ts`. To run several by hand, keep
+`--test-concurrency=4`.
 
 End-to-end test: `test/north-star.test.ts` runs in `npm test` and follows one
 coach from a texted week to a parent's paid booking through the real routes
@@ -187,6 +190,7 @@ To exercise real Connect Hub, SMS, and email against Noctusoft `ns` (not used in
 | `SMS_VISITOR_HOURLY_CAP` | Texts set off by people who are not signed in, across the app, per hour (default 30), for each of two budgets counted apart: web forms, and start links that answer a text: see [Texting ceilings](#texting-ceilings) |
 | `SMS_VISITOR_DAILY_CAP` | The same per UTC day (default 100) |
 | `SMS_DAILY_RESERVE` | Texts kept back from the product's day for everything else (default 100): visitor texts stop once fewer than this are left |
+| `SENTRY_DSN` | Optional. Sentry project DSN for errors, traces, and the minute tick. Unset: nothing is sent (dev, tests) |
 | `SLACK_ALERT_TOKEN` | Production only. Slack bot token for ops alerts; set as a Railway reference to `slack-cards.SLACK_BOT_TOKEN`. Unset: no alerts (dev, UAT, tests) |
 | `SLACK_ALERT_CHANNEL` | Production only. Slack channel id; Railway reference to `slack-cards.SLACK_CHANNEL_ID` |
 
