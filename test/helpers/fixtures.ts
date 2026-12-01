@@ -16,23 +16,28 @@ export interface SeededSession {
  * HTTP round trip) so payment tests can focus on checkout, not sign-in.
  * `name` is the coach's name ('Jamie Coach' by default), and `invite` the
  * coach whose invite link they signed up with, if any, as createCoach
- * takes it. */
+ * takes it. `joinedAt` is when the account is made, for what createCoach
+ * records with that time (now by default). */
 export async function seedCoachWithSession(
   db: DbClient,
-  opts: { capacity?: number; priceCents?: number; paymentsReady?: boolean; name?: string; invite?: NewCoachInput['invite'] } = {},
+  opts: { capacity?: number; priceCents?: number; paymentsReady?: boolean; name?: string; invite?: NewCoachInput['invite']; joinedAt?: Date } = {},
 ): Promise<SeededSession> {
   const capacity = opts.capacity ?? 2;
   const priceCents = opts.priceCents ?? 3500;
 
   const phone = `+1555${Math.floor(1000000 + Math.random() * 8999999)}`;
-  const coach = await createCoach(db, {
-    phone,
-    name: opts.name ?? 'Jamie Coach',
-    // Emails are unique per coach, so each seeded coach gets its own.
-    email: `jamie${phone.slice(-7)}@example.com`,
-    tz: 'America/Chicago',
-    ...(opts.invite ? { invite: opts.invite } : {}),
-  });
+  const coach = await createCoach(
+    db,
+    {
+      phone,
+      name: opts.name ?? 'Jamie Coach',
+      // Emails are unique per coach, so each seeded coach gets its own.
+      email: `jamie${phone.slice(-7)}@example.com`,
+      tz: 'America/Chicago',
+      ...(opts.invite ? { invite: opts.invite } : {}),
+    },
+    opts.joinedAt,
+  );
   await grantSmsConsent(db, coach.phone);
   // A coach who can take payments, unless the test says otherwise.
   await db.query('insert into coach_payments (coach_id, charges_enabled, checked_at) values ($1, $2, now())', [

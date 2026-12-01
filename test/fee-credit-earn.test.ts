@@ -1,5 +1,6 @@
 import { afterEach, test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash, createHmac } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { freshDb } from './helpers/db.js';
 import { withServer } from './helpers/server.js';
@@ -23,12 +24,14 @@ import {
 } from '../src/domain/feeCredit.js';
 import {
   answerInviteNotice,
+  fiveRulesShown,
   giveInviteCredit,
   hasFeeCreditRow,
   inviteCreditCents,
   inviterToAnswer,
   noticeField,
   noticeShown,
+  rulesField,
   tellAtSignUp,
   type NoticeShown,
 } from '../src/domain/inviteCredit.js';
@@ -199,12 +202,20 @@ interface CoachOptions {
   /** A live payment account: a test one by default, as in development. */
   live?: boolean;
   invite?: { inviterId: number; shown?: NoticeShown | null } | null;
+  /** When they signed up, and when they got their link: now by default. A
+   * payment counts only when it was made after its coach was told and after
+   * the inviting coach accepted the rules, so a test that posts a payment
+   * made days ago puts both before it. */
+  at?: Date;
 }
+
+/** Nine days ago: before a payment made eight days ago. */
+const nineDaysAgo = () => new Date(Date.now() - 9 * DAY_MS);
 
 /** A coach clients can pay, known to the relay as a seller who can take
  * charges, with one session. */
 async function payable(s: Scene, name: string, opts: CoachOptions = {}): Promise<SeededSession> {
-  const seed = await seedCoachWithSession(s.db, { capacity: opts.capacity ?? 8, priceCents: opts.priceCents ?? 3500, name, invite: opts.invite });
+  const seed = await seedCoachWithSession(s.db, { capacity: opts.capacity ?? 8, priceCents: opts.priceCents ?? 3500, name, invite: opts.invite, joinedAt: opts.at });
   await s.db.query('update coach_payments set test_mode = $2 where coach_id = $1', [seed.coach.id, !(opts.live ?? false)]);
   s.relay.enableCharges('coachatron', seed.coach.handle);
   return seed;
@@ -213,11 +224,11 @@ async function payable(s: Scene, name: string, opts: CoachOptions = {}): Promise
 type Inviting = SeededSession & { code: string };
 
 /** A coach who invites: clients can pay them ($35.00 sessions), and they
- * hold a link got under the rules of the stage the test is in (the five
- * rules while an invite can lower a fee). */
+ * hold a link got from a form that listed the rules of the stage the test
+ * is in (the five rules while an invite can lower a fee). */
 async function inviting(s: Scene, name: string, opts: CoachOptions = {}): Promise<Inviting> {
   const seed = await payable(s, name, opts);
-  const code = await makeInviteLink(s.db, seed.coach.id);
+  const code = await makeInviteLink(s.db, seed.coach.id, true, opts.at);
   assert.ok(code, 'the coach has a link');
   return { ...seed, code };
 }
@@ -376,6 +387,24 @@ function facts(seed: SeededSession, paymentRef: string, amountCents: number, mor
   };
 }
 
+/** Lets a test have the database refuse the statements a pattern picks,
+ * inside a transaction and outside one, until the pattern is null again. */
+function refusable(db: DbClient): (pattern: RegExp | null) => void {
+  const query = db.query.bind(db);
+  const transaction = db.transaction!.bind(db);
+  let refuse: RegExp | null = null;
+  const refusing = (run: DbClient['query']) =>
+    (async (sql: string, params?: unknown[]) => {
+      if (refuse && refuse.test(sql)) throw new Error('database unavailable');
+      return run(sql, params);
+    }) as DbClient['query'];
+  db.query = refusing(query);
+  db.transaction = <T>(fn: (tx: DbClient) => Promise<T>) => transaction((tx) => fn({ query: refusing(tx.query.bind(tx)) }));
+  return (pattern) => {
+    refuse = pattern;
+  };
+}
+
 // ---- Reading what was written ----
 
 interface CreditRow {
@@ -425,6 +454,19 @@ async function toldRow(db: DbClient, coachId: number): Promise<ToldRow | null> {
   return rows.rows[0] ?? null;
 }
 
+/** When a coach's own row says they were told, or null. */
+async function toldAt(db: DbClient, coachId: number): Promise<string | null> {
+  const rows = await db.query<{ notice_at: string | Date | null }>('select notice_at from coach_inviter where coach_id = $1', [coachId]);
+  const at = rows.rows[0]?.notice_at ?? null;
+  return at === null ? null : new Date(at).toISOString();
+}
+
+/** The rules on a coach's link, and when they accepted them. */
+async function rulesOn(db: DbClient, coachId: number): Promise<[string, string | null]> {
+  const row = (await db.query<{ rules_version: string; rules_at: string | Date | null }>('select rules_version, rules_at from coach_invite where coach_id = $1', [coachId])).rows[0];
+  return [row.rules_version, row.rules_at === null ? null : new Date(row.rules_at).toISOString()];
+}
+
 const usable = (db: DbClient, coachId: number, now = new Date()) => availableFeeCredit(db, coachId, now);
 
 async function bookingByKey(db: DbClient, key: string): Promise<{ id: number; status: string; charge_id: string | null }> {
@@ -470,6 +512,26 @@ async function blockOn(base: string, cookie: string, query = ''): Promise<string
   const block = /<details id="invite"[\s\S]*?<\/details>/.exec(page);
   assert.ok(block, 'Payments shows the invite block');
   return block[0];
+}
+
+type BlockButton = 'get' | 'new' | 'off' | 'rules';
+
+/** The hidden fields of the form a button of the block is in, as a browser
+ * sends them with that button. */
+function fieldsWith(block: string, action: BlockButton): Record<string, string> {
+  const forms = [...block.matchAll(/<form method="post" action="\/app\/payments\/invite">([\s\S]*?)<\/form>/g)].map((m) => m[1]);
+  const form = forms.find((inner) => inner.includes(`name="action" value="${action}"`));
+  assert.ok(form, `the block has a "${action}" button`);
+  return Object.fromEntries([...form.matchAll(/<input type="hidden" name="([^"]*)" value="([^"]*)" \/>/g)].map((m) => [m[1], m[2]]));
+}
+
+/** Presses a button of the block as a coach does: opens the page that
+ * shows it ("Get a new link" and "Turn off" are on the card that asks
+ * first) and sends its form, hidden fields and all. */
+async function press(base: string, cookie: string, action: BlockButton): Promise<Response> {
+  const query = action === 'new' || action === 'off' ? `?invite=${action}` : '';
+  const fields = fieldsWith(await blockOn(base, cookie, query), action);
+  return postForm(base, '/app/payments/invite', cookie, { ...fields, action });
 }
 
 /** The card that asks a coach who joined before an invite could lower a
@@ -608,8 +670,9 @@ test('the numbers the screens say are the ones the code works with', () => {
 test('a $60.00 payment to a coach who was invited and told gives the inviting coach one row of 60 cents, to use a week after the payment', async () => {
   await scene(CREDIT, async (s) => {
     const { db } = s;
-    const dana = await inviting(s, 'Dana Lopez');
-    const riley = await invitedBy(s, dana, 'Riley Park');
+    // Dana got the link, and Riley signed up with it, nine days ago.
+    const dana = await inviting(s, 'Dana Lopez', { at: nineDaysAgo() });
+    const riley = await invitedBy(s, dana, 'Riley Park', { at: nineDaysAgo() });
     assert.deepEqual(await toldRow(db, riley.coach.id), { inviter_id: dana.coach.id, level: 1, notice_version: 'v1', told: true, ended: false });
 
     // The parent paid eight days ago, and the event arrives now.
@@ -762,8 +825,8 @@ test('a payment kept for the coach gives fee credit like any other, and its refu
   quiet(t);
   await scene(CREDIT, async (s) => {
     const { db, base } = s;
-    const dana = await inviting(s, 'Dana Lopez');
-    const riley = await invitedBy(s, dana, 'Riley Park');
+    const dana = await inviting(s, 'Dana Lopez', { at: nineDaysAgo() });
+    const riley = await invitedBy(s, dana, 'Riley Park', { at: nineDaysAgo() });
     // $40.00 arrives for a $60.00 session: kept for the coach, not booked.
     const paid = await pay(s, riley, 'ns_pay_kept', { amountCents: 4000, occurredAt: new Date(Date.now() - 8 * DAY_MS) });
     assert.equal(paid.status, 200);
@@ -847,7 +910,7 @@ test('a payment made at a lower fee gives a share of the lower fee', async () =>
 test('nothing counts until the invited coach was told: one who joined before fees could change gives nothing until they say OK, and nothing ever after No thanks', async () => {
   await scene(CREDIT, async (s) => {
     const { db, base } = s;
-    const dana = await inviting(s, 'Dana Lopez');
+    const dana = await inviting(s, 'Dana Lopez', { at: nineDaysAgo() });
     assert.deepEqual(await getInviteLink(db, dana.coach.id), { code: dana.code, rulesAccepted: true });
     // Two coaches join while an invite changes no fee.
     let riley!: SeededSession;
@@ -877,6 +940,14 @@ test('nothing counts until the invited coach was told: one who joined before fee
     assert.equal((await postStorePaid(base, { userId: 'booking:1:dropin', amountCents: 6000, paymentId: 'ns_pay_before_ok', sellerKey: riley.coach.handle, eventId: 'rel_evt_before_again' })).status, 200);
     await settlePaidFee(db, facts(riley, 'ns_pay_before_ok', 6000), new Date());
     assert.equal((await given(db)).length, 1);
+    // A payment a parent made an hour before the OK, whose event only
+    // arrives now (the relay tried again, say): it books, its fee is
+    // recorded, and it gives nothing. The card said "From now on".
+    const late = await pay(s, riley, 'ns_pay_made_before_ok', { occurredAt: new Date(Date.now() - HOUR_MS) });
+    assert.equal((await bookingByKey(db, late.key)).status, 'booked');
+    const lateFee = await paymentFee(db, 'ns_pay_made_before_ok');
+    assert.deepEqual([lateFee?.fee_cents, lateFee?.fee_source, lateFee?.credit_decided_at === null], [300, 'rate', false]);
+    assert.deepEqual((await given(db)).map((r) => r[2]), ['ns_pay_after_ok'], 'nothing from a payment made before they said OK');
 
     // Casey says No thanks: nothing ever counts.
     const caseyCookie = await coachCookie(db, casey.coach.id);
@@ -906,22 +977,39 @@ test('nothing counts for an inviting coach who has not accepted the five rules; 
     // Dana got their link while an invite changed no fee: under the four rules.
     let code: string | null = null;
     await withEnv(ON, async () => {
-      code = await makeInviteLink(db, dana.coach.id);
+      code = await makeInviteLink(db, dana.coach.id, false, nineDaysAgo());
     });
     assert.ok(code);
     assert.deepEqual(await getInviteLink(db, dana.coach.id), { code, rulesAccepted: false });
-    // Riley signs up with it once an invite can lower a fee, and is told.
-    const riley = await invitedBy(s, dana, 'Riley Park');
+    // Riley signed up with it once an invite could lower a fee, and was told.
+    const riley = await invitedBy(s, dana, 'Riley Park', { at: nineDaysAgo() });
     assert.equal((await toldRow(db, riley.coach.id))?.told, true);
     await pay(s, riley, 'ns_pay_rules_unread');
     assert.deepEqual(await given(db), [], 'nothing for a coach who has not read the rules that say what it is');
 
     const cookie = await coachCookie(db, dana.coach.id);
-    const shown = await postForm(base, '/app/payments/invite', cookie, { action: 'rules' });
+    // The button's address, sent without the form that lists the rules,
+    // accepts nothing: with no field, a made-up one, or another coach's.
+    const notTheForm: Array<Record<string, string>> = [{}, { rules: 'v1' }, { rules: `v1.${'0'.repeat(16)}` }, { rules: rulesField(riley.coach.id) }];
+    for (const fields of notTheForm) {
+      const bare = await postForm(base, '/app/payments/invite', cookie, { ...fields, action: 'rules' });
+      assert.equal(bare.status, 303, JSON.stringify(fields));
+      assert.deepEqual(await getInviteLink(db, dana.coach.id), { code, rulesAccepted: false }, JSON.stringify(fields));
+    }
+    await pay(s, riley, 'ns_pay_rules_still_unread');
+    assert.deepEqual(await given(db), []);
+
+    // "Show my invite link", pressed on the block that lists the five rules.
+    const shown = await press(base, cookie, 'rules');
     assert.deepEqual([shown.status, shown.headers.get('location')], [303, '/app/payments?invite=open#invite']);
     assert.deepEqual(await getInviteLink(db, dana.coach.id), { code, rulesAccepted: true }, 'the same link, and the five rules accepted');
     await pay(s, riley, 'ns_pay_rules_read');
     assert.deepEqual(await given(db), [[dana.coach.id, riley.coach.id, 'ns_pay_rules_read', 300, 60]]);
+    // A payment a parent made an hour before that, whose event only arrives
+    // now, gives nothing: Dana had not read the rules when it was made.
+    const late = await pay(s, riley, 'ns_pay_made_before_rules', { occurredAt: new Date(Date.now() - HOUR_MS) });
+    assert.equal((await bookingByKey(db, late.key)).status, 'booked');
+    assert.deepEqual((await given(db)).map((r) => r[2]), ['ns_pay_rules_read']);
 
     // A link that was turned off still counts: the row and the rules on it stay.
     await turnOffInviteLink(db, dana.coach.id);
@@ -931,13 +1019,76 @@ test('nothing counts for an inviting coach who has not accepted the five rules; 
   });
 });
 
+test('a payment counts only when it was made after its coach was told and after the inviting coach accepted the rules, however late its event arrives', async () => {
+  await scene(CREDIT, async (s) => {
+    const { db } = s;
+    const twoHoursAgo = new Date(Date.now() - 2 * HOUR_MS);
+    const justBefore = new Date(twoHoursAgo.getTime() - 1);
+    const record = async (payment: string) => {
+      const fee = await paymentFee(db, payment);
+      return [fee?.fee_cents, fee?.fee_source, fee?.credit_decided_at === null];
+    };
+
+    // 1. The invited coach said OK two hours ago. The inviting coach has
+    // held the five rules for nine days.
+    const dana = await inviting(s, 'Dana Lopez', { at: nineDaysAgo() });
+    let riley!: SeededSession;
+    await withEnv(ON, async () => {
+      riley = await invitedBy(s, dana, 'Riley Park');
+    });
+    await answerInviteNotice(db, riley.coach.id, 'ok', twoHoursAgo);
+    assert.equal(await toldAt(db, riley.coach.id), twoHoursAgo.toISOString());
+    await welcomeAside(db, riley.coach.id);
+    // A payment made a moment before the OK, settled now: its fee is
+    // recorded, it is settled that it gives nothing, and that stays.
+    await settlePaidFee(db, facts(riley, 'ns_pay_moment_before_ok', 6000, { paidAt: justBefore }), new Date());
+    assert.deepEqual(await record('ns_pay_moment_before_ok'), [300, 'rate', false]);
+    assert.deepEqual(await given(db), [], 'made before they said OK');
+    await settlePaidFee(db, facts(riley, 'ns_pay_moment_before_ok', 6000, { paidAt: new Date() }), new Date());
+    assert.deepEqual(await given(db), [], 'settled once');
+    // One made at the moment of the OK, or after it, gives.
+    await settlePaidFee(db, facts(riley, 'ns_pay_at_ok', 6000, { paidAt: twoHoursAgo }), new Date());
+    await settlePaidFee(db, facts(riley, 'ns_pay_after_ok', 6000, { paidAt: new Date(twoHoursAgo.getTime() + HOUR_MS) }), new Date());
+    assert.deepEqual((await given(db)).map((r) => r[2]), ['ns_pay_at_ok', 'ns_pay_after_ok']);
+    // It can be used a week after the payment, as ever.
+    const rows = await creditRows(db, 'invite');
+    assert.equal(new Date(rows[0].usable_at).toISOString(), new Date(twoHoursAgo.getTime() + 7 * DAY_MS).toISOString());
+
+    // 2. The invited coach was told nine days ago, at sign-up. The inviting
+    // coach, whose link was made under the four rules, accepted the five
+    // two hours ago.
+    const morgan = await payable(s, 'Morgan Shaw');
+    await withEnv(ON, async () => {
+      assert.ok(await makeInviteLink(db, morgan.coach.id, false, nineDaysAgo()));
+    });
+    const casey = await invitedBy(s, morgan, 'Casey Reed', { at: nineDaysAgo() });
+    assert.equal((await toldRow(db, casey.coach.id))?.told, true);
+    await acceptInviteRules(db, morgan.coach.id, true, twoHoursAgo);
+    assert.deepEqual(await rulesOn(db, morgan.coach.id), ['v1', twoHoursAgo.toISOString()]);
+    await settlePaidFee(db, facts(casey, 'ns_pay_moment_before_rules', 6000, { paidAt: justBefore }), new Date());
+    assert.deepEqual(await record('ns_pay_moment_before_rules'), [300, 'rate', false]);
+    assert.equal((await given(db)).length, 2, 'made before the inviting coach read the rules that say what it is');
+    await settlePaidFee(db, facts(casey, 'ns_pay_at_rules', 6000, { paidAt: twoHoursAgo }), new Date());
+    assert.deepEqual((await given(db)).at(-1), [morgan.coach.id, casey.coach.id, 'ns_pay_at_rules', 300, 60]);
+
+    // 3. A new link does not move the time the rules were accepted, so a
+    // payment made before the new link, whose event arrives after it, still
+    // gives: the coach had accepted the rules when it was made.
+    const hourAgo = new Date(Date.now() - HOUR_MS);
+    assert.ok(await replaceInviteLink(db, morgan.coach.id, false, new Date()));
+    assert.deepEqual(await rulesOn(db, morgan.coach.id), ['v1', twoHoursAgo.toISOString()]);
+    await settlePaidFee(db, facts(casey, 'ns_pay_before_new_link', 6000, { paidAt: hourAgo }), new Date());
+    assert.deepEqual((await given(db)).at(-1), [morgan.coach.id, casey.coach.id, 'ns_pay_before_new_link', 300, 60]);
+  });
+});
+
 test('one level: a payment gives fee credit to the coach who invited the coach who was paid, and to nobody before them', async () => {
   await scene(CREDIT, async (s) => {
     const { db } = s;
     const avery = await inviting(s, 'Avery Stone');
     const blake = await invitedBy(s, avery, 'Blake Ortiz');
     // Blake invites in turn, under the five rules.
-    assert.ok(await makeInviteLink(db, blake.coach.id));
+    assert.ok(await makeInviteLink(db, blake.coach.id, true));
     const casey = await invitedBy(s, blake, 'Casey Reed');
 
     await pay(s, casey, 'ns_pay_to_casey');
@@ -966,8 +1117,8 @@ test('in production only live money gives fee credit, and a test-mode payment gi
   await scene({ ...CREDIT_IN_PRODUCTION, ALLOW_TEST_PAYMENTS: '1' }, async (s) => {
     const { db } = s;
     s.relay.sellerMode = 'live';
-    const dana = await inviting(s, 'Dana Lopez', { live: true });
-    const riley = await invitedBy(s, dana, 'Riley Park', { live: true });
+    const dana = await inviting(s, 'Dana Lopez', { live: true, at: nineDaysAgo() });
+    const riley = await invitedBy(s, dana, 'Riley Park', { live: true, at: nineDaysAgo() });
     const lastWeek = new Date(Date.now() - 8 * DAY_MS);
     // Production is taking test payments here, so the event is applied. It
     // books, its fee is recorded as test money, and it gives nothing.
@@ -1035,21 +1186,12 @@ test('when the fee record cannot be written the payment still books, and the tic
     const { db, base, relay, alerts } = s;
     const dana = await inviting(s, 'Dana Lopez');
     const riley = await invitedBy(s, dana, 'Riley Park');
-    const query = db.query.bind(db);
-    const transaction = db.transaction!.bind(db);
-    let refuse: RegExp | null = null;
-    const refusing = (run: DbClient['query']) =>
-      (async (sql: string, params?: unknown[]) => {
-        if (refuse && refuse.test(sql)) throw new Error('database unavailable');
-        return run(sql, params);
-      }) as DbClient['query'];
-    db.query = refusing(query);
-    db.transaction = <T>(fn: (tx: DbClient) => Promise<T>) => transaction((tx) => fn({ query: refusing(tx.query.bind(tx)) }));
+    const refuse = refusable(db);
 
     // 1. The fee record itself cannot be written.
-    refuse = /payment_fee/;
+    refuse(/payment_fee/);
     const first = await pay(s, riley, 'ns_pay_unrecorded');
-    refuse = null;
+    refuse(null);
     assert.equal(first.status, 200, 'the event is accepted');
     assert.deepEqual([(await bookingByKey(db, first.key)).status, (await bookingByKey(db, first.key)).charge_id], ['booked', 'ns_pay_unrecorded']);
     assert.equal(relay.sms.filter((m) => /booked/i.test(m.body)).length, 1, 'the parent is told');
@@ -1075,9 +1217,9 @@ test('when the fee record cannot be written the payment still books, and the tic
 
     // 2. The record can be written and the fee credit cannot. Neither is
     // left behind without the other: the record is written by the tick, with it.
-    refuse = /insert into fee_credit/;
+    refuse(/insert into fee_credit/);
     const second = await pay(s, riley, 'ns_pay_half');
-    refuse = null;
+    refuse(null);
     assert.equal(second.status, 200);
     assert.equal((await bookingByKey(db, second.key)).status, 'booked', 'the booking is not held up by it');
     assert.equal(await paymentFee(db, 'ns_pay_half'), null, 'no fee record without what it settles');
@@ -1250,7 +1392,11 @@ test('a sign-up through each form that can make the account: told while a place 
   });
 });
 
-test('the field is tied to the link it was shown for: one made for another link, a made-up one or none counts as no notice shown', async () => {
+/** What a person who holds a link could work out from its code alone, the
+ * way the field was once made: a plain digest of the version and the code. */
+const fromCodeAlone = (version: string, code: string) => `${version}.${createHash('sha256').update(`${version}:${code}`).digest('hex').slice(0, 16)}`;
+
+test('the field is tied to the link it was shown for, and only the server can make it: one made for another link, worked out by hand or missing counts as no notice shown', async () => {
   const code = 'Ab0_-'.repeat(4) + 'Zz';
   const other = 'Ba1-_'.repeat(4) + 'Yy';
   assert.match(noticeField('long', code), /^v1\.[0-9a-f]{16}$/);
@@ -1265,6 +1411,16 @@ test('the field is tied to the link it was shown for: one made for another link,
   const digest = noticeField('long', code).split('.')[1];
   for (const odd of [undefined, null, '', 'v1', 'long', 'v1.', `v1.${'0'.repeat(16)}`, `v1-nofee.${digest}`, `v2.${digest}`, noticeField('long', code).toUpperCase(), ` ${noticeField('long', code)}`, [noticeField('long', code)], 7, {}]) {
     assert.equal(noticeShown(odd, code), null, JSON.stringify(odd));
+  }
+  // The person signing up holds the code, and how the field is made is in
+  // the open. Neither is enough to make it: it is signed with a key only
+  // the server has.
+  for (const version of ['v1', 'v1-nofee']) {
+    assert.equal(noticeShown(fromCodeAlone(version, code), code), null, `${version}, from the code alone`);
+    for (const key of ['', 'dev-only-not-a-secret', code]) {
+      const guessed = `${version}.${createHmac('sha256', key).update(`notice:${version}:${code}`).digest('hex').slice(0, 16)}`;
+      assert.equal(noticeShown(guessed, code), null, `${version}, signed with ${JSON.stringify(key)}`);
+    }
   }
 
   await scene(CREDIT, async (s) => {
@@ -1305,7 +1461,88 @@ test('the field is tied to the link it was shown for: one made for another link,
     assert.deepEqual(await toldRow(db, await coachNamed(db, 'Finley Brooks')), { ...row, inviter_id: dana.coach.id, notice_version: 'v1', told: true });
     assert.equal(await countCounted(db, dana.coach.id), 1);
     assert.equal(await countCounted(db, morgan.coach.id), 0);
+    await forgetCodeCounts(db);
+
+    // A person who was shown the long notice cannot send the short one in
+    // its place, to hold the $10 and never count for Dana: a field worked
+    // out from the code says nothing was shown.
+    const gray = await openProfileForm(s, holding(dana.code), 'Gray Nolan');
+    assert.deepEqual(noticeFieldOn(gray.page), { invite_notice: noticeField('long', dana.code) });
+    assert.equal((await gray.send({ invite_notice: fromCodeAlone('v1-nofee', dana.code) })).status, 303);
+    const grayId = await coachNamed(db, 'Gray Nolan');
+    assert.deepEqual(await toldRow(db, grayId), { ...row, inviter_id: dana.coach.id }, 'nothing shown, so nothing told');
+    assert.equal(await welcomeOf(db, grayId), null, 'and no welcome before the card is answered');
+    assert.deepEqual(await inviterToAnswer(db, grayId), { inviterId: dana.coach.id, inviterName: 'Dana Lopez' });
+
+    // A form drawn while an invite changed no fee showed no notice and
+    // carries no field. Sent once an invite can lower a fee, with a field
+    // worked out from the code, it still showed no notice.
+    let drawn!: SignUpForm;
+    await withEnv(ON, async () => {
+      drawn = await openProfileForm(s, holding(dana.code), 'Harper Quinn');
+    });
+    assert.equal(visible(noticeOn(drawn.page) ?? ''), 'Dana Lopez invited you to Coachatron. Sign up without this invite');
+    assert.deepEqual(noticeFieldOn(drawn.page), {});
+    assert.equal((await drawn.send({ invite_notice: fromCodeAlone('v1', dana.code) })).status, 303);
+    const harper = await coachNamed(db, 'Harper Quinn');
+    assert.deepEqual(await toldRow(db, harper), { ...row, inviter_id: dana.coach.id }, 'not recorded as told what no form told them');
+    assert.equal(await welcomeOf(db, harper), null);
+    assert.deepEqual(await inviterToAnswer(db, harper), { inviterId: dana.coach.id, inviterName: 'Dana Lopez' }, 'the card asks them');
+    assert.equal(await countCounted(db, dana.coach.id), 1);
   });
+});
+
+test('the fields that say what a form showed are signed with a key from SESSION_SECRET when it is long enough, and never with a short one', async () => {
+  const code = 'Ab0_-'.repeat(4) + 'Zz';
+  const label = 'coachatron invite shown-field v1';
+  const signed = (secret: string, what: string) => createHmac('sha256', createHmac('sha256', secret).update(label).digest()).update(what).digest('hex').slice(0, 16);
+  const long = 'a session secret of more than thirty-two characters';
+  await withEnv({ SESSION_SECRET: long }, async () => {
+    const notice = noticeField('long', code);
+    const rules = rulesField(7);
+    assert.equal(noticeShown(notice, code), 'long');
+    assert.equal(fiveRulesShown(rules, 7), true);
+    // Worked out from the secret and nothing of the process, so a form
+    // drawn before a deploy is still read after it.
+    assert.equal(notice, `v1.${signed(long, `notice:v1:${code}`)}`);
+    assert.equal(noticeField('short', code), `v1-nofee.${signed(long, `notice:v1-nofee:${code}`)}`);
+    assert.equal(rules, `v1.${signed(long, 'rules:v1:7')}`);
+    for (const secret of [`${long}-changed`, undefined, 'short']) {
+      await withEnv({ SESSION_SECRET: secret }, async () => {
+        assert.equal(noticeShown(notice, code), null, String(secret));
+        assert.equal(fiveRulesShown(rules, 7), false, String(secret));
+      });
+    }
+  });
+  // A short secret is not used: a key of the process's own signs, whatever
+  // the short secret says, and no value a person could know.
+  await withEnv({ SESSION_SECRET: 'short' }, async () => {
+    const notice = noticeField('short', code);
+    const rules = rulesField(7);
+    for (const secret of ['other', undefined, 'dev-only-not-a-secret']) {
+      await withEnv({ SESSION_SECRET: secret }, async () => {
+        assert.equal(noticeShown(notice, code), 'short', String(secret));
+        assert.equal(fiveRulesShown(rules, 7), true, String(secret));
+      });
+    }
+    for (const secret of ['short', 'dev-only-not-a-secret', '']) {
+      assert.notEqual(notice, `v1-nofee.${signed(secret, `notice:v1-nofee:${code}`)}`, JSON.stringify(secret));
+      assert.notEqual(rules, `v1.${signed(secret, 'rules:v1:7')}`, JSON.stringify(secret));
+    }
+  });
+
+  // The rules field is made for one coach, and only the server can make it.
+  assert.match(rulesField(7), /^v1\.[0-9a-f]{16}$/);
+  assert.equal(fiveRulesShown(rulesField(7), 7), true);
+  assert.equal(fiveRulesShown(rulesField(7), 8), false, "another coach's field");
+  assert.notEqual(rulesField(7), rulesField(8));
+  for (const odd of [undefined, null, '', 'v1', 'v1.', `v1.${'0'.repeat(16)}`, fromCodeAlone('v1', '7'), `links-1.${rulesField(7).split('.')[1]}`, rulesField(7).toUpperCase(), [rulesField(7)], 7, true, {}]) {
+    assert.equal(fiveRulesShown(odd, 7), false, JSON.stringify(odd));
+  }
+  // The two fields never stand in for each other, though both versions read "v1".
+  assert.equal(noticeShown(rulesField(7), code), null);
+  assert.equal(fiveRulesShown(noticeField('long', code), 7), false);
+  assert.notEqual(noticeField('long', '7'), rulesField(7));
 });
 
 test('the 26th invited coach never counts, also when a place frees later, and still gets the welcome', async () => {
@@ -1531,10 +1768,16 @@ test('the block once an invite can lower a fee: how it lowers it, five rules, an
     assert.match(before, /<li>Invite only coaches you know\.<\/li><li>Tell them your fee goes down if they join\.<\/li><li>One account per coach\.<\/li>/, 'the new one is second');
     assert.ok(before.indexOf('Do not say what anyone will make or save.') < before.indexOf('Get your invite link'), 'the rules are above the button');
     assert.doesNotMatch(before, /does not change your fee/);
+    // The form says it listed the five rules, in a field made for this coach.
+    assert.deepEqual(fieldsWith(before, 'get'), { rules: rulesField(dana.coach.id) });
+    assert.ok(
+      before.includes(`<form method="post" action="/app/payments/invite"><input type="hidden" name="rules" value="${rulesField(dana.coach.id)}" />`),
+      'inside the form with the button',
+    );
 
     // "Get your invite link" records the five rules, and when.
     const pressed = Date.now();
-    await postForm(base, '/app/payments/invite', cookie, { action: 'get' });
+    await press(base, cookie, 'get');
     const link = await db.query<{ code: string; rules_version: string; rules_at: string }>('select code, rules_version, rules_at from coach_invite where coach_id = $1', [dana.coach.id]);
     assert.equal(link.rows[0].rules_version, 'v1');
     const acceptedAt = new Date(link.rows[0].rules_at).getTime();
@@ -1544,6 +1787,7 @@ test('the block once an invite can lower a fee: how it lowers it, five rules, an
     assert.match(withLink, /^<details id="invite" class="invite-coach" open>/);
     assert.equal(visible(withLink), TITLE + INTRO_OPEN + LOWER_FEE + HELD + 'Get a new link Turn off');
     assert.ok(withLink.includes(`<input id="invite-link" type="text" readonly value="https://coachatron.com/i/${code}" onfocus="this.select()" />`));
+    assert.doesNotMatch(withLink, /name="rules"/, 'no rules are listed with the link, so no form says it listed them');
 
     // Coaches join: one before an invite could lower a fee, then one who is
     // told at sign-up, one who signs up when the form says nothing about
@@ -1577,9 +1821,18 @@ test('the block once an invite can lower a fee: how it lowers it, five rules, an
 
     // What the block had before, it still has: the cards that ask first,
     // the line for a coach clients cannot pay, and the words for a link
-    // that can let in no more.
-    assert.match(await blockOn(base, cookie, '?invite=new'), /<p><strong>Get a new link\?<\/strong><\/p>/);
-    assert.match(await blockOn(base, cookie, '?invite=off'), /<p><strong>Turn off your invite link\?<\/strong><\/p>/);
+    // that can let in no more. For a coach who has accepted the five rules
+    // the cards list none, and their forms carry nothing.
+    const askNew = await blockOn(base, cookie, '?invite=new');
+    assert.equal(
+      visible(askNew),
+      TITLE + 'Get a new link? The link you have now stops working at once. A coach who has it and has not signed up yet will need the new one. Get a new link Keep this link',
+    );
+    assert.deepEqual(fieldsWith(askNew, 'new'), {});
+    const askOff = await blockOn(base, cookie, '?invite=off');
+    assert.match(askOff, /<p><strong>Turn off your invite link\?<\/strong><\/p>/);
+    assert.deepEqual(fieldsWith(askOff, 'off'), {});
+    assert.doesNotMatch(askNew + askOff, /<li>|name="rules"/);
     const never = await seedCoachWithSession(db, { paymentsReady: false, name: 'Never Connected' });
     assert.equal(visible(await blockOn(base, await coachCookie(db, never.coach.id))), 'Invite a coach to Coachatron You can invite a coach once clients can pay you here.');
     await withEnv({ COACH_INVITES: 'tester@example.com', COACH_INVITE_LIMIT: '0' }, async () => {
@@ -1590,14 +1843,15 @@ test('the block once an invite can lower a fee: how it lowers it, five rules, an
     await withEnv({ COACH_INVITES: 'tester@example.com' }, async () => {
       assert.ok(visible(await blockOn(base, cookie)).startsWith(TITLE + 'Coachatron is invite-only for now. Your link lets a coach you know sign up. ' + LOWER_FEE));
     });
-    // A new link is got under the five rules too, and the old address stops.
-    await postForm(base, '/app/payments/invite', cookie, { action: 'new' });
+    // A new link: the old address stops, and the five rules Dana accepted
+    // stay on the row with the time they were accepted.
+    await press(base, cookie, 'new');
     const replaced = await blockOn(base, cookie, '?invite=replaced');
     assert.match(replaced, /<p>This is your new link\. The one before no longer works\.<\/p>/);
     assert.notEqual(await getInviteCode(db, dana.coach.id), code);
-    assert.equal((await getInviteLink(db, dana.coach.id)).rulesAccepted, true);
+    assert.deepEqual(await rulesOn(db, dana.coach.id), ['v1', new Date(acceptedAt).toISOString()]);
     // Turned off: the rules and the button again.
-    await postForm(base, '/app/payments/invite', cookie, { action: 'off' });
+    await press(base, cookie, 'off');
     assert.equal(
       visible(await blockOn(base, cookie, '?invite=turned-off')),
       TITLE + INTRO_OPEN + LOWER_FEE + FIVE_RULES + 'Get your invite link Joined with your link: Riley Park, Finley Brooks, Casey Reed, Emery Vance.',
@@ -1630,16 +1884,36 @@ test('a coach whose link was made under the four rules reads the five before the
     const unread = await blockOn(base, cookie);
     assert.match(unread, /^<details id="invite" class="invite-coach" open>/, 'open: they hold a link');
     assert.equal(visible(unread), TITLE + INTRO_OPEN + LOWER_FEE + FIVE_RULES + 'Show my invite link Joined with your link: Riley Park. Get a new link Turn off');
-    assert.match(unread, /<form method="post" action="\/app\/payments\/invite">\s*<button type="submit" name="action" value="rules" class="ghost">Show my invite link<\/button>/);
+    assert.match(
+      unread,
+      /<form method="post" action="\/app\/payments\/invite"><input type="hidden" name="rules" value="v1\.[0-9a-f]{16}" \/>\s*<button type="submit" name="action" value="rules" class="ghost">Show my invite link<\/button>/,
+    );
+    assert.deepEqual(fieldsWith(unread, 'rules'), { rules: rulesField(dana.coach.id) }, 'the form says it listed the five rules, for this coach');
     assert.doesNotMatch(unread, /invite-link|Copy invite link|Send it yourself|\/i\//);
     assert.ok(!unread.includes(code), 'the link is not in the page');
     // The link itself keeps working for the people it was sent to.
     assert.equal((await fetch(`${base}/i/${code}`, { redirect: 'manual' })).status, 303);
-    // Turn off and Get a new link still ask first.
-    assert.match(await blockOn(base, cookie, '?invite=off'), /<button type="submit" name="action" value="off" class="action danger">Turn off<\/button>/);
-    assert.match(await blockOn(base, cookie, '?invite=new'), /<button type="submit" name="action" value="new" class="action danger">Get a new link<\/button>/);
-    // Asking for the button's page, or sending "get" again, accepts nothing.
+    // Turn off and Get a new link still ask first. A new link would be
+    // theirs to send at once, so its card lists the five rules above the
+    // button, and its form says so. Turning off lists none.
+    const askOff = await blockOn(base, cookie, '?invite=off');
+    assert.match(askOff, /<button type="submit" name="action" value="off" class="action danger">Turn off<\/button>/);
+    assert.deepEqual(fieldsWith(askOff, 'off'), {});
+    assert.doesNotMatch(askOff, /<li>/);
+    const askNew = await blockOn(base, cookie, '?invite=new');
+    assert.equal(
+      visible(askNew),
+      TITLE + 'Get a new link? The link you have now stops working at once. A coach who has it and has not signed up yet will need the new one. ' + FIVE_RULES + 'Get a new link Keep this link',
+    );
+    assert.equal((askNew.match(/<li>/g) ?? []).length, 5);
+    assert.ok(askNew.indexOf('Do not say what anyone will make or save.') < askNew.indexOf('name="action" value="new"'), 'the rules are above the button');
+    assert.match(askNew, /<form method="post" action="\/app\/payments\/invite"><input type="hidden" name="rules" value="v1\.[0-9a-f]{16}" \/>\s*<div class="btn-row">\s*<button type="submit" name="action" value="new" class="action danger">Get a new link<\/button>/);
+    assert.deepEqual(fieldsWith(askNew, 'new'), { rules: rulesField(dana.coach.id) });
+    assert.ok(!askNew.includes(code), 'the link is not on the card either');
+    // Asking for the button's page, or sending "get" again, accepts nothing:
+    // the link they hold is kept, with the rules it was got under.
     await postForm(base, '/app/payments/invite', cookie, { action: 'get' });
+    await postForm(base, '/app/payments/invite', cookie, { action: 'get', rules: rulesField(dana.coach.id) });
     assert.deepEqual(await row(), under);
 
     // A coach clients cannot pay for now reads the same, without "Get a new link".
@@ -1652,7 +1926,7 @@ test('a coach whose link was made under the four rules reads the five before the
 
     // "Show my invite link": the five rules are accepted now, and the link is the same.
     const pressed = Date.now();
-    const shown = await postForm(base, '/app/payments/invite', cookie, { action: 'rules' });
+    const shown = await press(base, cookie, 'rules');
     assert.deepEqual([shown.status, shown.headers.get('location')], [303, '/app/payments?invite=open#invite']);
     const accepted = await row();
     assert.deepEqual([accepted.code, accepted.rules_version], [code, 'v1']);
@@ -1660,104 +1934,231 @@ test('a coach whose link was made under the four rules reads the five before the
     const after = await blockOn(base, cookie, '?invite=open');
     assert.equal(visible(after), TITLE + INTRO_OPEN + LOWER_FEE + HELD + 'Joined with your link: Riley Park. Get a new link Turn off');
     assert.ok(after.includes(`value="https://coachatron.com/i/${code}"`));
-    // Pressed again it changes nothing.
-    await postForm(base, '/app/payments/invite', cookie, { action: 'rules' });
+    // Sent again it changes nothing: the time is when they first accepted.
+    await postForm(base, '/app/payments/invite', cookie, { action: 'rules', rules: rulesField(dana.coach.id) });
     assert.deepEqual(await row(), accepted);
+    // And the card for a new link lists no rules for them any more.
+    assert.doesNotMatch(await blockOn(base, cookie, '?invite=new'), /<li>|name="rules"/);
 
-    // Getting a new link in place of an old one accepts the five rules as well.
+    // Getting a new link in place of an old one accepts the five rules as
+    // well, from the card that lists them.
     const morgan = await payable(s, 'Morgan Shaw');
     const morganCookie = await coachCookie(db, morgan.coach.id);
+    const gotAt = nineDaysAgo();
     await withEnv(ON, async () => {
-      assert.ok(await makeInviteLink(db, morgan.coach.id));
+      assert.ok(await makeInviteLink(db, morgan.coach.id, false, gotAt));
     });
-    assert.equal((await getInviteLink(db, morgan.coach.id)).rulesAccepted, false);
+    assert.deepEqual(await rulesOn(db, morgan.coach.id), ['links-1', gotAt.toISOString()]);
     assert.match(await blockOn(base, morganCookie), /Show my invite link/);
-    const replaced = await postForm(base, '/app/payments/invite', morganCookie, { action: 'new' });
+    const replaced = await press(base, morganCookie, 'new');
     assert.equal(replaced.headers.get('location'), '/app/payments?invite=replaced#invite');
-    assert.equal((await getInviteLink(db, morgan.coach.id)).rulesAccepted, true);
-    assert.match(await blockOn(base, morganCookie, '?invite=replaced'), /Copy invite link/);
+    const fiveRules = await rulesOn(db, morgan.coach.id);
+    assert.equal(fiveRules[0], 'v1');
+    assert.ok(new Date(fiveRules[1]!).getTime() >= pressed - 1000, 'accepted when the card was sent');
+    const newLink = await blockOn(base, morganCookie, '?invite=replaced');
+    assert.match(newLink, /<p>This is your new link\. The one before no longer works\.<\/p>/);
+    assert.match(newLink, /Copy invite link/);
   });
 });
 
-test('the rules on a link are recorded with the time they were accepted, and the five a coach accepted are never replaced by the four', async () => {
+test('a form of the block records the rules it listed: one drawn under the four rules and sent once an invite can lower a fee records the four, and nothing counts until the five are read', async () => {
+  await scene(CREDIT, async (s) => {
+    const { db, base } = s;
+    const dana = await payable(s, 'Dana Lopez');
+    const cookie = await coachCookie(db, dana.coach.id);
+
+    // Dana opens Payments while an invite changes no fee: four rules above
+    // the button, in a form that carries nothing else.
+    let drawn = '';
+    await withEnv(ON, async () => {
+      drawn = await blockOn(base, cookie);
+    });
+    assert.equal(visible(drawn), TITLE + INTRO_OPEN + SAME_FEE + FOUR_RULES + 'Get your invite link');
+    const carried = fieldsWith(drawn, 'get');
+    assert.deepEqual(carried, {});
+
+    // The switch is set to "credit", and Dana presses the button on the
+    // page they had open.
+    const pressed = Date.now();
+    const sent = await postForm(base, '/app/payments/invite', cookie, { ...carried, action: 'get' });
+    assert.deepEqual([sent.status, sent.headers.get('location')], [303, '/app/payments?invite=open#invite']);
+    const code = await getInviteCode(db, dana.coach.id);
+    assert.ok(code, 'the link is made');
+    const [version, acceptedAt] = await rulesOn(db, dana.coach.id);
+    assert.equal(version, 'links-1', 'the four rules the form listed, not the five it never showed');
+    assert.ok(acceptedAt !== null && new Date(acceptedAt).getTime() >= pressed - 1000);
+    // The page they are sent back to lists the five rules to read, and
+    // does not show the link yet.
+    const back = await blockOn(base, cookie, '?invite=open');
+    assert.equal(visible(back), TITLE + INTRO_OPEN + LOWER_FEE + FIVE_RULES + 'Show my invite link Get a new link Turn off');
+    assert.ok(!back.includes(code), 'the link is not in the page');
+
+    // A coach Dana invites is told at sign-up, and a parent pays them:
+    // nothing for Dana, who has not read the rule that says to tell them.
+    const riley = await invitedBy(s, dana, 'Riley Park');
+    assert.equal((await toldRow(db, riley.coach.id))?.told, true);
+    await pay(s, riley, 'ns_pay_four_rules');
+    assert.deepEqual(await given(db), []);
+    // After "Show my invite link" the next payment gives.
+    await press(base, cookie, 'rules');
+    assert.equal((await rulesOn(db, dana.coach.id))[0], 'v1');
+    assert.equal(await getInviteCode(db, dana.coach.id), code);
+    await pay(s, riley, 'ns_pay_five_rules');
+    assert.deepEqual((await given(db)).map((r) => r[2]), ['ns_pay_five_rules']);
+
+    // The same for a "Get a new link?" card left open across the change:
+    // it listed no rules, so it records none.
+    const morgan = await payable(s, 'Morgan Shaw');
+    const morganCookie = await coachCookie(db, morgan.coach.id);
+    const gotAt = nineDaysAgo();
+    let card = '';
+    await withEnv(ON, async () => {
+      assert.ok(await makeInviteLink(db, morgan.coach.id, false, gotAt));
+      card = await blockOn(base, morganCookie, '?invite=new');
+    });
+    assert.deepEqual(fieldsWith(card, 'new'), {});
+    assert.doesNotMatch(card, /<li>/);
+    const before = await getInviteCode(db, morgan.coach.id);
+    const replaced = await postForm(base, '/app/payments/invite', morganCookie, { ...fieldsWith(card, 'new'), action: 'new' });
+    assert.equal(replaced.headers.get('location'), '/app/payments?invite=replaced#invite');
+    const after = await getInviteCode(db, morgan.coach.id);
+    assert.ok(after && after !== before, 'the link is replaced');
+    assert.deepEqual(await rulesOn(db, morgan.coach.id), ['links-1', gotAt.toISOString()], 'and the rules on it are the four, with the time they were accepted');
+    const next = await blockOn(base, morganCookie, '?invite=replaced');
+    assert.equal(visible(next), TITLE + INTRO_OPEN + LOWER_FEE + FIVE_RULES + 'Show my invite link Get a new link Turn off');
+    assert.ok(!next.includes(after));
+    const casey = await invitedBy(s, morgan, 'Casey Reed');
+    await pay(s, casey, 'ns_pay_card_left_open');
+    assert.deepEqual((await given(db)).map((r) => r[2]), ['ns_pay_five_rules'], 'nothing for Morgan yet');
+
+    // Only the field the block carries for this coach says the five rules
+    // were listed: not another coach's, a bare version, or one made up.
+    const avery = await payable(s, 'Avery Stone');
+    const averyCookie = await coachCookie(db, avery.coach.id);
+    for (const rules of [rulesField(dana.coach.id), 'v1', `v1.${'f'.repeat(16)}`, rulesField(avery.coach.id).toUpperCase()]) {
+      await postForm(base, '/app/payments/invite', averyCookie, { action: 'get', rules });
+      assert.equal((await rulesOn(db, avery.coach.id))[0], 'links-1', rules);
+      assert.match(await blockOn(base, averyCookie), /Show my invite link/, rules);
+      await turnOffInviteLink(db, avery.coach.id);
+    }
+    await postForm(base, '/app/payments/invite', averyCookie, { action: 'get', rules: rulesField(avery.coach.id) });
+    assert.equal((await rulesOn(db, avery.coach.id))[0], 'v1');
+    assert.match(await blockOn(base, averyCookie), /Copy invite link/);
+  });
+});
+
+test('the rules on a link are recorded with the time they were first accepted, which a new link does not move, and the five a coach accepted are never replaced by the four', async () => {
   const db = await freshDb();
-  const read = async (coachId: number) => {
-    const row = (await db.query<{ code: string | null; rules_version: string; rules_at: string | null }>('select code, rules_version, rules_at from coach_invite where coach_id = $1', [coachId])).rows[0];
-    return [row.rules_version, row.rules_at === null ? null : new Date(row.rules_at).toISOString()];
-  };
+  const read = (coachId: number) => rulesOn(db, coachId);
   const at = (day: number) => new Date(Date.UTC(2026, 10, day, 12));
   const iso = (day: number) => at(day).toISOString();
-  let dana!: CoachRow;
-  let morgan!: CoachRow;
+  const coaches: Record<string, CoachRow> = {};
   await withEnv(UNSET, async () => {
-    for (const name of ['Dana Lopez', 'Morgan Shaw']) {
+    for (const name of ['Dana Lopez', 'Morgan Shaw', 'Avery Stone']) {
       const coach = await createCoach(db, { phone: null, email: `${name.split(' ')[0].toLowerCase()}@example.com`, name, tz: TZ });
       await db.query('insert into coach_payments (coach_id, charges_enabled, checked_at) values ($1, true, now())', [coach.id]);
-      if (name === 'Dana Lopez') dana = coach;
-      else morgan = coach;
+      coaches[name] = coach;
     }
   });
+  const dana = coaches['Dana Lopez'];
+  const morgan = coaches['Morgan Shaw'];
+  const avery = coaches['Avery Stone'];
 
-  // Dana accepts the five rules while an invite can lower a fee.
+  // Dana accepts the five rules while an invite can lower a fee: the form
+  // above the button listed them.
   await withEnv(CREDIT, async () => {
-    const first = await makeInviteLink(db, dana.id, at(1));
+    const first = await makeInviteLink(db, dana.id, true, at(1));
     assert.deepEqual(await read(dana.id), ['v1', iso(1)]);
-    assert.equal(await makeInviteLink(db, dana.id, at(2)), first, 'asking again keeps the link');
+    assert.equal(await makeInviteLink(db, dana.id, true, at(2)), first, 'asking again keeps the link');
     assert.deepEqual(await read(dana.id), ['v1', iso(1)], 'and what was accepted, and when');
   });
   // The switch goes back to links only. Whatever Dana does with the link,
   // the five rules they accepted stay on the row, with their time.
   await withEnv(ON, async () => {
-    assert.ok(await replaceInviteLink(db, dana.id, at(3)));
+    assert.ok(await replaceInviteLink(db, dana.id, false, at(3)));
     assert.deepEqual(await read(dana.id), ['v1', iso(1)]);
     await turnOffInviteLink(db, dana.id);
-    assert.ok(await makeInviteLink(db, dana.id, at(4)));
+    assert.ok(await makeInviteLink(db, dana.id, false, at(4)));
     assert.deepEqual(await read(dana.id), ['v1', iso(1)]);
-    await acceptInviteRules(db, dana.id, at(5));
+    // A form that listed the five, sent after the switch went back.
+    await acceptInviteRules(db, dana.id, true, at(5));
+    assert.ok(await replaceInviteLink(db, dana.id, true, at(5)));
     assert.deepEqual(await read(dana.id), ['v1', iso(1)]);
   });
-  // Back where an invite can lower a fee, reading the five again is recorded.
+  // Back where an invite can lower a fee. The time stays the day Dana first
+  // accepted them: through "Show my invite link" sent again, through a new
+  // link (its card lists no rules for a coach who has accepted them), and
+  // through a link turned off and got again with the rules above the button.
   await withEnv(CREDIT, async () => {
-    await acceptInviteRules(db, dana.id, at(6));
+    await acceptInviteRules(db, dana.id, true, at(6));
     assert.deepEqual(await read(dana.id), ['v1', iso(1)], 'nothing to accept: they already have');
-    assert.ok(await replaceInviteLink(db, dana.id, at(7)));
-    assert.deepEqual(await read(dana.id), ['v1', iso(7)]);
+    assert.ok(await replaceInviteLink(db, dana.id, false, at(7)));
+    assert.deepEqual(await read(dana.id), ['v1', iso(1)], 'a new link is not a new acceptance');
+    assert.ok(await replaceInviteLink(db, dana.id, true, at(7)));
+    assert.deepEqual(await read(dana.id), ['v1', iso(1)]);
     await turnOffInviteLink(db, dana.id);
-    assert.ok(await makeInviteLink(db, dana.id, at(8)));
-    assert.deepEqual(await read(dana.id), ['v1', iso(8)]);
+    assert.ok(await makeInviteLink(db, dana.id, true, at(8)));
+    assert.deepEqual(await read(dana.id), ['v1', iso(1)]);
   });
 
-  // Morgan only ever read the four rules, until the block shows the five.
+  // Morgan only ever read the four rules, until a form lists the five.
   await withEnv(ON, async () => {
-    assert.ok(await makeInviteLink(db, morgan.id, at(1)));
+    assert.ok(await makeInviteLink(db, morgan.id, false, at(1)));
     assert.deepEqual(await read(morgan.id), ['links-1', iso(1)]);
-    assert.ok(await replaceInviteLink(db, morgan.id, at(2)));
-    assert.deepEqual(await read(morgan.id), ['links-1', iso(2)]);
+    assert.ok(await replaceInviteLink(db, morgan.id, false, at(2)));
+    assert.deepEqual(await read(morgan.id), ['links-1', iso(1)], 'a new link is not a new acceptance');
     await turnOffInviteLink(db, morgan.id);
-    assert.deepEqual(await read(morgan.id), ['links-1', iso(2)], 'turning it off accepts nothing');
-    assert.ok(await makeInviteLink(db, morgan.id, at(3)));
-    assert.deepEqual(await read(morgan.id), ['links-1', iso(3)]);
-    await acceptInviteRules(db, morgan.id, at(4));
-    assert.deepEqual(await read(morgan.id), ['links-1', iso(3)], 'no five rules to accept while an invite changes no fee');
+    assert.deepEqual(await read(morgan.id), ['links-1', iso(1)], 'turning it off accepts nothing');
+    assert.ok(await makeInviteLink(db, morgan.id, false, at(3)));
+    assert.deepEqual(await read(morgan.id), ['links-1', iso(1)]);
+    // No form lists the five while an invite changes no fee, and nothing
+    // that says one did records them.
+    await acceptInviteRules(db, morgan.id, true, at(4));
+    assert.ok(await replaceInviteLink(db, morgan.id, true, at(4)));
+    assert.deepEqual(await read(morgan.id), ['links-1', iso(1)], 'no five rules to accept while an invite changes no fee');
   });
   await withEnv(CREDIT, async () => {
+    // Forms drawn while an invite changed no fee, sent now that it can:
+    // they listed four rules, and four is what stays recorded.
+    assert.ok(await replaceInviteLink(db, morgan.id, false, at(5)));
+    await acceptInviteRules(db, morgan.id, false, at(5));
+    assert.deepEqual(await read(morgan.id), ['links-1', iso(1)]);
+    assert.equal((await getInviteLink(db, morgan.id)).rulesAccepted, false);
+    // "Show my invite link", on the form that lists the five.
     const code = await getInviteCode(db, morgan.id);
-    await acceptInviteRules(db, morgan.id, at(5));
-    assert.deepEqual(await read(morgan.id), ['v1', iso(5)]);
+    await acceptInviteRules(db, morgan.id, true, at(6));
+    assert.deepEqual(await read(morgan.id), ['v1', iso(6)]);
     assert.equal(await getInviteCode(db, morgan.id), code, 'the same link');
     // With no link there is nothing to show, and nothing is accepted.
     await turnOffInviteLink(db, morgan.id);
     await db.query("update coach_invite set rules_version = 'links-1', rules_at = null where coach_id = $1", [morgan.id]);
-    await acceptInviteRules(db, morgan.id, at(6));
+    await acceptInviteRules(db, morgan.id, true, at(7));
     assert.deepEqual(await read(morgan.id), ['links-1', null], 'as a row from before the column: no time, and its first day stands in');
-    assert.ok(await makeInviteLink(db, morgan.id, at(7)));
-    assert.deepEqual(await read(morgan.id), ['v1', iso(7)]);
+    // The four rules again, on a row that has them: still no time of its own.
+    assert.ok(await makeInviteLink(db, morgan.id, false, at(8)));
+    assert.deepEqual(await read(morgan.id), ['links-1', null]);
+    await turnOffInviteLink(db, morgan.id);
+    assert.ok(await makeInviteLink(db, morgan.id, true, at(9)));
+    assert.deepEqual(await read(morgan.id), ['v1', iso(9)]);
+  });
+
+  // Avery has no link. "Get your invite link" on a form drawn under the four
+  // rules, sent once an invite can lower a fee, makes the link and records
+  // the four. The card for a new link then lists the five, and records them.
+  await withEnv(CREDIT, async () => {
+    assert.ok(await makeInviteLink(db, avery.id, false, at(10)));
+    assert.deepEqual(await read(avery.id), ['links-1', iso(10)]);
+    assert.equal((await getInviteLink(db, avery.id)).rulesAccepted, false);
+    assert.ok(await replaceInviteLink(db, avery.id, true, at(11)));
+    assert.deepEqual(await read(avery.id), ['v1', iso(11)]);
   });
   // With the switch unset there is no block to press anything in, and
   // nothing is accepted.
   await withEnv(UNSET, async () => {
-    await acceptInviteRules(db, morgan.id, at(9));
-    assert.deepEqual(await read(morgan.id), ['v1', iso(7)]);
+    await db.query("update coach_invite set rules_version = 'links-1' where coach_id = $1", [avery.id]);
+    await acceptInviteRules(db, avery.id, true, at(12));
+    assert.ok(await replaceInviteLink(db, avery.id, true, at(12)));
+    assert.deepEqual(await read(avery.id), ['links-1', iso(11)]);
   });
 });
 
@@ -1910,7 +2311,7 @@ test('end to end: a coach gets a link, another signs up through it and reads the
     // Dana takes payments, and gets a link from the block on Payments.
     const dana = await payable(s, 'Dana Lopez');
     const danaCookie = await coachCookie(db, dana.coach.id);
-    await postForm(base, '/app/payments/invite', danaCookie, { action: 'get' });
+    await press(base, danaCookie, 'get');
     const link = /value="(https:\/\/coachatron\.com\/i\/[A-Za-z0-9_-]{22})"/.exec(await blockOn(base, danaCookie))?.[1];
     assert.ok(link, 'the block shows the link');
     const code = link.slice(link.indexOf('/i/') + 3);
@@ -1940,15 +2341,16 @@ test('end to end: a coach gets a link, another signs up through it and reads the
     assert.equal((await postSellerEvent(base, { sellerKey: rileyCoach.handle, chargesEnabled: true, mode: 'test' })).status, 200);
     const riley = await sessionFor(db, rileyCoach, 6000);
 
-    // A parent pays Riley $60.00, eight days ago. Riley has the $10 to use
-    // and no rate reading is on file, so this checkout is the reading: the
-    // standard fee, $3.00. A fifth of it is Dana's, to use a week later.
-    const first = await pay(s, riley, 'ns_pay_riley_1', { occurredAt: new Date(Date.now() - 8 * DAY_MS) });
+    // A parent pays Riley $60.00. Riley has the $10 to use and no rate
+    // reading is on file, so this checkout is the reading: the standard
+    // fee, $3.00. A fifth of it is Dana's, to use a week later.
+    const first = await pay(s, riley, 'ns_pay_riley_1');
     assert.deepEqual([first.status, first.hosted], [200, true]);
     assert.equal((await bookingByKey(db, first.key)).status, 'booked');
     assert.deepEqual([relay.charges[0].sellerKey, relay.charges[0].feeBps, relay.charges[0].feeCents], [rileyCoach.handle, undefined, 300]);
     assert.deepEqual(await given(db), [[dana.coach.id, rileyCoach.id, 'ns_pay_riley_1', 300, 60]]);
-    assert.equal(await usable(db, dana.coach.id), 60, 'the week is over');
+    assert.equal(await usable(db, dana.coach.id), 0, 'not before the week is over');
+    assert.equal(await usable(db, dana.coach.id, new Date(Date.now() + 7 * DAY_MS + 60_000)), 60, 'and from then on');
     assert.equal(await usable(db, rileyCoach.id), 1000);
 
     // A second $60.00 payment to Riley carries the welcome: a fee of 1
@@ -1960,6 +2362,11 @@ test('end to end: a coach gets a link, another signs up through it and reads the
     assert.deepEqual([used?.use_cents, used?.fee_cents, used?.status], [299, 1, 'spent']);
     assert.equal(await usable(db, rileyCoach.id), 701);
     assert.equal((await given(db)).length, 1);
+
+    // A week passes. There is no clock to move here, so the day that one
+    // row can first be used is set back by hand.
+    await db.query("update fee_credit set usable_at = usable_at - interval '8 days' where payment_ref = 'ns_pay_riley_1'");
+    assert.equal(await usable(db, dana.coach.id), 60, 'the week is over');
 
     // Then a parent pays Dana $35.00: the relay is asked for 329 basis
     // points, a fee of $1.15 in place of $1.75.
@@ -1997,7 +2404,7 @@ test('the block, both notices and the card keep to plain words, show no total an
     const never = await seedCoachWithSession(db, { paymentsReady: false, name: 'Never Connected' });
 
     keep('block: no link yet', await blockOn(base, cookie), BLOCK);
-    await postForm(base, '/app/payments/invite', cookie, { action: 'get' });
+    await press(base, cookie, 'get');
     keep('block: with a link', await blockOn(base, cookie), BLOCK);
     keep('block: asked to replace', await blockOn(base, cookie, '?invite=new'), []);
     keep('block: asked to turn off', await blockOn(base, cookie, '?invite=off'), []);
@@ -2014,7 +2421,7 @@ test('the block, both notices and the card keep to plain words, show no total an
     const paused = await blockOn(base, cookie);
     assert.match(paused, /Fee reductions are paused right now\./);
     keep('block: paused', paused, BLOCK);
-    await postForm(base, '/app/payments/invite', cookie, { action: 'new' });
+    await press(base, cookie, 'new');
     keep('block: replaced', await blockOn(base, cookie, '?invite=replaced'), BLOCK);
     await withEnv({ COACH_INVITES: 'tester@example.com' }, async () => keep('block: invite-only', await blockOn(base, cookie), BLOCK));
     await withEnv({ COACH_INVITES: 'tester@example.com', COACH_INVITE_LIMIT: '0' }, async () => keep('block: invite-only and full', await blockOn(base, cookie), BLOCK));
@@ -2022,7 +2429,10 @@ test('the block, both notices and the card keep to plain words, show no total an
     const unread = await blockOn(base, cookie);
     assert.match(unread, /Show my invite link/);
     keep('block: the rules to read first', unread, BLOCK);
-    await postForm(base, '/app/payments/invite', cookie, { action: 'rules' });
+    const unreadNew = await blockOn(base, cookie, '?invite=new');
+    assert.match(unreadNew, /Get a new link\?[\s\S]*Tell them your fee goes down if they join\./);
+    keep('block: asked to replace, with the rules to read first', unreadNew, []);
+    await press(base, cookie, 'rules');
     const code = await getInviteCode(db, dana.coach.id);
     assert.ok(code);
     const invited = holding(code);
@@ -2034,7 +2444,7 @@ test('the block, both notices and the card keep to plain words, show no total an
     // The card.
     keep('card', cardOn(await getPage(base, '/app/payments', await coachCookie(db, riley.coach.id))), LONG);
 
-    await postForm(base, '/app/payments/invite', cookie, { action: 'off' });
+    await press(base, cookie, 'off');
     keep('block: turned off', await blockOn(base, cookie, '?invite=turned-off'), BLOCK);
     keep('block: not connected', await blockOn(base, await coachCookie(db, never.coach.id)), []);
 
@@ -2046,8 +2456,8 @@ test('the block, both notices and the card keep to plain words, show no total an
     keep('notice: sign-in, short', noticeOn(await pageAt(base, '/signin', full)), SHORT);
     for (const [which, open] of Object.entries(SIGN_UP_FORMS)) keep(`notice: ${which}, short`, noticeOn((await open(s, full, 'Finley Brooks')).page), SHORT);
   });
-  assert.equal(pieces.size, 22);
-  assert.equal([...pieces.keys()].filter((label) => label.startsWith('block:')).length, 12);
+  assert.equal(pieces.size, 23);
+  assert.equal([...pieces.keys()].filter((label) => label.startsWith('block:')).length, 13);
 
   for (const [label, { markup, numbers }] of pieces) {
     // A link's own code and a start link's token are random letters: they
@@ -2064,9 +2474,14 @@ test('the block, both notices and the card keep to plain words, show no total an
     // coach to send.
     assert.doesNotMatch(read, /sms:|mailto:|tel:/i, label);
     assert.doesNotMatch(read, /<textarea|type="(?:tel|email)"|name="(?:to|phone|email|contact|message|body)"/i, label);
-    // The only box is the link itself, which cannot be typed in.
+    // The only box is the link itself, which cannot be typed in. The one
+    // other field is hidden and says which rules its form listed.
     for (const input of read.match(/<input[^>]*>/g) ?? []) {
-      assert.match(input, /^<input id="invite-link" type="text" readonly value="https:\/\/coachatron\.com\/i\/" onfocus="this\.select\(\)" \/>$/, label);
+      assert.match(
+        input,
+        /^<input (?:id="invite-link" type="text" readonly value="https:\/\/coachatron\.com\/i\/" onfocus="this\.select\(\)"|type="hidden" name="rules" value="v1\.[0-9a-f]{16}") \/>$/,
+        label,
+      );
     }
     // Every link stays on Coachatron's own pages.
     for (const href of [...read.matchAll(/href="([^"]*)"/g)].map((m) => m[1])) {
@@ -2422,7 +2837,7 @@ test('migration 0048 adds one column, can run again, and is written the way the 
   await withEnv(CREDIT, async () => {
     dana = await createCoach(db, { phone: null, email: 'dana@example.com', name: 'Dana Lopez', tz: TZ });
     await db.query('insert into coach_payments (coach_id, charges_enabled, checked_at) values ($1, true, now())', [dana.id]);
-    assert.ok(await makeInviteLink(db, dana.id, new Date('2026-11-30T12:00:00Z')));
+    assert.ok(await makeInviteLink(db, dana.id, true, new Date('2026-11-30T12:00:00Z')));
   });
   const before = (await db.query('select code, rules_version, rules_at from coach_invite')).rows;
   for (let run = 0; run < 2; run += 1) {

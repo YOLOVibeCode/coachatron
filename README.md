@@ -181,7 +181,7 @@ To exercise real Connect Hub, SMS, and email against Noctusoft `ns` (not used in
 | `STORE_BASE_URL` | Optional. Host for signed buy links (`/buy/connect/…`), and the base of the relay's hosted page a checkout with a lower fee sends the parent to (`/pay/…`); defaults to `RELAY_BASE_URL`, then the relay's store host `https://store.noctusoft.com` |
 | `STORE_WEBHOOK_URL` | Optional. The URL store events are signed for, checked on `/webhooks/store`; defaults to `APP_BASE_URL` + `/webhooks/store` |
 | `RELAY_APP_ENV` | Set to `dev` so relay email is captured (smtp4dev) instead of delivered |
-| `SESSION_SECRET` | Signs the parent "My sessions" cookie (`cx_my`). Set a long random value in every environment |
+| `SESSION_SECRET` | Signs the parent "My sessions" cookie (`cx_my`) and, while `COACH_INVITE_LINKS` is `credit`, the hidden fields that say which notice a sign-up form showed and which rules the invite block listed. Set a long random value in every environment |
 | `APP_ENV` | `development`, `uat` or `production`; Railway's environment name when unset. Shown on `/health` |
 | `ALLOW_TEST_PAYMENTS` | Production only, default off. Off: a test-mode payment, refund or dispute event is not applied (no booking, no credit), and a coach whose payment account is a test one cannot take bookings. `1` or `true` lets production take test payments. Other environments always take them |
 | `COACH_INVITES` | Optional. Comma-separated emails and mobile numbers that may create a coach account. Unset or blank: sign-up stays open (dev, UAT, tests). Set in production for invite-only testers. Existing coaches can still sign in |

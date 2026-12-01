@@ -399,8 +399,12 @@ SPEC.md §8.1.
     by a payment ref of its own (`from_payment_id`), which is how a refund
     names it; the paid coach's `coach_inviter` row has `notice_at` set and
     `ended_at` null; the inviting coach's `coach_invite.rules_version` is
-    `v1`, whether their link is on or off; and, in production, the payment
-    was live money. An amount that rounds down to 0 writes no row.
+    `v1`, whether their link is on or off; the payment was made (`paid_at`)
+    no earlier than that `notice_at` and that row's `rules_at`, so one made
+    before the paid coach said OK, or before the inviting coach accepted
+    the rules, gives nothing however late its event arrives; and, in
+    production, the payment was live money. An amount that rounds down to 0
+    writes no row.
   - **Refunds** write nothing: what a coach can use (above) leaves out a
     row whose payment is `refunded`.
   - **Telling the invited coach.** A link is read with how many coaches
@@ -408,9 +412,13 @@ SPEC.md §8.1.
     the long notice while fewer than 25 count, else a short one about the
     $10 alone. Each form that can create the account carries a hidden
     field, `invite_notice`: the notice's version and the first 16 hex
-    characters of a SHA-256 over that version and the link's code. On the
-    post the server works it out again from the `cx_invite` cookie, so a
-    field made for another link counts as no notice shown. `createCoach`
+    characters of an HMAC-SHA256 over that version and the link's code. The
+    key is derived from `SESSION_SECRET` for this use only; with the secret
+    unset or under 32 characters it is a key of the process's own, and a
+    form drawn before a restart then counts as having shown nothing. On the
+    post the server works the field out again from the `cx_invite` cookie,
+    so one made for another link, or by anyone but the server, counts as no
+    notice shown. `createCoach`
     then writes, in the transaction and under the lock it already takes
     for the inviting coach: `notice_version` `v1` and `notice_at` when the
     long notice was shown and fewer than 25 count; `v1-nofee` and no
@@ -423,10 +431,18 @@ SPEC.md §8.1.
     unanswered. `ok` does what a sign-up that showed the long notice does,
     under the same lock. `no` sets `ended_at`.
   - **The rules.** `coach_invite.rules_version` is `v1` once the coach has
-    accepted the five rules, and `rules_at` says when: on "Get your invite
-    link", on "Get a new link", and on "Show my invite link"
-    (`POST /app/payments/invite`, `action=rules`). No statement replaces
-    `v1` with `links-1`.
+    accepted the five rules, and `rules_at` says when they first did. Each
+    form of the block that lists the five rules carries a hidden field,
+    `rules`: the version and a signature over it and the coach's id, made
+    as `invite_notice` is. "Get your invite link", "Get a new link" and
+    "Show my invite link" (`POST /app/payments/invite`, `action=rules`)
+    record `v1` only when the form that was sent carries that field and the
+    switch is `credit`. Otherwise they record `links-1`, so a form drawn
+    under the four rules and sent later records the four, and the block
+    then lists the five to read before the link shows. The card that asks
+    before a new link lists the five for a coach who has not accepted them.
+    `rules_at` is written only when the version on the row changes, so a
+    new link does not move it. No statement replaces `v1` with `links-1`.
 - **Confirmations.** A booked parent gets one confirmation with the manage
   link: a text when they ticked the texts box, an email when they gave an
   address. The page they return to after paying shows the link as well.

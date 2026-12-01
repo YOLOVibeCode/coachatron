@@ -167,7 +167,7 @@ test('docs say how an invite lowers a fee, with the numbers the code works with,
   assert.match(invites, /Nothing counts until the invited coach was told/);
   assert.match(invites, /one card\s+on Payments, above "This week", with "OK" and "No thanks"/);
   assert.match(invites, /Whether a payment gives fee credit is settled as its fee\s+record is first written, in the same transaction/);
-  assert.match(invites, /No payment gives\s+fee credit to a coach who has not accepted them/);
+  assert.match(invites, /No payment gives\s+fee credit to a coach who has\s+not accepted them/);
   assert.match(invites, new RegExp(`version \`${INVITE_RULES_VERSION}\`, the title of \`docs/legal/invite-rules\\.md\``));
   assert.match(invites, /\*\*Set back to `on`\.\*\* New fee credit stops, and no checkout takes a lower\s+fee\. What was recorded stays/);
   // One level, and a second is not one line away.
@@ -206,6 +206,28 @@ test('docs say how an invite lowers a fee, with the numbers the code works with,
   const parents = read('docs/legal/parent-terms.md');
   assert.match(parents, /Coachatron's fee \(up to 5%\)\s+comes out of the coach's side of the payment/);
   assert.doesNotMatch(parents, /Coachatron's fee \(5%\)/);
+});
+
+test('docs say that a payment counts only when it was made after its coach was told and the rules were accepted, and that what a form showed is signed', () => {
+  const invites = section(read('SPEC.md'), '### 9.6 Coach invites').replace(/\s+/g, ' ');
+  const platform = section(read('docs/PLATFORM.md'), '### 2.2 From publish to a paid booking').replace(/\s+/g, ' ');
+
+  // Only a payment made after its coach was told, and after the inviting
+  // coach accepted the rules, counts.
+  assert.match(invites, /Only a payment made after its coach was told counts: one made before they said OK gives nothing, however late its event arrives\./);
+  assert.match(invites, /No payment gives fee credit to a coach who has not accepted them, and none that was made before they did\./);
+  assert.match(platform, /the payment was made \(`paid_at`\) no earlier than that `notice_at` and that row's `rules_at`/);
+
+  // What a form showed is said by a field the server signs, and the rules
+  // recorded are the ones the form listed.
+  assert.match(invites, /tied to the link it was shown for and signed by the server/);
+  assert.match(invites, /What is recorded is what the form listed, not what the switch says when the form is sent/);
+  assert.match(invites, /keeps when the coach first accepted them \(`coach_invite\.rules_at`\); a new link does not move that time/);
+  assert.match(platform, /the first 16 hex characters of an HMAC-SHA256 over that version and the link's code\. The key is derived from `SESSION_SECRET` for this use only/);
+  assert.doesNotMatch(platform, /SHA-256 over that version/);
+  assert.match(platform, /a hidden field, `rules`: the version and a signature over it and the coach's id/);
+  assert.match(platform, /`rules_at` is written only when the version on the row changes, so a new link does not move it/);
+  assert.match(read('README.md'), /^\| `SESSION_SECRET` \|[^\n]*the hidden fields that say which notice a sign-up form showed and which rules the invite block listed/m);
 });
 
 test('docs describe refunds as built and name the relay refund route and events', () => {
