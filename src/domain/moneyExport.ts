@@ -1,5 +1,6 @@
 import type { DbClient } from '../db/client.js';
 import { csvDollars, csvFile, isoInZone } from '../lib/csv.js';
+import { formatWeekRangeLabel } from '../lib/time.js';
 import { namesList } from './bookingMessages.js';
 import { purchaseKind } from './refunds.js';
 import type { LimitRule } from './requestLimits.js';
@@ -133,6 +134,19 @@ export function customRange(fromRaw: unknown, toRaw: unknown, tz: string): Expor
     label: `${dayText(first)}-to-${dayText(last)}`,
     words: `${dayText(first)} to ${dayText(last)}`,
   };
+}
+
+/** Inclusive calendar span for the download UI, e.g. "Nov 1 – Nov 30, 2026". */
+export function formatExportRangeSpan(range: ExportRange, tz: string): string {
+  const lastDay = new Date(range.until.getTime() - 1);
+  const core = formatWeekRangeLabel(range.from, range.until, tz);
+  const yearFmt = new Intl.DateTimeFormat('en-US', { timeZone: tz, year: 'numeric' });
+  const fromYear = yearFmt.format(range.from);
+  const toYear = yearFmt.format(lastDay);
+  if (fromYear === toYear) return `${core}, ${toYear}`;
+  const dayYear = (d: Date) =>
+    new Intl.DateTimeFormat('en-US', { timeZone: tz, month: 'short', day: 'numeric', year: 'numeric' }).format(d);
+  return `${dayYear(range.from)} – ${dayYear(lastDay)}`;
 }
 
 const isGiven = (v: unknown): boolean => v !== undefined && v !== '';

@@ -189,6 +189,10 @@ export const POSTCARD_TOKENS_CSS = `
     font-family: ui-sans-serif, system-ui, sans-serif;
     font-size: 16px;
   }
+  input:focus-visible, select:focus-visible, textarea:focus-visible {
+    outline: 2px solid var(--teal);
+    outline-offset: 2px;
+  }
   button, .action {
     display: inline-block;
     margin-top: 18px;
@@ -532,6 +536,14 @@ export const POSTCARD_TOKENS_CSS = `
     font-weight: 600;
   }
   .download-custom[hidden] { display: none; }
+  .download-range-span { margin: 4px 0 0; font-size: 0.85rem; }
+  .download-custom-pair {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px 12px;
+    margin-top: 8px;
+  }
+  .download-custom-field label { margin-top: 0; }
   .download-rows { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; }
   .download-row {
     display: flex;
