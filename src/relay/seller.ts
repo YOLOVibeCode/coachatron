@@ -121,14 +121,24 @@ export interface SellerCheckout {
   orderRef: string | null;
   /** Whether the checkout takes test or live money, as the relay says. */
   mode: 'test' | 'live' | null;
-  /** What the checkout charges. */
+  /** What the checkout charges; null when the answer named no amount that
+   * is a whole number of cents from 0 to MAX_CENTS. */
   amountCents: number | null;
-  /** The application fee the checkout takes. */
+  /** The application fee the checkout takes; null in the same cases. */
   feeCents: number | null;
 }
 
+/** The most cents the app keeps anywhere: its columns for cents are 32-bit
+ * integers. */
+const MAX_CENTS = 2_147_483_647;
+
 const refOrNull = (value: unknown): string | null => (typeof value === 'string' && value ? value : null);
-const centsOrNull = (value: unknown): number | null => (typeof value === 'number' && Number.isInteger(value) ? value : null);
+/** A whole number of cents from 0 to MAX_CENTS, or null. A number outside
+ * that is not an amount or a fee, so it is read as none and fails the
+ * caller's check like a missing one. It is then never handed to the
+ * database, which would refuse it with a message that quotes it. */
+const centsOrNull = (value: unknown): number | null =>
+  typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= MAX_CENTS ? value : null;
 
 /**
  * Asks the relay for a hosted checkout of one amount paid to this seller,

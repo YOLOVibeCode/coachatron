@@ -367,7 +367,9 @@ SPEC.md §8.1.
     `fee_checkout_unmatched` and `fee_settle_failed`. A code is passed on,
     to the alert and to the log, only when it is shaped as the relay writes
     its codes: capital letters, digits and underscores, starting with a
-    letter. Any other text in its place is dropped whole.
+    letter. Any other text in its place is dropped whole. An answer that is
+    not JSON is not quoted either: its log line names the kind of error and
+    nothing of the answer.
 - **Confirmations.** A booked parent gets one confirmation with the manage
   link: a text when they ticked the texts box, an email when they gave an
   address. The page they return to after paying shows the link as well.

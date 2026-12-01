@@ -108,5 +108,13 @@ test('the fake relay charge route answers as the relay does: required fields, th
     assert.equal(relay.charges.filter((c) => c.status === 200).length, 12);
     assert.equal(relay.charges.filter((c) => c.replay).length, 1);
     assert.equal(relay.charges.filter((c) => c.status === 0).length, 1, 'the call left unanswered is recorded too');
+
+    // Or answered once with text that is not JSON, which the relay never
+    // sends: for a test of what the app does with an answer it cannot read.
+    relay.chargeNext = { text: 'not json' };
+    const text = await ask({ ...whole, idempotencyKey: 'k7' });
+    assert.deepEqual([text.status, await text.text()], [200, 'not json']);
+    assert.equal(relay.charges.at(-1)?.checkoutRef, null, 'no checkout was made for it');
+    assert.equal((await ask({ ...whole, idempotencyKey: 'k7' })).status, 200);
   });
 });

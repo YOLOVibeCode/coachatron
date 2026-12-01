@@ -328,14 +328,21 @@ async function endReservation(db: DbClient, rowId: number): Promise<void> {
 
 /** The relay made no checkout for this row, or did not say. A 400 or 422
  * means none exists, so the reservation ends at once. After anything else
- * (no answer in time, a network error, any other status) a checkout may
- * exist, so the row stays reserved until `held_until`; it is never offered
- * to a parent. Every case but a slow relay raises the alert: with the
- * status and the relay's code when it answered, and with nothing when it
- * could not be reached. */
+ * (no answer in time, a network error, any other status, an answer that is
+ * not JSON) a checkout may exist, so the row stays reserved until
+ * `held_until`; it is never offered to a parent. Every case but a slow
+ * relay raises the alert: with the status and the relay's code when it
+ * refused, and with nothing when it could not be reached or its answer
+ * could not be read.
+ *
+ * For a call that failed without a refusal, the log line names the kind of
+ * error and nothing else: TimeoutError, TypeError when the relay could not
+ * be reached, SyntaxError when its answer was not JSON. The error's message
+ * is not logged, because a JSON error's message quotes the answer it could
+ * not read. */
 async function checkoutNotMade(db: DbClient, rowId: number, err: unknown): Promise<void> {
   if (!(err instanceof SellerError)) {
-    console.error(`fee-checkout: the relay did not answer for checkout row ${rowId}:`, err instanceof Error ? err.message : err);
+    console.error(`fee-checkout: the relay did not answer for checkout row ${rowId}: ${err instanceof Error ? err.name : 'error'}`);
     if (!timedOut(err)) postAlert('fee_checkout_refused');
     return;
   }

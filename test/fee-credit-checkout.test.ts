@@ -426,6 +426,16 @@ test('createSellerCheckout posts the camelCase body with the mode header and an 
       amountCents: null,
       feeCents: null,
     });
+    // An amount or a fee is a whole number of cents from 0 to the most an
+    // integer column holds. One outside that reads as none too, and both
+    // ends are read.
+    relay.chargeTamper = (v) => ({ ...v, amountCents: 2_147_483_648, feeCents: -1 });
+    const outside = await createSellerCheckout('dana', { ...args, idempotencyKey: 'idem-5', live: false });
+    assert.deepEqual([outside.amountCents, outside.feeCents], [null, null]);
+    assert.notEqual(outside.checkoutRef, null, 'the rest of the answer is read as it was');
+    relay.chargeTamper = (v) => ({ ...v, amountCents: 2_147_483_647, feeCents: 0 });
+    const ends = await createSellerCheckout('dana', { ...args, idempotencyKey: 'idem-6', live: false });
+    assert.deepEqual([ends.amountCents, ends.feeCents], [2_147_483_647, 0]);
   });
 });
 
@@ -1029,6 +1039,47 @@ test('every other refusal keeps the reservation too, and only a plain relay code
   });
 });
 
+test('an answer that is not JSON falls back to the signed buy link and keeps the reservation, and none of its text is logged or sent', async (t) => {
+  const logged = quiet(t);
+  await scene({ ...CREDIT, ...SLACK }, async ({ relay, db, base, alerts }) => {
+    const seed = await payableCoach(db, relay, { creditCents: 100_000 });
+    await rateReading(db);
+    // What the JSON parser says of text it cannot read quotes that text: all
+    // of a short answer, and of a longer one its first ten characters or the
+    // ten on each side of the place the parser stopped at. Each answer here,
+    // with a part of it that the parser's message would carry.
+    const answers: Array<[string, string]> = [
+      ['tel 4155550123', '4155550123'],
+      ['Ab3dEf6hIj9kLm2nOp5qRs opens the checkout page', 'Ab3dEf6hIj'],
+      ['{"checkoutRef":"ns_chk_0123456789abcdef","note": dana@example.com}', 'dana@examp'],
+    ];
+    for (const [answer, quoted] of answers) {
+      // A kind alerts once in ten minutes, and an address starts two checkouts a day for a coach.
+      await alertsFromHere(alerts);
+      await forgetAddress(db);
+      const key = await startBooking(base, seed);
+      const asked = relay.charges.length;
+      relay.chargeNext = { text: answer };
+      assertBuyLink(await tap(base, seed, key), `an answer that is not JSON (${answer})`);
+      assert.equal(relay.charges.length, asked + 1, 'the relay was asked once');
+      // The relay may have made a checkout, so the reservation stays, and
+      // nothing of the answer was kept.
+      const row = (await feeCheckouts(db)).at(-1)!;
+      assert.deepEqual(
+        [row.status, row.checked, row.use_cents, row.checkout_ref, row.order_ref, row.fee_cents, row.answered_at],
+        ['held', false, 174, null, null, null, null],
+        answer,
+      );
+      // The line names the kind of error and carries none of the answer.
+      const lines = logged();
+      assert.ok(lines.includes(`fee-checkout: the relay did not answer for checkout row ${row.id}: SyntaxError`), `the kind of error is logged (${answer})`);
+      assert.ok(!lines.some((line) => line.includes(quoted) || /4155550123|Ab3dEf|dana|example\.com/.test(line)), `and nothing of the answer (${answer})`);
+      await alertsSettled();
+      assert.deepEqual(alerts, ['Coachatron fee_checkout_refused'], `the alert carries nothing (${answer})`);
+    }
+  });
+});
+
 test('a relay that does not answer in 8 seconds falls back to the signed buy link and keeps the reservation, with no alert', async (t) => {
   const logged = quiet(t);
   const asked: number[] = [];
@@ -1056,7 +1107,8 @@ test('a relay that does not answer in 8 seconds falls back to the signed buy lin
     assert.equal(await usable(db, seed.coach.id), 0);
     await alertsSettled();
     assert.deepEqual(alerts, [], 'a slow relay is not a refusal');
-    assert.ok(logged().some((line) => /fee-checkout: the relay did not answer for checkout row \d+/.test(line)));
+    // The line says which row and the kind of error, and nothing else.
+    assert.ok(logged().some((line) => /^fee-checkout: the relay did not answer for checkout row \d+: TimeoutError$/.test(line)));
   });
 });
 
@@ -1198,7 +1250,7 @@ test("the wait for the coach's lock and the relay call share the parent's 8 seco
 });
 
 test('a relay that cannot be reached falls back to the signed buy link, keeps the reservation and raises the alert with nothing in it', async (t) => {
-  quiet(t);
+  const logged = quiet(t);
   await scene({ ...CREDIT, ...SLACK }, async ({ relay, db, base, alerts }) => {
     const seed = await payableCoach(db, relay, { creditCents: 60 });
     await rateReading(db);
@@ -1213,6 +1265,8 @@ test('a relay that cannot be reached falls back to the signed buy link, keeps th
     assert.equal(await usable(db, seed.coach.id), 0);
     await alertsSettled();
     assert.deepEqual(alerts, ['Coachatron fee_checkout_refused'], 'no status and no code: there was no answer');
+    // The log line says which row and the kind of error, and nothing else.
+    assert.ok(logged().includes(`fee-checkout: the relay did not answer for checkout row ${row.id}: TypeError`));
   });
 });
 
@@ -1295,6 +1349,40 @@ test('an answer with the wrong fee, amount, mode or ref shape falls back to the 
       } else {
         assert.deepEqual(alerts, ['Coachatron fee_checkout_refused'], `${what}: an answer the app could not use, with nothing of it in the alert`);
       }
+    }
+  });
+});
+
+test('a fee in the answer that is not a whole number of cents the app can keep is read as no fee: the check fails, the refs are kept, and the number is neither logged nor sent', async (t) => {
+  const logged = quiet(t);
+  await scene({ ...CREDIT, ...SLACK }, async ({ relay, db, base, alerts }) => {
+    const seed = await payableCoach(db, relay, { creditCents: 100_000 });
+    await rateReading(db);
+    // One more than an integer column holds, a longer number, and one below 0.
+    for (const feeCents of [2_147_483_648, 14_155_550_123, -1]) {
+      await alertsFromHere(alerts);
+      await forgetAddress(db);
+      const key = await startBooking(base, seed);
+      const before = relay.charges.length;
+      relay.chargeTamper = (v) => ({ ...v, feeCents });
+      assertBuyLink(await tap(base, seed, key), `a fee of ${feeCents}`);
+      const call = relay.charges[before];
+      // The answer is kept like any other that fails its check: the refs,
+      // so a payment through the checkout can still be matched, and no fee.
+      const row = (await feeCheckouts(db)).at(-1)!;
+      assert.deepEqual(
+        [row.status, row.checked, row.use_cents, row.fee_cents, row.checkout_ref, row.order_ref, row.answered_at === null],
+        ['held', false, 174, null, call.checkoutRef, call.orderRef, false],
+        `a fee of ${feeCents}`,
+      );
+      const lines = logged();
+      assert.ok(lines.includes(`fee-checkout: the relay's answer for checkout row ${row.id} did not pass its check (fee)`), `a fee of ${feeCents}`);
+      // The number by itself, not as part of a longer one or of a date.
+      const theNumber = new RegExp(`(?<![\\d-])${feeCents}(?!\\d)`);
+      assert.ok(!lines.some((line) => theNumber.test(line)), `the number is not logged (${feeCents})`);
+      assert.ok(!lines.some((line) => line.includes('fee-checkout: not made')), `the database was not handed it (${feeCents})`);
+      await alertsSettled();
+      assert.deepEqual(alerts, ['Coachatron fee_rate_mismatch · expected_cents=1 · answered_cents=none · amount_cents=3500'], `a fee of ${feeCents}`);
     }
   });
 });

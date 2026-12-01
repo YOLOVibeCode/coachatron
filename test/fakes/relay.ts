@@ -138,9 +138,11 @@ export interface FakeRelay {
    * (store/provider/registry.js modeForRow). False by default: the header
    * decides, and a call without one is live. */
   testPinned: boolean;
-  /** The next call to the charge route only: answer this error, or never
-   * answer ('hang', until the app gives up or the fake closes). */
-  chargeNext: { status: number; code: string } | 'hang' | null;
+  /** The next call to the charge route only: answer this error, answer 200
+   * with this text as the whole body (`text`: not JSON, which the relay
+   * never sends, and no checkout is made), or never answer ('hang', until
+   * the app gives up or the fake closes). */
+  chargeNext: { status: number; code: string } | { text: string } | 'hang' | null;
   /** The next successful call to the charge route only: change the answer
    * before it is sent. The checkout the fake made is unchanged. */
   chargeTamper: ((view: FakeChargeView) => FakeChargeView) | null;
@@ -192,7 +194,7 @@ export async function startFakeRelay(): Promise<FakeRelay> {
     feeDefaultBps: 500,
     feeCeilingBps: 500,
     testPinned: false,
-    chargeNext: null as { status: number; code: string } | 'hang' | null,
+    chargeNext: null as { status: number; code: string } | { text: string } | 'hang' | null,
     chargeTamper: null as ((view: FakeChargeView) => FakeChargeView) | null,
   };
   const refunds: FakeRefund[] = [];
@@ -345,6 +347,11 @@ export async function startFakeRelay(): Promise<FakeRelay> {
     if (next === 'hang') {
       // No answer: the app's own timeout ends the wait.
       call.status = 0;
+      return;
+    }
+    if (next && 'text' in next) {
+      // A 200 whose body is not JSON. No checkout is made.
+      res.status(200).type('text/plain').send(next.text);
       return;
     }
     if (next) {
