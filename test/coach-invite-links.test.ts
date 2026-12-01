@@ -2361,24 +2361,376 @@ test("one coach is shown a short, cleaned form of another coach's name", () => {
   }
 });
 
-// The address rules try each place in a word against every later place, so
-// the cost grows with the square of what is read: 200 characters. These are
-// the slowest names of that length a search over letters, dots, digits and
-// marks found, and the characters that become several when normalized,
-// which must not make what is read any longer.
+const ZWNJ = '\u200C';
+const ZWJ = '\u200D';
+
+// A joiner (U+200C or U+200D) draws nothing itself and changes how the
+// letters either side of it are drawn. Persian and Kurdish names in Arabic
+// script, and names in the scripts of India and Sri Lanka, are spelled with
+// one: without it the name is misspelled. They are written here by code
+// point, so the joiner can be seen and this file holds no text that runs
+// right to left.
+const SPELLED_WITH_A_JOINER: Array<[string, string]> = [
+  ['Persian, Fatemeh-Zahra', `\u0641\u0627\u0637\u0645\u0647${ZWNJ}\u0632\u0647\u0631\u0627`],
+  ['Persian, Ali-Reza', `\u0639\u0644\u06CC${ZWNJ}\u0631\u0636\u0627`],
+  ['Kurdish, Hejar', `\u0647\u0647${ZWNJ}\u0698\u0627\u0631`],
+  ['Sinhala, Sri', `\u0DC1\u0DCA${ZWJ}\u0DBB\u0DD3`],
+  ['Sinhala, Premadasa', `\u0DB4\u0DCA${ZWJ}\u0DBB\u0DDA\u0DB8\u0DAF\u0DCF\u0DC3`],
+  ['Kannada, Rajkumar', `\u0CB0\u0CBE\u0C9C\u0CCD${ZWNJ}\u0C95\u0CC1\u0CAE\u0CBE\u0CB0\u0CCD`],
+  ['Bengali, Rachel', `\u09B0${ZWJ}\u09CD\u09AF\u09BE\u099A\u09C7\u09B2`],
+  ['Marathi, Karhade', `\u0915\u0930\u094D${ZWJ}\u0939\u093E\u0921\u0947`],
+];
+
+// Emoji that take several code points to draw one picture.
+
+/** The flags of England, Scotland and Wales: a black flag and the letters of
+ * a region, written in tag characters, which draw nothing by themselves. */
+const ENGLAND = '\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}';
+const SCOTLAND = '\u{1F3F4}\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}';
+const WALES = '\u{1F3F4}\u{E0067}\u{E0062}\u{E0077}\u{E006C}\u{E0073}\u{E007F}';
+/** A family and a teacher, each joined into one picture with U+200D, and a
+ * heart with the selector that gives it its colour. */
+const FAMILY = `\u{1F468}${ZWJ}\u{1F469}${ZWJ}\u{1F467}${ZWJ}\u{1F466}`;
+const TEACHER = `\u{1F9D1}${ZWJ}\u{1F3EB}`;
+const RED_HEART = '\u2764\uFE0F';
+
+/** The circled digits that have no plain form, 0 to 9 in each style. */
+const tenFrom = (zero: string, one: number) => [zero, ...Array.from({ length: 9 }, (_, i) => String.fromCodePoint(one + i))];
+const CIRCLED_WITH_NO_PLAIN_FORM: Array<[string, string[]]> = [
+  ['negative circled', tenFrom('\u24FF', 0x2776)],
+  ['circled sans-serif', tenFrom('\u{1F10B}', 0x2780)],
+  ['negative circled sans-serif', tenFrom('\u{1F10C}', 0x278a)],
+  // There is no double circled zero: the plain circled one stands in.
+  ['double circled', tenFrom('\u24EA', 0x24f5)],
+];
+
+/** Each character of a text with a mark after it: U+0332 underlines it. */
+const marked = (text: string, mark: string) => Array.from(text, (c) => c + mark).join('');
+
+test('a name spelled with a joiner keeps it, and a joiner that spells nothing is still dropped', () => {
+  for (const [label, name] of SPELLED_WITH_A_JOINER) {
+    assert.equal(shownCoachName(name), name, label);
+    assert.equal(shownCoachName(`Coach ${name} 23`), `Coach ${name} 23`, `${label}, among other words`);
+  }
+
+  const ali = SPELLED_WITH_A_JOINER[1][1];
+  const joined = ali.replace(ZWNJ, '');
+  for (const joiner of [ZWNJ, ZWJ]) {
+    const hex = joiner === ZWNJ ? 'U+200C' : 'U+200D';
+    // Between the digits of those scripts, which are not letters: the
+    // number goes, and no joiner is left where it stood.
+    for (const zero of [0x0660, 0x06f0, 0x0966, 0x09e6, 0x0ce6]) {
+      const number = Array.from('5125550142', (d) => String.fromCodePoint(zero + Number(d))).join(joiner);
+      assert.equal(shownCoachName(`Dana ${number}`), 'Dana', `${hex} between digits from U+${zero.toString(16)}`);
+    }
+    // Beside a dot, a Latin letter, a digit or a space, and at either end
+    // of a word.
+    assert.equal(shownCoachName(`Dana \u0645\u062B\u0627\u0644${joiner}.com`), 'Dana', `${hex} before a dot`);
+    assert.equal(shownCoachName(`Dana example.${joiner}\u0645\u062B\u0627\u0644/join`), 'Dana', `${hex} after a dot`);
+    assert.equal(shownCoachName(`${joined}${joiner}abc`), `${joined}abc`, `${hex} before a Latin letter`);
+    assert.equal(shownCoachName(`${joined}${joiner}7`), `${joined}7`, `${hex} before a digit`);
+    assert.equal(shownCoachName(`${joiner}${joined}${joiner} ${joiner}${joined}${joiner}`), `${joined} ${joined}`, `${hex} at the ends of a word`);
+    assert.equal(shownCoachName(`Da${joiner}na Lo${joiner}pez`), 'Dana Lopez', `${hex} in a Latin name`);
+    // Two in a row: neither stands between two letters.
+    assert.equal(shownCoachName(ali.replace(ZWNJ, joiner + joiner)), joined, `${hex} twice`);
+    // A joiner inside the ending of an address does not hide the address.
+    assert.equal(shownCoachName(`Dana example.\u0645\u0648${joiner}\u0642\u0639/join Lopez`), 'Dana Lopez', `${hex} in an ending`);
+  }
+  // A name cut at 40 characters does not end on a joiner.
+  const long = `${'\u0639'.repeat(38)}\u06CC${ZWNJ}\u0631\u0636\u0627`;
+  assert.equal(shownCoachName(long), `${'\u0639'.repeat(38)}\u06CC`);
+});
+
+test('a name keeps its own spelling: only what could hide a number or an address is put in its plain form', () => {
+  const kept: Array<[string, string]> = [
+    ['Thai, sara am after a tone mark', '\u0E19\u0E49\u0E33\u0E1D\u0E19'],
+    ['Lao, sara am', '\u0E84\u0EB3\u0EC4\u0E8A'],
+    ['the Spanish short form of María', 'M\u00AA José García'],
+    ['a Portuguese ordinal', 'João 1\u00BA'],
+    ['an acute accent typed for an apostrophe', 'Sean O\u00B4Connor'],
+    ['a trade mark sign', 'Elite Keepers\u2122'],
+    ['Armenian, the letter ew', '\u053C\u0587\u0578\u0576'],
+    ['Japanese, the old forms of two kanji', '\uFA4F\u592A \uFA19\u7530'],
+    ['a letter typed as a letter and an accent', 'Jose\u0301 Garci\u0301a'],
+  ];
+  for (const [label, name] of kept) {
+    assert.notEqual(name.normalize('NFKC'), name, `${label}: normalizing would change it`);
+    assert.equal(shownCoachName(name), name, label);
+  }
+
+  // What the rules look for is still put in its plain form first: Latin
+  // letters in another style, a full stop written another way, and a sign
+  // that stands for letters.
+  const styled = (text: string, a: number) => Array.from(text, (c) => (/[a-z]/.test(c) ? String.fromCodePoint(a + c.charCodeAt(0) - 97) : c)).join('');
+  for (const [style, a] of [
+    ['mathematical bold', 0x1d41a],
+    ['circled', 0x24d0],
+    ['fullwidth', 0xff41],
+  ] as const) {
+    assert.equal(shownCoachName(`Dana ${styled('example.com', a)}`), 'Dana', `${style} letters`);
+    assert.equal(shownCoachName(`Dana ${styled('www', a)}.example Lopez`), 'Dana Lopez', `${style} www`);
+    assert.equal(shownCoachName(`Dana ${styled('dana', a)}@example`), 'Dana', `${style} letters before an @`);
+  }
+  assert.equal(shownCoachName('Dana example\uFE12com'), 'Dana', 'the full stop set for vertical writing');
+  assert.equal(shownCoachName('Dana example\u3291.com'), 'Dana', 'a circled ideograph before the dot is a letter');
+  assert.equal(shownCoachName('\u2F45\u2F42'), '\u65B9\u6587', 'a name pasted as radical signs is its letters');
+  assert.doesNotMatch(shownCoachName('Dana \u00BD\u2153\u00BC\u215B Lopez'), /\p{N}/u, 'four fractions are eight digits');
+
+  // The signs that keep their form hide nothing: to decide whether a word
+  // is an address it is read in its plain form.
+  assert.equal(shownCoachName('Dana example.c\u00BAm'), 'Dana');
+  assert.equal(shownCoachName('Dana ex\u00AAmple\u2122.com Lopez'), 'Dana Lopez');
+  assert.equal(shownCoachName('Dana O\u00B4Connor.com'), 'Dana');
+});
+
+test('an emoji in a name stays whole, and what draws nothing outside one is still dropped', () => {
+  for (const [label, emoji] of [
+    ['the flag of England', ENGLAND],
+    ['the flag of Scotland', SCOTLAND],
+    ['the flag of Wales', WALES],
+    ['a family', FAMILY],
+    ['a teacher', TEACHER],
+    ['a red heart', RED_HEART],
+  ]) {
+    assert.equal(shownCoachName(`Sam Carter ${emoji}`), `Sam Carter ${emoji}`, label);
+    assert.equal(shownCoachName(`${emoji} Sam ${emoji}${emoji}`), `${emoji} Sam ${emoji}${emoji}`, `${label}, more than once`);
+  }
+
+  // A keycap is a digit in a box, so ten of them are a phone number.
+  const keycaps = Array.from('5125550142', (d) => `${d}\uFE0F\u20E3`).join('');
+  assert.doesNotMatch(shownCoachName(`Dana ${keycaps}`), /[\p{N}\uFE0F]/u);
+  assert.match(shownCoachName(`Dana ${keycaps}`), /^Dana\b/);
+
+  // Outside a whole emoji the same characters draw nothing, and are dropped
+  // as before.
+  assert.equal(shownCoachName(`Dana \u{1F600}${ZWJ}\u{1F600}`), 'Dana \u{1F600}\u{1F600}', 'two faces a joiner makes no one picture of');
+  assert.equal(shownCoachName('Dana\uFE0F Lopez'), 'Dana Lopez', 'a selector after a letter');
+  assert.equal(shownCoachName('Dana \u{E0067}\u{E0062} Lopez'), 'Dana Lopez', 'the letters of a flag with no flag');
+  assert.equal(shownCoachName('Dana \u{1F3F4}\u{E0067}\u{E0062}'), 'Dana \u{1F3F4}', 'a flag that is not finished');
+  assert.equal(shownCoachName('Dana example\uFE0F.com'), 'Dana', 'a selector before a dot');
+  assert.equal(shownCoachName(`Dana ${Array.from('5125550142').join('\uFE0F')}`), 'Dana', 'a selector between digits');
+  assert.equal(shownCoachName(`${FAMILY}${ENGLAND}${RED_HEART}`), 'A coach', 'pictures alone are not a name');
+
+  // A name is cut at 40 characters with an emoji counted as one, and never
+  // in the middle of one.
+  assert.equal(shownCoachName(`${'x'.repeat(39)}${FAMILY}yz`), `${'x'.repeat(39)}${FAMILY}`);
+  assert.equal(shownCoachName(`${'x'.repeat(40)}${FAMILY}`), 'x'.repeat(40));
+  assert.equal(shownCoachName(`Sam ${ENGLAND.repeat(5)}`), `Sam ${ENGLAND.repeat(5)}`);
+});
+
+test('a mark drawn under, over or through the characters of an address hides nothing', () => {
+  // An underline, a strike-through, a slash, a double underline, an overline
+  // and a circle around each character.
+  for (const mark of ['\u0332', '\u0336', '\u0338', '\u0333', '\u0305', '\u20DD']) {
+    const hex = `U+${mark.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}`;
+    assert.equal(shownCoachName(`Lee ${marked('example.com', mark)}`), 'Lee', `${hex} after every character`);
+    assert.equal(shownCoachName(`Lee example.${mark}com`), 'Lee', `${hex} after the dot`);
+    assert.equal(shownCoachName(`Lee example${mark}.com Park`), 'Lee Park', `${hex} before the dot`);
+    assert.equal(shownCoachName(`Lee ${marked('https://example.com', mark)}`), 'Lee', `${hex} in an address with a scheme`);
+    assert.equal(shownCoachName(`Lee ${marked('www.example', mark)} Park`), 'Lee Park', `${hex} in www`);
+    assert.equal(shownCoachName(`Lee ${marked('example.org/join', mark)}`), 'Lee', `${hex} in an address with a path`);
+    // A name written with a dot keeps its marks, and its dot still gets a
+    // space: this is "J.Smith" becoming "J. Smith".
+    assert.equal(shownCoachName(marked('J.Smith', mark)), `${marked('J.', mark)} ${marked('Smith', mark)}`, `${hex} on a name with a dot`);
+  }
+
+  // A letter typed as a letter and an accent is that letter, so a word
+  // reads the same whichever way its accents were typed.
+  assert.equal(shownCoachName('Lee cafe\u0301.com'), 'Lee');
+  assert.equal(shownCoachName('Lee caf\u00E9.com'), 'Lee');
+  assert.equal(shownCoachName('jose\u0301.garci\u0301a'), 'jose\u0301. garci\u0301a');
+  assert.equal(shownCoachName('jos\u00E9.garc\u00EDa'), 'jos\u00E9. garc\u00EDa');
+
+  // Names written with marks come out as they went in: Hebrew with its
+  // points, Arabic with its vowel signs, Hindi, and Yoruba with a tone on a
+  // dotted letter.
+  for (const name of [
+    '\u05D3\u05B8\u05BC\u05E0\u05B8\u05D4',
+    '\u0645\u064F\u062D\u064E\u0645\u064E\u0651\u062F',
+    '\u0921\u0949. \u0936\u0930\u094D\u092E\u093E',
+    '\u1ECCl\u00E1 Ad\u00E9b\u00E1y\u1ECD\u0300',
+  ]) {
+    assert.equal(shownCoachName(name), name, name);
+  }
+});
+
+test('a web address typed in capitals is taken out when it ends in one of the usual endings', () => {
+  assert.equal(shownCoachName('PAT GKACADEMY.COM'), 'PAT');
+  assert.equal(shownCoachName('Pat GkAcademy.Com'), 'Pat');
+  assert.equal(shownCoachName('Pat gkacademy.COM'), 'Pat');
+  assert.equal(shownCoachName('PAT \uFF27\uFF2B\uFF21\uFF23\uFF21\uFF24\uFF25\uFF2D\uFF39\uFF0E\uFF23\uFF2F\uFF2D'), 'PAT', 'in fullwidth capitals');
+  assert.equal(shownCoachName(`PAT ${marked('GKACADEMY.COM', '\u0332')}`), 'PAT', 'underlined');
+  assert.equal(shownCoachName('Pat (GKACADEMY.COM), Lee'), 'Pat Lee');
+  assert.equal(shownCoachName('PAT GKACADEMY.CO.UK'), 'PAT');
+  for (const ending of ['COM', 'Net', 'ORG', 'Info', 'BIZ', 'Edu', 'GOV', 'IO', 'Co', 'US', 'CA']) {
+    assert.equal(shownCoachName(`Pat Keepers.${ending} Lee`), 'Pat Lee', ending);
+    assert.equal(shownCoachName(`Pat Keepers.${ending.toLowerCase()} Lee`), 'Pat Lee', ending.toLowerCase());
+  }
+
+  // Only those endings, and only a whole one. A name written with a dot and
+  // a capital letter is kept, with a space after its dot, as before.
+  assert.equal(shownCoachName('J.Smith'), 'J. Smith');
+  assert.equal(shownCoachName('DR.SMITH'), 'DR. SMITH');
+  assert.equal(shownCoachName('Dana Spam.Example'), 'Dana Spam. Example');
+  assert.equal(shownCoachName('D.J. Carter'), 'D. J. Carter');
+  assert.equal(shownCoachName('Team.USA'), 'Team. USA');
+  assert.equal(shownCoachName('Pat Tele.Comm'), 'Pat Tele. Comm');
+});
+
+test('circled digits that have no plain form are digits too', () => {
+  for (const [style, ten] of CIRCLED_WITH_NO_PLAIN_FORM) {
+    const number = Array.from('5125550142', (d) => ten[Number(d)]);
+    assert.equal(number.length, 10, style);
+    assert.doesNotMatch(number.join(''), /[\p{Nd}]/u, `${style}: none of them is a decimal digit`);
+    assert.equal(shownCoachName(`Kim ${number.join('')} Lee`), 'Kim Lee', style);
+    assert.equal(shownCoachName(`Kim ${number.slice(0, 3).join('')}-${number.slice(3, 6).join('')}-${number.slice(6).join('')}`), 'Kim', `${style}, in groups`);
+    assert.equal(shownCoachName(`Kim 512 555 ${number.slice(6).join('')}`), 'Kim', `${style}, among plain digits`);
+    assert.equal(shownCoachName(`Kim ${number.slice(0, 4).join(' then ')} Lee 512`), 'Kim then then then Lee', `${style}, seven with plain ones`);
+    // Fewer than seven stay, as plain digits do.
+    assert.equal(shownCoachName(`Kim ${number[0]}${number[1]}`), `Kim ${number[0]}${number[1]}`, `${style}: two stay`);
+  }
+});
+
+// Names put together from the parts the tests above take one at a time:
+// numbers in every digit style, addresses in every letter style, names that
+// keep a joiner, a spelling or an emoji, and marks and characters that draw
+// nothing scattered through them. Each check reads what is shown the way a
+// person would, without the function's own rules.
+test('whatever a name is put together from, what is shown holds no number, no address and nothing unseen', () => {
+  // A small generator with a fixed start, so every run makes the same names.
+  let state = 20261130;
+  const next = () => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return state / 2 ** 32;
+  };
+  const pick = <T>(from: readonly T[]): T => from[Math.floor(next() * from.length)];
+
+  const digitStyles: string[][] = [
+    Array.from('0123456789'),
+    ...[0xff10, 0x0660, 0x0966, 0x1d7ce].map((zero) => Array.from({ length: 10 }, (_, d) => String.fromCodePoint(zero + d))),
+    Array.from('\u24EA\u2460\u2461\u2462\u2463\u2464\u2465\u2466\u2467\u2468'),
+    Array.from('\u2070\u00B9\u00B2\u00B3\u2074\u2075\u2076\u2077\u2078\u2079'),
+    Array.from('0123456789', (d) => `${d}\uFE0F\u20E3`),
+    ...CIRCLED_WITH_NO_PLAIN_FORM.map(([, ten]) => ten),
+  ];
+  const letterStyles: Array<(c: string) => string> = [
+    (c) => c,
+    (c) => c.toUpperCase(),
+    ...[0xff41, 0xff21, 0x1d41a, 0x24d0].map((a) => (c: string) => String.fromCodePoint(a + c.charCodeAt(0) - 97)),
+  ];
+  const number = () => {
+    const style = pick(digitStyles);
+    const between = pick(['', '', '-', ' ', '.', '\u2013', ', ', ' x ', '/', '\u3000']);
+    return Array.from({ length: 7 + Math.floor(next() * 5) }, () => pick(style) + (next() < 0.3 ? between : '')).join('');
+  };
+  const address = () => {
+    const style = pick(letterStyles);
+    const write = (word: string) => Array.from(word, (c) => (/[a-z]/.test(c) ? style(c) : c)).join('');
+    const dot = pick(['.', '.', '.', '\u3002', '\uFF0E', '\uFF61', '\uFE12']);
+    const host = `${write(pick(['example', 'gkacademy', 'caf\u00E9', 'cafe\u0301', 'x1']))}${dot}${write(pick(['com', 'net', 'org', 'io', 'co', 'us', 'ca', 'info', 'coach', 'academy']))}`;
+    return pick([host, host, `${write('www')}${dot}${host}`, `${write('https')}://${host}/${write('join')}`, `${write('dana')}${pick(['@', '\uFF20'])}${host}`]);
+  };
+  const words = [
+    'Dana',
+    'Lopez',
+    "O'Neil-Ruiz",
+    'Jr.',
+    'D.J.',
+    'J.Smith',
+    'Coach',
+    '23',
+    'M\u00AA',
+    'O\u00B4Connor',
+    'Keepers\u2122',
+    '\u0E19\u0E49\u0E33\u0E1D\u0E19',
+    '\u738B\u5C0F\u660E',
+    '\uAE40\uBBFC\uC900',
+    '\u05D3\u05E0\u05D4',
+    ...SPELLED_WITH_A_JOINER.map(([, name]) => name),
+    ENGLAND,
+    FAMILY,
+    TEACHER,
+    RED_HEART,
+    '\u26BD',
+  ];
+  const unseen = ['\u200B', ZWNJ, ZWJ, '\u2060', '\u00AD', '\uFEFF', '\u202E', '\u202D', '\u2066', '\u2069', '\u200F', '\uFE0F', '\u{E0067}', '\u{E007F}', '\u3164', '\uE000', '\uFFFE'];
+  const marks = ['\u0332', '\u0336', '\u0338', '\u0305', '\u20DD', '\u0301', '\u0651'];
+  const scattered = (text: string, from: string[], chance: number) => Array.from(text, (c) => (next() < chance ? c + pick(from) : c)).join('');
+
+  // What is shown, read the way a person would read it.
+  const wholeEmoji = /(?=[\p{Extended_Pictographic}\p{Regional_Indicator}])\p{RGI_Emoji}/gv;
+  const character = /(?=[\p{Extended_Pictographic}\p{Regional_Indicator}])\p{RGI_Emoji}|[^]/gv;
+  const anyDigit = /[\p{Nd}\u2776-\u2793\u24EB-\u24FF\u{1F10B}\u{1F10C}]/gu;
+  let numbers = 0;
+  let addresses = 0;
+  for (let i = 0; i < 4000; i += 1) {
+    let joinedUp = '';
+    for (let part = 1 + Math.floor(next() * 4); part > 0; part -= 1) {
+      const kind = next();
+      // A space between the parts, and now and then none. A number always
+      // has one before it: straight after an address the two are one word
+      // that ends in digits, which the rules do not take for an address.
+      if (joinedUp !== '' && (kind < 0.25 || next() < 0.9)) joinedUp += ' ';
+      if (kind < 0.25) {
+        numbers += 1;
+        joinedUp += number();
+      } else if (kind < 0.5) {
+        addresses += 1;
+        joinedUp += address();
+      } else {
+        joinedUp += pick(words);
+      }
+    }
+    const sprinkle = next();
+    const typed = sprinkle < 0.25 ? scattered(joinedUp, unseen, 0.15) : sprinkle < 0.45 ? scattered(joinedUp, marks, next() < 0.5 ? 1 : 0.2) : joinedUp;
+    const out = shownCoachName(typed);
+    const about = `${JSON.stringify(typed)} is shown as ${JSON.stringify(out)}`;
+
+    assert.ok(out.isWellFormed() && out === out.trim() && !/\s{2}/.test(out), `tidy: ${about}`);
+    assert.match(out, /\p{L}/u, `a letter: ${about}`);
+    assert.ok((out.match(character) ?? []).length <= 40, `40 characters at most: ${about}`);
+    // Nothing unseen: no character that draws nothing or turns the line
+    // around, but for the parts of a whole emoji and a joiner between two
+    // letters that are not Latin ones.
+    const seen = out.replace(wholeEmoji, '').replace(/(?<=[\p{L}\p{M}])[\u200C\u200D](?=[\p{L}\p{M}])/gu, '');
+    assert.doesNotMatch(seen, /[\p{C}\p{DI}]/u, `nothing unseen: ${about}`);
+    assert.doesNotMatch(out, /\p{sc=Latn}[\u200C\u200D]|[\u200C\u200D]\p{sc=Latn}/u, `no joiner beside a Latin letter: ${about}`);
+    // No number and no address, once every character is in its plain form
+    // and the marks are off.
+    const plain = out.normalize('NFKC').replace(/[\p{M}\p{Cf}]/gu, '');
+    assert.ok((plain.match(anyDigit) ?? []).length < 7, `fewer than seven digits: ${about}`);
+    assert.doesNotMatch(plain, /:\/\/|www\.|@/i, `no scheme, www. or @: ${about}`);
+    assert.doesNotMatch(plain, /[\p{L}\p{N}]\.\p{L}/u, `no dot between letters: ${about}`);
+    assert.doesNotMatch(plain, /\.\s?(?:com|net|org|io|co|us|ca|info)(?![\p{L}\p{N}])/iu, `no usual ending: ${about}`);
+  }
+  assert.ok(numbers > 1000 && addresses > 1000, 'the names held numbers and addresses');
+});
+
+// Only the first 200 characters of a name are read, so what cleaning costs
+// has a ceiling whatever is typed. These are the slowest names of that
+// length a search over letters, dots, digits, brackets, marks, joiners and
+// emoji found, with the characters that become several in their plain
+// form. What is shown is cut back to 200 after that; a word is read in its
+// plain form once more, at whatever length that is, to see whether it is an
+// address.
 test('cleaning a name stays fast for the slowest names that can be typed', () => {
   const fill = (unit: string) => unit.repeat(200).slice(0, 200);
   const slowest: Array<[string, string]> = [
     ['one long word', fill('w')],
     ['one long word in katakana', fill('\u30AD')],
     ['a letter and a dot, over and over', fill('\u30AD.')],
-    ['the same with runs of w, the slowest found', fill(`${'\u30AD.'.repeat(33)}aa${'w'.repeat(22)}`)],
+    ['the same with runs of w', fill(`${'\u30AD.'.repeat(33)}aa${'w'.repeat(22)}`)],
     ['dots between letters and digits', fill('\u30AD\u30AD.\u30AD\u30AD\u30AD1')],
-    ['a character that becomes six, over and over', fill('\u3316')],
+    ['a sign that becomes six letters, over and over', fill('\u3316')],
     ['the same among ones that become "a.m."', fill('\u33C2\u3316\u3316')],
-    ['a character that becomes eighteen, over and over', fill('\uFDFA')],
+    ['a letter whose plain form is eighteen, over and over, the slowest found', fill('\uFDFA')],
+    ['the same with a dot after each', fill('\uFDFA.')],
     ['brackets after a phone number', `1234567${'('.repeat(193)}`],
     ['digits with every mark between them', fill('\u0966 (.-/_+) ')],
+    ['marks on a letter and on the dot after it', fill(`a${'\u0332'.repeat(20)}.${'\u0332'.repeat(20)}`)],
+    ['an emoji of seven code points, over and over', fill(FAMILY)],
+    ['the same with its last part missing, so none is whole', fill(`\u{1F468}${ZWJ}\u{1F469}${ZWJ}\u{1F467}${ZWJ}`)],
+    ['a joiner after every letter', fill(`\u0639${ZWNJ}`)],
   ];
   for (const [label, name] of slowest) {
     assert.equal(name.length, 200, label);
@@ -2400,6 +2752,11 @@ test('names are cleaned wherever one coach reads another coach, on sign-in and i
     const code = await linkOf(db, dana.id);
     await createCoach(db, { phone: null, email: 'a@example.com', name: 'Riley <b>Park</b> riley@example.com', tz: TZ, invite: { inviterId: dana.id } });
     await createCoach(db, { phone: null, email: 'b@example.com', name: '512 555 0142', tz: TZ, invite: { inviterId: dana.id } });
+    // A name spelled with a joiner and an emoji drawn with several code
+    // points reach the page as they were typed; an address in capitals does
+    // not reach it.
+    const ali = SPELLED_WITH_A_JOINER[1][1];
+    const third = await createCoach(db, { phone: null, email: 'c@example.com', name: `${ali} ${ENGLAND} GKACADEMY.COM`, tz: TZ, invite: { inviterId: dana.id } });
     await withEnv(OPEN, async () => {
       await withServer(async (base) => {
         const signin = await (await fetch(`${base}/signin`, { headers: { cookie: holding(code) } })).text();
@@ -2410,8 +2767,24 @@ test('names are cleaned wherever one coach reads another coach, on sign-in and i
         );
         const page = await (await fetch(`${base}/app/payments`, { headers: { cookie: await coachCookie(db, dana.id) } })).text();
         const block = /<details id="invite"[\s\S]*?<\/details>/.exec(page)?.[0] ?? '';
-        assert.match(block, /<p>Joined with your link: Riley &lt;b&gt;Park&lt;\/b&gt;, A coach\.<\/p>/, 'cleaned, and written as text');
-        assert.doesNotMatch(block, /riley@example\.com|512 555 0142/);
+        assert.ok(
+          block.includes(`<p>Joined with your link: Riley &lt;b&gt;Park&lt;/b&gt;, A coach, ${ali} ${ENGLAND}.</p>`),
+          `cleaned, and written as text: ${/<p>Joined with your link:[^<]*(?:<(?!\/p>)[^<]*)*<\/p>/.exec(block)?.[0] ?? block}`,
+        );
+        assert.doesNotMatch(block, /riley@example\.com|512 555 0142|GKACADEMY/);
+      });
+    });
+
+    // The same on the sign-in page, for a person that coach invites in turn.
+    await db.query('insert into coach_payments (coach_id, charges_enabled, checked_at) values ($1, true, now())', [third.id]);
+    const theirs = await linkOf(db, third.id);
+    await withEnv(OPEN, async () => {
+      await withServer(async (base) => {
+        const signin = await (await fetch(`${base}/signin`, { headers: { cookie: holding(theirs) } })).text();
+        assert.equal(
+          noticeOn(signin),
+          `<p class="muted invite-notice">${ali} ${ENGLAND} invited you to Coachatron. <a href="/i/none">Sign up without this invite</a></p>`,
+        );
       });
     });
   });

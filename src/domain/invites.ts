@@ -263,47 +263,120 @@ function startOf(text: string): string {
   return text.slice(0, SHOWN_NAME_READ).replace(/\p{Cs}/gu, '');
 }
 
+/** Signs a name is written with whose plain form is other letters: the
+ * ordinal signs of Spanish and Portuguese ("Mª José", "1º") and the trade
+ * mark sign. They stay as typed. */
+const KEEPS_ITS_FORM = new Set(['\u00AA', '\u00BA', '\u2122']);
+
+/** A character written another way, put in its plain form (its NFKC form)
+ * where the rules below look for the plain form. That is when the plain
+ * form is plain ASCII (a fullwidth, circled or mathematical letter or
+ * digit, a fullwidth @ or full stop), when it holds a digit or the full
+ * stop of Chinese and Japanese (a fraction, a stop set for vertical
+ * writing), and when the character is a sign that stands for letters (a
+ * circled or squared word). Anything else is part of how the name is
+ * spelled and stays as typed: a letter whose other form is still letters
+ * (Thai and Lao sara am, the Armenian ew, an old form of a kanji) and an
+ * accent that stands alone (the acute accent some type for an apostrophe).
+ * Each character is taken alone, so a letter typed as a letter and an
+ * accent stays that way too. */
+function inPlainForm(text: string): string {
+  return text.replace(/[\u0080-\u{10FFFF}]/gu, (char) => {
+    if (KEEPS_ITS_FORM.has(char)) return char;
+    const plain = char.normalize('NFKC');
+    const lookedFor = /^[ -~]+$|[0-9\u3002]/.test(plain) || (!/[\p{L}\p{M}]/u.test(char) && /\p{L}/u.test(plain));
+    return lookedFor ? plain : char;
+  });
+}
+
+/** The scripts whose words are spelled with a joiner (U+200C or U+200D):
+ * Arabic, in which Persian and Kurdish names are written, Syriac,
+ * Mongolian, and the scripts of India and Sri Lanka. */
+const JOINER_SCRIPTS = ['Arab', 'Syrc', 'Mong', 'Deva', 'Beng', 'Guru', 'Gujr', 'Orya', 'Taml', 'Telu', 'Knda', 'Mlym', 'Sinh'];
+/** A letter or a mark of one of those scripts. */
+const JOINED = `[[\\p{L}\\p{M}]&&[${JOINER_SCRIPTS.map((script) => `\\p{scx=${script}}`).join('')}]]`;
+/** A whole emoji, however many code points draw it: a flag, a family, a
+ * heart with its colour. A keycap is not one here: its digit is a digit. */
+const EMOJI = String.raw`(?=[\p{Extended_Pictographic}\p{Regional_Indicator}])\p{RGI_Emoji}`;
+/** Characters that draw nothing or set the direction of the line, and code
+ * points that stand for no character: a zero-width space between two
+ * digits, an override that turns the sentence around, a filler that counts
+ * as a letter and shows as a blank. Two uses of them are part of how a
+ * name is written and are kept: a whole emoji, and a joiner between two
+ * letters of a script that is spelled with one. Those are matched first,
+ * in the group that is put back. A joiner anywhere else, between digits or
+ * Latin letters or beside a dot, spells nothing. */
+const DRAWS_NOTHING = new RegExp(String.raw`(${EMOJI}|(?<=${JOINED})[\u200C\u200D](?=${JOINED}))|[\p{Cf}\p{DI}\p{Co}\p{Cn}]`, 'gv');
+/** One character of a name as it is counted and cut: a whole emoji, or one
+ * code point. */
+const CHARACTER = new RegExp(`${EMOJI}|[^]`, 'gv');
+
+/** A digit of any script, or a circled one that has no plain form (the
+ * dingbat, negative and double circled digits). */
+const DIGIT = String.raw`[\p{Nd}\u2776-\u2793\u24EB-\u24FF\u{1F10B}\u{1F10C}]`;
+const EACH_DIGIT = new RegExp(DIGIT, 'gu');
+/** A run of digits, with the spaces and marks a phone number is written
+ * with between them. */
+const DIGIT_RUN = new RegExp(String.raw`[+(]*${DIGIT}(?:[\s().+\-/_]*${DIGIT})*\)?`, 'gu');
+
+/** Whether a word reads as a web or email address. It is read in its plain
+ * form with the marks and joiners taken out, so an underline or a
+ * strike-through under every character hides nothing, and neither does a
+ * sign that keeps its form. A letter typed as a letter and an accent is
+ * read as that letter. What is shown of any other word is still what was
+ * typed. */
+function readsAsAddress(word: string): boolean {
+  const read = word.normalize('NFKC').replace(/[\p{M}\u200C\u200D]+/gu, '');
+  return (
+    // A scheme, www. or an @.
+    /:\/\/|www\.|@/i.test(read) ||
+    // A bare address: example.com, or example.com/page.
+    /[\p{L}\p{N}]\.(?:[a-z]{2,24}(?=[^\p{L}\p{N}]|$)|\p{L}{2,}\/)/u.test(read) ||
+    // One of the usual endings in any letter case: EXAMPLE.COM. Only the
+    // usual ones, so a name written with a dot and a capital is not taken
+    // for an address: "J.Smith", "DR.SMITH".
+    /[\p{L}\p{N}]\.(?:com|net|org|info|biz|edu|gov|io|co|us|ca)(?=[^\p{L}\p{N}]|$)/iu.test(read)
+  );
+}
+
 /** What one coach is shown of another coach's name, on the sign-in page and
  * in the Payments block. A name is whatever its coach typed, and it is put
  * into Coachatron's own sentence, so it is cleaned first. The cleaning is
  * best effort. It removes the common ways a name can carry a phone number,
  * or a web or email address, and the characters that draw nothing or turn
- * the line around; words alone can still say anything. Spaces are
- * collapsed and the name is cut to 40 characters. When no letter is left,
- * a plain word stands in. */
+ * the line around; words alone can still say anything. What is left keeps
+ * its own spelling. Spaces are collapsed and the name is cut to 40
+ * characters. When no letter is left, a plain word stands in. */
 export function shownCoachName(name: string): string {
-  // Only the start can be shown, so only the start is read. Other ways to
-  // write a character are then made into the usual one (a fullwidth or
-  // circled digit into a digit, a fullwidth @ or full stop into the plain
-  // one). That can make one character into several, so the start is taken
-  // again: the rules below cost more the longer the text is.
-  const read = startOf(startOf(name).normalize('NFKC'))
+  // Only the start can be shown, so only the start is read. A character put
+  // in its plain form can become several, so the start is taken again: the
+  // rules below cost more the longer the text is.
+  const read = startOf(inPlainForm(startOf(name)))
     // Control characters, a tab or a line break among them, are spaces.
     .replace(/\p{Cc}/gu, ' ')
-    // Characters that draw nothing or set the direction of the line, and
-    // code points that stand for no character: a zero-width space between
-    // two digits, an override that turns the sentence around, a filler
-    // that counts as a letter and shows as a blank.
-    .replace(/[\p{Cf}\p{DI}\p{Co}\p{Cn}]/gu, '')
+    .replace(DRAWS_NOTHING, '$1')
     // The full stop of Chinese and Japanese, full or half width, which can
     // stand in for a dot.
     .replace(/[\u3002\uFF61]/g, '.')
-    // A word with a scheme, www. or an @ in it.
-    .replace(/\S*(?::\/\/|www\.|@)\S*/gi, ' ')
-    // A bare address: example.com, or example.com/page.
-    .replace(/\S*[\p{L}\p{N}]\.(?:[a-z]{2,24}(?=[^\p{L}\p{N}]|$)|\p{L}{2,}\/)\S*/gu, ' ')
+    .replace(/\S+/g, (word) => (readsAsAddress(word) ? ' ' : word))
     // Any other dot between letters gets a space after it, so what is left
-    // cannot be read as an address: "J.Smith" becomes "J. Smith".
-    .replace(/(?<=[\p{L}\p{N}])\.(?=\p{L})/gu, '. ');
-  // Seven or more digits anywhere in the name, of any script, however they
-  // are grouped or split: every run of digits is taken out, with the
-  // spaces and marks a phone number is written with. Fewer are left alone,
-  // so "Coach 23" stays.
-  const digits = read.match(/\p{Nd}/gu)?.length ?? 0;
-  const cleaned = (digits >= PHONE_NUMBER_DIGITS ? read.replace(/[+(]*\p{Nd}(?:[\s().+\-/_]*\p{Nd})*\)?/gu, ' ') : read)
-    .replace(/\s+/g, ' ')
+    // cannot be read as an address: "J.Smith" becomes "J. Smith". Marks on
+    // the letter or on the dot stay where they are.
+    .replace(/(?<=[\p{L}\p{N}]\p{M}*)(\.\p{M}*)(?=\p{L})/gu, '$1 ');
+  // Seven or more digits anywhere in the name, of any script or style,
+  // however they are grouped or split: every run of digits is taken out,
+  // with the spaces and marks a phone number is written with. Fewer are
+  // left alone, so "Coach 23" stays. The count is over the whole name, so
+  // one that holds seven digits for another reason, four age groups say,
+  // loses them too.
+  const digits = read.match(EACH_DIGIT)?.length ?? 0;
+  const cleaned = (digits >= PHONE_NUMBER_DIGITS ? read.replace(DIGIT_RUN, ' ') : read).replace(/\s+/g, ' ').trim();
+  const clipped = (cleaned.match(CHARACTER) ?? [])
+    .slice(0, SHOWN_NAME_MAX)
+    .join('')
+    // The cut can fall just after a joiner, which then spells nothing.
+    .replace(/[\u200C\u200D]$/, '')
     .trim();
-  const clipped = Array.from(cleaned).slice(0, SHOWN_NAME_MAX).join('').trim();
   return /\p{L}/u.test(clipped) ? clipped : SHOWN_NAME_FALLBACK;
 }
 
