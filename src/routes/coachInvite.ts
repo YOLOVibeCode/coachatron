@@ -2,7 +2,16 @@ import { Router, type Request, type RequestHandler, type Response } from 'expres
 import { coachInviteStage, INVITE_COUNTED_MAX, INVITE_CREDIT_BPS, INVITE_CREDIT_WAIT_DAYS, INVITE_WELCOME_CENTS } from '../config.js';
 import { getDb, type DbClient } from '../db/client.js';
 import { feeReductionsPaused } from '../domain/feeCredit.js';
-import { answerInviteNotice, hasFeeCreditRow, inviterToAnswer, noticeField, noticeShown, type NoticeShown } from '../domain/inviteCredit.js';
+import {
+  answerInviteNotice,
+  fiveRulesShown,
+  hasFeeCreditRow,
+  inviterToAnswer,
+  noticeField,
+  noticeShown,
+  rulesField,
+  type NoticeShown,
+} from '../domain/inviteCredit.js';
 import {
   acceptInviteRules,
   canInvite,
@@ -195,6 +204,9 @@ export function clearInviteCookie(req: Request): string[] {
 const PAYMENTS_BLOCK = '/app/payments#invite';
 const CHANGE_LINK = '/app/payments/invite';
 const ANSWER_NOTICE = '/app/payments/invite-notice';
+/** The field a form of the block carries to say that the five rules were
+ * above its button (rulesField). */
+const RULES_FIELD = 'rules';
 
 /** The Payments address that shows the block in one of its states. Any
  * state opens the block: the request came back from its form. */
@@ -260,6 +272,9 @@ export interface InviteBlockView {
     /** The coaches who joined while an invite changed no fee and have yet
      * to answer the card on their own Payments screen, listed apart. */
     joinedBefore: string[];
+    /** What a form that lists the five rules carries to say so, made for
+     * this coach (rulesField). */
+    rulesField: string;
   };
 }
 
@@ -294,11 +309,34 @@ function rulesList(view: InviteBlockView): SafeHtml {
       </ul>`;
 }
 
-function confirmCard(opts: { question: string; effect: string; action: string; confirm: string; keep: string }): SafeHtml {
+/** Inside the form under that list, once an invite can lower a fee: the
+ * field that says the form showed the five rules. Only what a form showed
+ * is recorded as accepted, so a form drawn under the four rules and sent
+ * later records the four. Nothing while an invite changes no fee: the form
+ * is then what it always was. */
+function rulesShownField(view: InviteBlockView): SafeHtml {
+  return view.lowerFee ? html`<input type="hidden" name="${RULES_FIELD}" value="${view.lowerFee.rulesField}" />` : raw('');
+}
+
+/** `rules`: the list of rules to show above the button, and the field that
+ * says so, for a card whose button records them. */
+function confirmCard(opts: {
+  question: string;
+  effect: string;
+  action: string;
+  confirm: string;
+  keep: string;
+  rules?: { list: SafeHtml; field: SafeHtml };
+}): SafeHtml {
   return html`<div class="card">
     <p><strong>${opts.question}</strong></p>
-    <p class="muted">${opts.effect}</p>
-    <form method="post" action="${CHANGE_LINK}">
+    <p class="muted">${opts.effect}</p>${
+      opts.rules
+        ? html`
+    ${opts.rules.list}`
+        : raw('')
+    }
+    <form method="post" action="${CHANGE_LINK}">${opts.rules?.field ?? raw('')}
       <div class="btn-row">
         <button type="submit" name="action" value="${opts.action}" class="action danger">${opts.confirm}</button>
         <a class="action ghost" href="${PAYMENTS_BLOCK}">${opts.keep}</a>
@@ -324,13 +362,16 @@ function blockBody(view: InviteBlockView, state: string): SafeHtml {
     return html`<div class="card">
       ${intro}
       ${rulesList(view)}
-      <form method="post" action="${CHANGE_LINK}">
+      <form method="post" action="${CHANGE_LINK}">${rulesShownField(view)}
         <button type="submit" name="action" value="get" class="ghost">Get your invite link</button>
       </form>
       ${joined}
       ${full}
     </div>`;
   }
+  // A coach whose link was made under the four rules, now that an invite
+  // can lower a fee, has the five to read before a link of theirs shows.
+  const rulesUnread = view.lowerFee !== undefined && !view.lowerFee.rulesAccepted;
   if (state === 'new' && view.canInvite) {
     return confirmCard({
       question: 'Get a new link?',
@@ -338,6 +379,10 @@ function blockBody(view: InviteBlockView, state: string): SafeHtml {
       action: 'new',
       confirm: 'Get a new link',
       keep: 'Keep this link',
+      // The new link is theirs to send at once, so the rules they have yet
+      // to read are listed here, above the button that records them. For a
+      // coach who has accepted them this card lists none and records none.
+      ...(rulesUnread ? { rules: { list: rulesList(view), field: rulesShownField(view) } } : {}),
     });
   }
   if (state === 'off') {
@@ -357,14 +402,13 @@ function blockBody(view: InviteBlockView, state: string): SafeHtml {
       ${view.canInvite ? html`<a class="action ghost" href="${blockIn('new')}">Get a new link</a>` : raw('')}
       <a class="action ghost" href="${blockIn('off')}">Turn off</a>
     </div>`;
-  if (view.lowerFee && !view.lowerFee.rulesAccepted) {
-    // A link made under the four rules, now that an invite can lower a
-    // fee: the coach reads the five before the link shows again. The link
+  if (rulesUnread) {
+    // The coach reads the five rules before the link shows again. The link
     // itself keeps working for the people it was sent to in the meantime.
     return html`<div class="card">
       ${intro}
       ${rulesList(view)}
-      <form method="post" action="${CHANGE_LINK}">
+      <form method="post" action="${CHANGE_LINK}">${rulesShownField(view)}
         <button type="submit" name="action" value="rules" class="ghost">Show my invite link</button>
       </form>
       ${joined}
@@ -447,7 +491,7 @@ export async function inviteBlock(db: DbClient, coachId: number, state: unknown,
       inviteOnly,
       full,
       paused: await feeReductionsPaused(db, now),
-      lowerFee: { rulesAccepted: held.rulesAccepted, joinedBefore: names(true) },
+      lowerFee: { rulesAccepted: held.rulesAccepted, joinedBefore: names(true), rulesField: rulesField(coachId) },
     },
     shown,
   );
@@ -542,13 +586,19 @@ export function coachInviteRoutes(requireAuth: RequestHandler): Router {
   router.post(CHANGE_LINK, requireAuth, async (req, res) => {
     const db = getDb();
     const coachId = res.locals.coachId as number;
-    const action = (req.body as Record<string, unknown> | undefined)?.action;
+    const body = req.body as Record<string, unknown> | undefined;
+    const action = body?.action;
+    // Whether the form that was sent listed the five rules for this coach.
+    // Only then are they recorded as accepted: a form drawn while an invite
+    // changed no fee listed four, whatever the switch says by now, and the
+    // block then shows the five to read before the link shows.
+    const readFive = fiveRulesShown(body?.[RULES_FIELD], coachId);
     if (action === 'get') {
       // Makes nothing for a coach clients cannot pay yet; the block says why.
-      await makeInviteLink(db, coachId);
+      await makeInviteLink(db, coachId, readFive);
     } else if (action === 'new') {
       // A form left open after the link was turned off makes nothing.
-      if ((await replaceInviteLink(db, coachId)) !== null) {
+      if ((await replaceInviteLink(db, coachId, readFive)) !== null) {
         res.redirect(303, blockIn('replaced'));
         return;
       }
@@ -559,7 +609,7 @@ export function coachInviteRoutes(requireAuth: RequestHandler): Router {
     } else if (action === 'rules') {
       // "Show my invite link": the five rules, read. It changes nothing
       // while an invite changes no fee, when the block does not show them.
-      await acceptInviteRules(db, coachId, new Date());
+      await acceptInviteRules(db, coachId, readFive, new Date());
     }
     // Anything else changes nothing, like the screen's other forms.
     res.redirect(303, blockIn('open'));

@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { inTransaction, type DbClient } from '../db/client.js';
 import {
   appEnv,
@@ -28,9 +28,66 @@ import { countCounted, COUNTS_SQL, lockInviter, NOT_TOLD_YET_SQL } from './invit
  *
  * Nothing counts until the invited coach was told: at sign-up, by the
  * notice on the form that made their account, or later by the card on
- * their Payments screen. */
+ * their Payments screen. And nothing counts for an inviting coach who has
+ * not read the rules that say what it is. What a form showed is said by a
+ * field only the server can make, never by what the sender chose to send. */
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+// ---- What a form showed ----
+
+/** SESSION_SECRET is used only when it is at least this long. */
+const MIN_SECRET_LENGTH = 32;
+const SHOWN_KEY_LABEL = 'coachatron invite shown-field v1';
+
+let processShownKey: Buffer | null = null;
+
+/** The key the fields below are signed with: derived from SESSION_SECRET,
+ * for this use only, as the keys of the sign-in cookies are
+ * (signinFlow.ts). With no SESSION_SECRET, or one too short to resist
+ * guessing, the key is random and lasts until the process restarts. A form
+ * drawn before a restart then counts as having shown nothing, which is the
+ * safe way round: the card on Payments asks that coach later, and the
+ * block shows its rules again. */
+function shownKey(): Buffer {
+  const secret = (process.env.SESSION_SECRET ?? '').trim();
+  if (secret.length >= MIN_SECRET_LENGTH) return createHmac('sha256', secret).update(SHOWN_KEY_LABEL).digest();
+  processShownKey ??= randomBytes(32);
+  return processShownKey;
+}
+
+/** A short signature over what a form showed (`what` and its `version`)
+ * and what it showed it for. Only the server can work it out, so a field
+ * that carries it says what the server drew. */
+function shownSignature(what: 'notice' | 'rules', version: string, shownFor: string): string {
+  return createHmac('sha256', shownKey()).update(`${what}:${version}:${shownFor}`).digest('hex').slice(0, 16);
+}
+
+/** Whether a posted field is exactly the one the server makes. */
+function isField(posted: unknown, made: string): boolean {
+  if (typeof posted !== 'string') return false;
+  const given = Buffer.from(posted, 'utf8');
+  const expected = Buffer.from(made, 'utf8');
+  return given.length === expected.length && timingSafeEqual(given, expected);
+}
+
+// ---- The rules an inviting coach read ----
+
+/** What a form of the invite block carries in its hidden field to say that
+ * the five rules (INVITE_RULES_VERSION) were above its button: that
+ * version, and a short signature over it and the coach the block was drawn
+ * for. A form drawn while an invite changed no fee showed four rules and
+ * carries no field. */
+export function rulesField(coachId: number): string {
+  return `${INVITE_RULES_VERSION}.${shownSignature('rules', INVITE_RULES_VERSION, String(coachId))}`;
+}
+
+/** Whether a posted form of the block showed this coach the five rules,
+ * read from that field. False when the field is missing, was made for
+ * another coach, or was not made by the server. */
+export function fiveRulesShown(field: unknown, coachId: number): boolean {
+  return isField(field, rulesField(coachId));
+}
 
 // ---- What an invited coach was told ----
 
@@ -44,23 +101,23 @@ function noticeVersion(shown: NoticeShown): string {
 }
 
 /** What a sign-up form carries in its hidden field to say which notice it
- * showed: the notice's version, and a short digest of that version and the
- * link's code. The digest ties the field to the link the notice was shown
- * for, so a notice shown for one coach's link never counts as shown for
- * another's. The code itself is not in it. */
+ * showed: the notice's version, and a short signature over that version
+ * and the link's code. The signature ties the field to the link the notice
+ * was shown for, so a notice shown for one coach's link never counts as
+ * shown for another's, and a person who holds a link cannot make the field
+ * for a notice no form showed them. The code itself is not in it. */
 export function noticeField(shown: NoticeShown, code: string): string {
   const version = noticeVersion(shown);
-  const digest = createHash('sha256').update(`${version}:${code}`).digest('hex').slice(0, 16);
-  return `${version}.${digest}`;
+  return `${version}.${shownSignature('notice', version, code)}`;
 }
 
 /** Which notice a posted form showed for the link whose code the visitor
- * holds now, read from that field. Null when the field is missing or was
- * made for another link: then no notice counts as shown. */
+ * holds now, read from that field. Null when the field is missing, was
+ * made for another link, or was not made by the server: then no notice
+ * counts as shown. */
 export function noticeShown(field: unknown, code: string): NoticeShown | null {
-  if (typeof field !== 'string') return null;
-  if (field === noticeField('long', code)) return 'long';
-  if (field === noticeField('short', code)) return 'short';
+  if (isField(field, noticeField('long', code))) return 'long';
+  if (isField(field, noticeField('short', code))) return 'short';
   return null;
 }
 
@@ -191,6 +248,11 @@ export function inviteCreditCents(feeCents: number): number {
  * - the inviting coach has accepted the five rules (INVITE_RULES_VERSION),
  *   whether their link is on or was turned off. Nothing counts for a coach
  *   who has not read the rules that say what it is;
+ * - the payment was made no earlier than both of those: after the paid
+ *   coach was told, and after the inviting coach accepted the rules. The
+ *   card says "From now on", so a payment made before its coach said OK
+ *   gives nothing, however late its event arrives. Whether a payment
+ *   counts then never depends on how long its event took;
  * - in production, the payment was live money.
  *
  * It is a share of the fee actually taken, so a payment whose own fee was
@@ -218,6 +280,7 @@ export async function giveInviteCredit(tx: DbClient, paid: FeeRecorded, now: Dat
      from coach_inviter r
      join coach_invite i on i.coach_id = r.inviter_id
      where r.coach_id = $1::int and ${COUNTS_SQL} and i.rules_version = $9::text
+       and r.notice_at <= $10::timestamptz and i.rules_at <= $10::timestamptz
      on conflict do nothing`,
     [
       paid.coachId,
@@ -229,6 +292,7 @@ export async function giveInviteCredit(tx: DbClient, paid: FeeRecorded, now: Dat
       new Date(paid.paidAt.getTime() + INVITE_CREDIT_WAIT_DAYS * DAY_MS).toISOString(),
       now.toISOString(),
       INVITE_RULES_VERSION,
+      paid.paidAt.toISOString(),
     ],
   );
 }

@@ -81,13 +81,13 @@ async function withEnv(vars: Record<string, string | undefined>, fn: () => Promi
 
 let made = 0;
 
-/** A coach clients can pay, with an invite link got under the rules of the
- * stage the test is in. */
-async function inviterWithLink(name: string): Promise<CoachRow> {
+/** A coach clients can pay, with an invite link got from a form that
+ * listed the rules of the stage the test is in, at `at` (now by default). */
+async function inviterWithLink(name: string, at?: Date): Promise<CoachRow> {
   made += 1;
   const coach = await createCoach(db(), { phone: null, email: `inviter${made}@example.com`, name, tz: TZ });
   await db().query('insert into coach_payments (coach_id, charges_enabled, checked_at) values ($1, true, now())', [coach.id]);
-  assert.ok(await makeInviteLink(db(), coach.id), 'the coach has a link');
+  assert.ok(await makeInviteLink(db(), coach.id, true, at), 'the coach has a link');
   return coach;
 }
 
@@ -352,10 +352,10 @@ test('OK and No thanks at once end in one of the two, whichever lands first, wit
   });
 });
 
-/** A coach who was invited and told, whose clients can pay them, with one
- * $60.00 session. */
-async function toldCoach(inviterId: number, name: string): Promise<SeededSession> {
-  const seed = await seedCoachWithSession(db(), { capacity: 20, priceCents: 6000, name, invite: { inviterId, shown: 'long' } });
+/** A coach who was invited and told, at `at` (now by default), whose
+ * clients can pay them, with one $60.00 session. */
+async function toldCoach(inviterId: number, name: string, at?: Date): Promise<SeededSession> {
+  const seed = await seedCoachWithSession(db(), { capacity: 20, priceCents: 6000, name, invite: { inviterId, shown: 'long' }, joinedAt: at });
   // Their welcome is taken out of the way here, so their client payments
   // take the standard fee.
   await db().query("delete from fee_credit where coach_id = $1 and source = 'welcome'", [seed.coach.id]);
@@ -488,8 +488,11 @@ test('a paid event does not wait long for a lock its fee credit needs: the payme
 
 test('on Postgres as in tests: only the call that first writes the fee record gives fee credit, not the one that fills in an unknown fee', RACE, async () => {
   await withEnv(CREDIT, async () => {
-    const inviter = await inviterWithLink('Hugo Lindqvist');
-    const riley = await toldCoach(inviter.id, 'Mina Petrov');
+    // The link was got, and the coach signed up with it, nine days ago: a
+    // payment counts only when it was made after both.
+    const nineDaysAgo = new Date(Date.now() - 9 * 24 * 60 * 60 * 1000);
+    const inviter = await inviterWithLink('Hugo Lindqvist', nineDaysAgo);
+    const riley = await toldCoach(inviter.id, 'Mina Petrov', nineDaysAgo);
     const booking = await createPendingBooking(db(), { sessionId: riley.sessionId, capacity: 20, athleteName: 'Alex', contactPhone: '+15554442001', contactEmail: null });
     assert.ok(booking, 'the spot is held');
     // A checkout at a lower fee that the relay answered for this booking: $60.00 at 400 basis points.
@@ -532,6 +535,15 @@ test('on Postgres as in tests: only the call that first writes the fee record gi
     assert.deepEqual(await givenFor('ns_pay_pg_named'), [{ coach_id: inviter.id, source_coach_id: riley.coach.id, fee_cents: 240, amount_cents: 48, level: 1 }]);
     assert.equal(await availableFeeCredit(db(), inviter.id, new Date()), 48, 'usable a week after the payment');
     assert.equal(await availableFeeCredit(db(), inviter.id, new Date(paidAt.getTime() + 6 * 24 * 60 * 60 * 1000)), 0);
+    // A payment made a moment before both gives nothing, and one made at
+    // that moment gives, here as on the test database: it is the database
+    // that compares the times.
+    const tooEarly = new Date(nineDaysAgo.getTime() - 1);
+    await settlePaidFee(db(), facts(riley, 'ns_pay_pg_too_early', { paidAt: tooEarly }), new Date());
+    assert.deepEqual([(await paymentFee(db(), 'ns_pay_pg_too_early'))?.fee_cents, (await paymentFee(db(), 'ns_pay_pg_too_early'))?.fee_source], [300, 'rate']);
+    assert.deepEqual(await givenFor('ns_pay_pg_too_early'), []);
+    await settlePaidFee(db(), facts(riley, 'ns_pay_pg_in_time', { paidAt: nineDaysAgo }), new Date());
+    assert.deepEqual(await givenFor('ns_pay_pg_in_time'), [{ coach_id: inviter.id, source_coach_id: riley.coach.id, fee_cents: 300, amount_cents: 60, level: 1 }]);
     // The database refuses any other level here too.
     await assert.rejects(
       db().query("insert into fee_credit (coach_id, source, payment_ref, level, amount_cents, usable_at) values ($1, 'invite', 'ns_pay_pg_named', 2, 9, now())", [inviter.id]),

@@ -2880,7 +2880,11 @@ test('once an invite can lower a fee, the link works as it did, and the sign-up 
     await withEnv({ COACH_INVITE_LINKS: 'credit', COACH_INVITES: LISTED, COACH_INVITE_LIMIT: undefined }, async () => {
       await withServer(async (base) => {
         const before = await blockOn(base, cookie);
-        await postForm(base, '/app/payments/invite', cookie, { action: 'get' });
+        // The form says it listed the five rules, and a browser sends that
+        // back with the button.
+        const rulesListed = /<input type="hidden" name="rules" value="([^"]*)" \/>/.exec(before)?.[1];
+        assert.ok(rulesListed, 'the form says which rules it listed');
+        await postForm(base, '/app/payments/invite', cookie, { action: 'get', rules: rulesListed });
         const code = await getInviteCode(db, dana.id);
         assert.ok(code);
         const withLink = await blockOn(base, cookie);

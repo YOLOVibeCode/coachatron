@@ -737,12 +737,15 @@ is how a coach comes to hold fee credit.
   each payment their clients make comes off that coach's fee, that it costs
   them nothing, and that from it that coach can tell about how much they
   are paid in total. The form that makes the account carries which notice
-  it showed, tied to the link it was shown for, and only a coach whose form
-  showed it is recorded as told (`coach_inviter.notice_version`,
-  `notice_at`). A coach who joined while the switch was `on` sees one card
-  on Payments, above "This week", with "OK" and "No thanks": nothing counts
-  and no $10 is given until they say OK, and after "No thanks" nothing ever
-  does (`ended_at`).
+  it showed, tied to the link it was shown for and signed by the server, so
+  only a coach whose form showed it is recorded as told
+  (`coach_inviter.notice_version`, `notice_at`): a field worked out by hand
+  counts as no notice shown. A coach who joined while the switch was `on`
+  sees one card on Payments, above "This week", with "OK" and "No thanks":
+  nothing counts and no $10 is given until they say OK, and after "No
+  thanks" nothing ever does (`ended_at`). Only a payment made after its
+  coach was told counts: one made before they said OK gives nothing,
+  however late its event arrives.
 - **At most 25.** At most 25 invited coaches count for one inviting coach
   at one time: those who were told and whose row has not been ended. The
   count and the write are one transaction under the inviting coach's lock,
@@ -753,10 +756,16 @@ is how a coach comes to hold fee credit.
 - **The rules.** Once an invite can lower a fee the block shows five rules
   above the button (the new one: tell them your fee goes down if they
   join), version `v1`, the title of `docs/legal/invite-rules.md`, and keeps
-  when the coach accepted them (`coach_invite.rules_at`). No payment gives
-  fee credit to a coach who has not accepted them. A coach whose link was
-  made under the four rules reads the five before the link shows again
-  ("Show my invite link"); the link itself keeps working in the meantime.
+  when the coach first accepted them (`coach_invite.rules_at`); a new link
+  does not move that time. No payment gives fee credit to a coach who has
+  not accepted them, and none that was made before they did. What is
+  recorded is what the form listed, not what the switch says when the form
+  is sent: a form that lists the five rules says so in a field the server
+  signs, and a form drawn under the four rules records the four. A coach
+  whose link was made under the four rules reads the five before the link
+  shows again ("Show my invite link", or the card that asks before a new
+  link, which then lists them); the link itself keeps working in the
+  meantime.
 - **What each coach sees.** The inviting coach sees the names of the coaches
   who joined, those who have yet to answer the card listed apart, and the
   one line on the week's card that says how much came off Coachatron's fee
@@ -951,8 +960,8 @@ the app asks the relay for: what it reserves, and whether it was paid),
 `payment_fee` (the fee Coachatron took from each payment), and the checkout
 and order refs, the mode and whether the event named a payment on
 `payment_receipt` (§9.6).
-Migration 0048 adds `coach_invite.rules_at` (when the coach accepted the
-invite rules on their link). From it on, `fee_credit` rows with source
+Migration 0048 adds `coach_invite.rules_at` (when the coach first accepted
+the invite rules on their link). From it on, `fee_credit` rows with source
 `invite` and `welcome` are written, and `coach_inviter.notice_version`,
 `notice_at` and `ended_at` (§9.6).
 

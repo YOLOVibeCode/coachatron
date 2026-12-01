@@ -120,24 +120,29 @@ export async function getInviteLink(db: DbClient, coachId: number): Promise<{ co
   return { code: row?.code ?? null, rulesAccepted: row?.rules_version === INVITE_RULES_VERSION };
 }
 
-/** The rules a coach reads above the button they press: the five once an
- * invite can lower a fee, else the four. */
-function rulesReadNow(): string {
-  return coachInviteStage() === 'credit' ? INVITE_RULES_VERSION : INVITE_LINK_RULES_VERSION;
+/** The rules to record when a coach sends a form of the block: the five
+ * when that form showed them (`fiveRulesShown`) and an invite can lower a
+ * fee, else the four. It is what the form showed that counts, not what the
+ * switch says when the form is sent: a form drawn while an invite changed
+ * no fee showed four rules, and records four. */
+function rulesToRecord(fiveRulesShown: boolean): string {
+  return fiveRulesShown && coachInviteStage() === 'credit' ? INVITE_RULES_VERSION : INVITE_LINK_RULES_VERSION;
 }
 
-/** Whether the rules a coach reads now go on their row, with the time:
- * always, except that the five rules a coach has accepted are never
- * replaced by the four, which say less. `$3` is the version read now, `$4`
- * the time, and `$5` the five rules' version. */
-const RECORDS_RULES_SQL = '($3::text = $5::text or coach_invite.rules_version <> $5::text)';
+/** Whether the rules a coach accepts now go on their row, with the time:
+ * only when they are not the rules the row has already, and never in place
+ * of the five rules, which say more than the four. So the time on a row is
+ * when its coach first accepted the rules on it, and it stays through a
+ * new link. `$3` is the version accepted now, `$4` the time, and `$5` the
+ * five rules' version. */
+const RECORDS_RULES_SQL = '(coach_invite.rules_version <> $3::text and coach_invite.rules_version <> $5::text)';
 
 /** "Get your invite link": makes the coach's link and records the rules
- * they read, and when. A coach who already has one keeps it, so sending the
- * form twice changes nothing; one whose link was off gets a new code on the
- * same row. Null when the coach may not have a link yet. One statement, so
- * two requests at once end with the same link. */
-export async function makeInviteLink(db: DbClient, coachId: number, now: Date = new Date()): Promise<string | null> {
+ * the form showed above the button, and when. A coach who already has one
+ * keeps it, so sending the form twice changes nothing; one whose link was
+ * off gets a new code on the same row. Null when the coach may not have a
+ * link yet. One statement, so two requests at once end with the same link. */
+export async function makeInviteLink(db: DbClient, coachId: number, fiveRulesShown = false, now: Date = new Date()): Promise<string | null> {
   const result = await db.query<{ code: string | null }>(
     `insert into coach_invite (coach_id, code, rules_version, rules_at)
      select $1::int, $2::text, $3::text, $4::timestamptz where ${CAN_INVITE_SQL}
@@ -147,16 +152,18 @@ export async function makeInviteLink(db: DbClient, coachId: number, now: Date = 
        off_at = case when coach_invite.code is null then null else coach_invite.off_at end,
        code = coalesce(coach_invite.code, excluded.code)
      returning code`,
-    [coachId, newInviteCode(), rulesReadNow(), now.toISOString(), INVITE_RULES_VERSION],
+    [coachId, newInviteCode(), rulesToRecord(fiveRulesShown), now.toISOString(), INVITE_RULES_VERSION],
   );
   return result.rows[0]?.code ?? null;
 }
 
-/** "Get a new link": the address before stops working with this statement,
- * and the rules above the button are recorded as read now. Only a link
- * that exists is replaced; with none (turned off, or a form left open from
- * before) nothing is made and this answers null. */
-export async function replaceInviteLink(db: DbClient, coachId: number, now: Date = new Date()): Promise<string | null> {
+/** "Get a new link": the address before stops working with this statement.
+ * When the form listed the five rules for a coach who had not accepted
+ * them, they are recorded with the time. Otherwise the rules on the row
+ * and their time stay: that form lists none. Only a link that exists is
+ * replaced; with none (turned off, or a form left open from before)
+ * nothing is made and this answers null. */
+export async function replaceInviteLink(db: DbClient, coachId: number, fiveRulesShown = false, now: Date = new Date()): Promise<string | null> {
   const result = await db.query<{ code: string | null }>(
     `update coach_invite set code = $2,
        rules_version = case when ${RECORDS_RULES_SQL} then $3::text else coach_invite.rules_version end,
@@ -164,17 +171,17 @@ export async function replaceInviteLink(db: DbClient, coachId: number, now: Date
        off_at = null
      where coach_id = $1 and code is not null and ${CAN_INVITE_SQL}
      returning code`,
-    [coachId, newInviteCode(), rulesReadNow(), now.toISOString(), INVITE_RULES_VERSION],
+    [coachId, newInviteCode(), rulesToRecord(fiveRulesShown), now.toISOString(), INVITE_RULES_VERSION],
   );
   return result.rows[0]?.code ?? null;
 }
 
 /** "Show my invite link": a coach whose link was made under the four rules
  * has read the five, which is recorded with the time. The link keeps its
- * code. Only once an invite can lower a fee, which is when the block shows
- * the five. */
-export async function acceptInviteRules(db: DbClient, coachId: number, now: Date = new Date()): Promise<void> {
-  if (coachInviteStage() !== 'credit') return;
+ * code. Only for a form that showed the five, once an invite can lower a
+ * fee. */
+export async function acceptInviteRules(db: DbClient, coachId: number, fiveRulesShown: boolean, now: Date = new Date()): Promise<void> {
+  if (rulesToRecord(fiveRulesShown) !== INVITE_RULES_VERSION) return;
   await db.query('update coach_invite set rules_version = $2, rules_at = $3 where coach_id = $1 and code is not null and rules_version <> $2', [
     coachId,
     INVITE_RULES_VERSION,
