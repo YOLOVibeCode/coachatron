@@ -3,7 +3,9 @@
 # Coachatron Invite Rules for Coaches (v1)
 
 *Draft of 2026-11-30. These are the rules a coach accepts when they get an
-invite link on the Payments screen. Nothing here is built or switched on yet.*
+invite link on the Payments screen. They are built behind a switch
+(`COACH_INVITE_LINKS=credit`) that is not set in production, so nothing here
+is in effect for any coach yet.*
 
 Notes in square brackets, "[Attorney: ...]", are open questions for review. They
 are not part of the rules.
