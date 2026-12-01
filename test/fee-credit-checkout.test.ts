@@ -2621,7 +2621,8 @@ test("the tick repair settles a payment that named no amount when its refs name 
     assert.deepEqual(charges.map((c) => [c.amountCents, c.feeBps, c.feeCents]), [[3500, 3, 1], [3500, 3, 1]]);
     assert.equal(await usable(db, seed.coach.id), 500 - 2 * 174);
     const rowOf = async (ref: string) => (await feeCheckouts(db)).find((r) => r.checkout_ref === ref)!;
-    /** A paid event that names its checkout by both refs and carries no amount. */
+    /** A paid event that carries no amount and names its checkout by the
+     * refs given: by both, or by one when the other is null. */
     const paidWithNoAmount = (charge: { userId: string; checkoutRef: string | null; orderRef: string | null }, paymentId: string, sellerKey: string) =>
       postStorePaid(base, { userId: charge.userId, amountCents: null, paymentId, checkoutId: charge.checkoutRef, orderId: charge.orderRef, sellerKey });
 
@@ -2636,13 +2637,27 @@ test("the tick repair settles a payment that named no amount when its refs name 
     db.query = refusing(query);
     db.transaction = <T>(fn: (tx: DbClient) => Promise<T>) => transaction((tx) => fn({ query: refusing(tx.query.bind(tx)) }));
 
-    // The first arrives while the database refuses every fee statement.
+    // Each names its checkout by one ref only, so the repair has to find a
+    // checkout by either. The first names it by its checkout ref, and
+    // arrives while the database refuses every fee statement.
     refuse = /fee_checkout|payment_fee/;
-    assert.equal((await paidWithNoAmount(charges[0], 'ns_pay_no_amount_1', seed.coach.handle)).status, 200);
-    // The second while only the record cannot be written: its reservation is marked spent.
+    assert.equal((await paidWithNoAmount({ ...charges[0], orderRef: null }, 'ns_pay_no_amount_1', seed.coach.handle)).status, 200);
+    // The second names it by its order ref, and arrives while only the
+    // record cannot be written: its reservation is marked spent.
     refuse = /payment_fee/;
-    assert.equal((await paidWithNoAmount(charges[1], 'ns_pay_no_amount_2', seed.coach.handle)).status, 200);
+    assert.equal((await paidWithNoAmount({ ...charges[1], checkoutRef: null }, 'ns_pay_no_amount_2', seed.coach.handle)).status, 200);
     refuse = null;
+    const receipts = await db.query<{ payment_ref: string; checkout_ref: string | null; order_ref: string | null }>(
+      "select payment_ref, checkout_ref, order_ref from payment_receipt where payment_ref like 'ns_pay_no_amount_%' order by payment_ref",
+    );
+    assert.deepEqual(
+      receipts.rows,
+      [
+        { payment_ref: 'ns_pay_no_amount_1', checkout_ref: refs[0], order_ref: null },
+        { payment_ref: 'ns_pay_no_amount_2', checkout_ref: null, order_ref: charges[1].orderRef },
+      ],
+      'each receipt kept the one ref its event named',
+    );
 
     // With no amount a payment cannot book. It is kept for the coach, and nothing says what was paid.
     for (const key of keys) assert.equal((await bookingByKey(db, key)).status, 'pending');
