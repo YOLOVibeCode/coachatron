@@ -1088,16 +1088,19 @@ test("the wait for the coach's lock and the relay call share the parent's 8 seco
       description: '10-pack',
       clientKey: 'test-address',
     });
-    // What the reservation's transaction does, and how long it lets a
-    // statement wait for a lock. `after` runs once a statement is done.
+    // What the reservation's transaction does: how long it lets a statement
+    // wait for one lock, and how long it lets a statement run in all,
+    // whatever it waits for. `after` runs once a statement is done.
     const lockWaits: string[] = [];
+    const statementLimits: string[] = [];
     let after: (sql: string) => void = () => {};
     const transaction = db.transaction!.bind(db);
     db.transaction = <T>(fn: (tx: DbClient) => Promise<T>) =>
       transaction((tx) =>
         fn({
           query: (async (sql: string, params?: unknown[]) => {
-            if (sql.includes("set_config('lock_timeout'")) lockWaits.push(String(params?.[0]));
+            if (sql.includes("set_config('lock_timeout', $1, true)")) lockWaits.push(String(params?.[0]));
+            if (sql.includes("set_config('statement_timeout', $2, true)")) statementLimits.push(String(params?.[1]));
             const result = await tx.query(sql, params);
             after(sql);
             return result;
@@ -1112,11 +1115,15 @@ test("the wait for the coach's lock and the relay call share the parent's 8 seco
     assert.match((await feeCreditCheckoutUrl(db, request(1), new Date(), () => 5200)) ?? '', HOSTED_PAGE);
     assert.deepEqual(asked, [5200]);
     assert.deepEqual(lockWaits, ['3000ms', '3000ms'], 'a lock is waited for 3 seconds at most: the coach\'s, then those the insert takes');
+    // One statement can wait for more than one lock, so each is also cut
+    // off as a whole at what is left of the parent's wait.
+    assert.deepEqual(statementLimits, ['5200ms', '5200ms']);
 
     // With 2 seconds left, a lock is waited for no longer than that either.
     assert.match((await feeCreditCheckoutUrl(db, request(2), new Date(), () => 2000.9)) ?? '', HOSTED_PAGE);
     assert.deepEqual(asked, [5200, 2000]);
     assert.deepEqual(lockWaits.slice(2), ['2000ms', '2000ms']);
+    assert.deepEqual(statementLimits.slice(2), ['2000ms', '2000ms']);
     assert.equal(relay.charges.length, 2);
     assert.equal(await counted(), 2);
 
@@ -1153,6 +1160,31 @@ test("the wait for the coach's lock and the relay call share the parent's 8 seco
 
     assert.equal(relay.charges.length, 2, 'the relay was asked for the first two only');
     assert.deepEqual(asked, [5200, 2000]);
+
+    // The two limits at their ends, for another booking. A caller that
+    // counts a longer wait than the app's own 8 seconds: a statement still
+    // gets no more than 8, a lock no more than 3, and the relay call 8.
+    const another = await bookingByKey(db, await startBooking(base, seed));
+    await forgetAddress(db);
+    after = () => {};
+    lockWaits.length = 0;
+    statementLimits.length = 0;
+    assert.match((await feeCreditCheckoutUrl(db, { ...request(1), bookingId: another.id }, new Date(), () => 60_000)) ?? '', HOSTED_PAGE);
+    assert.deepEqual([lockWaits, statementLimits], [['3000ms', '3000ms'], ['8000ms', '8000ms']]);
+    assert.deepEqual(asked, [5200, 2000, 8000]);
+    // The wait is over by the time the limits are set: each is 1 ms, never
+    // 0, which Postgres reads as no limit at all. Nothing is reserved.
+    let asks = 0;
+    const overAfterTheFirstLook = () => (asks++ === 0 ? 8000 : 0.4);
+    assert.equal(await feeCreditCheckoutUrl(db, { ...request(2), bookingId: another.id }, new Date(), overAfterTheFirstLook), null);
+    assert.deepEqual([lockWaits.slice(2), statementLimits.slice(2)], [['1ms'], ['1ms']]);
+    assert.equal((await own()).length, 4, 'the three rows from before and the one just made');
+    assert.equal(relay.charges.length, 3);
+    // Both limits end with the reservation's transaction: a statement that
+    // comes after it on the same connection has none.
+    const afterwards = await db.query("select current_setting('lock_timeout') as lock, current_setting('statement_timeout') as statement");
+    assert.deepEqual(afterwards.rows, [{ lock: '0', statement: '0' }]);
+
     await alertsSettled();
     assert.deepEqual(alerts, [], 'running out of time is not a refusal');
   });

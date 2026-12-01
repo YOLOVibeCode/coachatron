@@ -41,13 +41,15 @@ export const RATE_READING_MIN_CENTS = 2000;
 /** Checkouts the app asks the relay for, for one booking, whatever became
  * of them. Past it the parent pays through the signed buy link. */
 export const FEE_CHECKOUTS_PER_BOOKING = 3;
-/** How long a checkout waits for another one of the same coach to finish
- * reserving, before it gives up and the signed buy link is used. */
+/** How long a checkout waits for any one lock while it reserves: for
+ * another checkout of the same coach to finish reserving, or for a row its
+ * insert names. Past it, it gives up and the signed buy link is used. */
 const RESERVE_WAIT_MS = 3000;
-/** How long one checkout may keep a parent waiting in all, from the tap on.
- * The wait behind another checkout and the wait for the relay's answer
+/** How long one checkout may keep a parent waiting in all, from the tap on,
+ * for the locks it takes while it reserves and for the relay's answer. They
  * share it, so together they are never longer than the relay call alone
- * may be. */
+ * may be. A statement outside the reservation that is slow, or a wait for a
+ * free database connection, is not cut short by it. */
 export const FEE_CHECKOUT_WAIT_MS = CHECKOUT_TIMEOUT_MS;
 /** The relay is not asked with less than this left of that wait. A call
  * given so little would mostly run out and leave cents reserved for a
@@ -186,13 +188,18 @@ export async function lockCoachFeeCredit(tx: DbClient, coachId: number): Promise
   await tx.query('select pg_advisory_xact_lock($1::int, $2::int)', [FEE_CREDIT_LOCK_CLASS, coachId]);
 }
 
-/** Call inside a transaction: the statements after it wait for a lock no
- * longer than RESERVE_WAIT_MS, or than what is left of the parent's wait
- * when that is less. Past it the statement fails. Never 0, which Postgres
- * reads as no limit. */
+/** Call inside a transaction: sets two limits for the statements after it,
+ * until the transaction ends. A statement waits for any one lock no longer
+ * than RESERVE_WAIT_MS, or than what is left of the parent's wait when that
+ * is less (lock_timeout). One statement can wait for more than one lock,
+ * each for up to that long, so the statement as a whole is also cut off at
+ * what is left of the wait (statement_timeout). Past either the statement
+ * fails. Neither is ever 0, which Postgres reads as no limit, nor more than
+ * FEE_CHECKOUT_WAIT_MS, whatever wait the caller counts. */
 async function limitLockWait(tx: DbClient, left: TimeLeft): Promise<void> {
-  const ms = Math.max(1, Math.min(RESERVE_WAIT_MS, Math.floor(left())));
-  await tx.query("select set_config('lock_timeout', $1, true)", [`${ms}ms`]);
+  const all = Math.max(1, Math.min(FEE_CHECKOUT_WAIT_MS, Math.floor(left())));
+  const oneLock = Math.min(RESERVE_WAIT_MS, all);
+  await tx.query("select set_config('lock_timeout', $1, true), set_config('statement_timeout', $2, true)", [`${oneLock}ms`, `${all}ms`]);
 }
 
 type RateStanding =
@@ -265,8 +272,12 @@ async function reserve(
     const plan = row.reading ? null : planFeeCheckout(args.amountCents, available);
     if (!row.reading && !plan) return null;
     const idemKey = randomBytes(16).toString('hex');
-    // The insert takes locks of its own, on the coach and the booking it
-    // names, and waits for them no longer than is left by now.
+    // The insert takes locks of its own, on the rows of the coach and the
+    // booking it names. It can wait for more than one of them, and for one
+    // row twice when another transaction is ahead of it in line, each time
+    // up to the limit for one lock. So the limits are set again from what
+    // is left by now: the insert as a whole is cut off at that, however
+    // many locks it waits for.
     await limitLockWait(tx, left);
     const inserted = await tx.query<{ id: number }>(
       `insert into fee_checkout
@@ -429,9 +440,10 @@ async function tryFeeCheckout(db: DbClient, args: FeeCheckoutRequest, now: Date,
   if (!reading && !planFeeCheckout(args.amountCents, available)) return null;
 
   // 6. Reserve, then ask the relay once, outside any transaction. The
-  // parent has been waiting since the tap, and the wait for the coach's
-  // lock and the relay call share what is left of it (`left`): the relay is
-  // given that and no more, and is not asked at all with too little left.
+  // parent has been waiting since the tap, and the waits for locks while
+  // reserving and the relay call share what is left of it (`left`): the
+  // relay is given that and no more, and is not asked at all with too
+  // little left.
   if (!enoughToAsk(left())) return null;
   // A new checkout is counted for the visitor's address: for this coach
   // first, then against the address's own limits, which a tap refused by
@@ -482,8 +494,10 @@ async function tryFeeCheckout(db: DbClient, args: FeeCheckoutRequest, now: Date,
  * it cannot keep a parent from paying.
  *
  * `left` is what remains of the parent's wait: FEE_CHECKOUT_WAIT_MS from
- * this call on, unless the caller counts it. The wait behind another
- * checkout of the same coach and the relay call are both inside it.
+ * this call on, unless the caller counts it. The waits for the locks the
+ * reservation takes (the coach's, behind another checkout, and the rows its
+ * insert names) and the relay call are inside it. A database that is slow
+ * for another reason, or has no free connection, is not cut short by it.
  */
 export async function feeCreditCheckoutUrl(
   db: DbClient,

@@ -114,6 +114,20 @@ export async function untilWaitingOrDone(db: DbClient, other: Promise<unknown>, 
   throw new Error(`nothing waited on a lock or finished within ${ms} ms`);
 }
 
+/** Waits until at least `n` statements on this database are waiting for a
+ * lock another transaction holds. Throws after `ms` if fewer are. */
+export async function untilLockWaiters(db: DbClient, n: number, ms = 10_000): Promise<void> {
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline) {
+    const r = await db.query<{ n: number }>(
+      "select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'",
+    );
+    if ((r.rows[0]?.n ?? 0) >= n) return;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  throw new Error(`fewer than ${n} statements waited on a lock within ${ms} ms`);
+}
+
 /** `work`, unless it takes longer than `ms`: then this fails and says what
  * was being waited for. A wait that a mistake in the code under test would
  * make endless ends the test in seconds this way, and the test can still

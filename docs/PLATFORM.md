@@ -271,12 +271,17 @@ SPEC.md §8.1.
     `held`, for 30 hours: Stripe keeps a hosted checkout open for 24) in one
     transaction under a per-coach advisory lock, so two parents at once
     cannot both reserve the same cents. A checkout waits at most 3 seconds
-    for that lock. Then, outside any transaction, the relay's charge route
-    is called once, with a random idempotency key. The parent waits 8
-    seconds at most for all of it: the wait for the lock and the relay call
-    share that time, so the call gets what is left of it, and with under 1.5
-    seconds left the relay is not asked (a row already reserved is then
-    `void`, since no checkout can exist for it).
+    for that lock, and for each lock its insert needs on the rows of the
+    coach and the booking it names. Then, outside any transaction, the
+    relay's charge route is called once, with a random idempotency key. The
+    waits for those locks and the relay call share one limit of 8 seconds:
+    the insert as a whole is cut off at what is left of it, however many
+    locks it waits for, the call gets what is left after that, and with
+    under 1.5 seconds left the relay is not asked (a row already reserved
+    is then `void`, since no checkout can exist for it). A database that is
+    slow for another reason, or has no free connection, is not cut short by
+    this, as it is not for a parent paying through the signed buy link
+    either.
   - **Limits on new checkouts.** One booking gets at most 3 such rows,
     whatever became of them. One client address starts at most 10 an hour
     and 30 a day (`FEE_CHECKOUT_LIMITS`) and, counted first, 2 a UTC day

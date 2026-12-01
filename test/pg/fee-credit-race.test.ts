@@ -1,6 +1,6 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { pauseAfter, raceDb, settle, skipWithoutPostgres, untilWaitingOrDone, within, type RaceDb } from './helpers.js';
+import { pauseAfter, raceDb, settle, skipWithoutPostgres, untilLockWaiters, untilWaitingOrDone, within, type RaceDb } from './helpers.js';
 import { withRelay } from '../helpers/relay.js';
 import { withServer } from '../helpers/server.js';
 import { seedCoachWithSession, type SeededSession } from '../helpers/fixtures.js';
@@ -14,6 +14,7 @@ import {
   feeCreditCheckoutUrl,
   lockCoachFeeCredit,
   repairPaymentFees,
+  waitOf,
   type FeeCheckoutRequest,
 } from '../../src/domain/feeCredit.js';
 import { summarizeMoney } from '../../src/domain/money.js';
@@ -322,6 +323,105 @@ test("the wait for the coach's lock and the relay call share the parent's 8 seco
         held.release();
         await within(Promise.all([holding, b ?? holding]), WAIT_MS, 'everything ending').catch(() => {});
       }
+    });
+  });
+});
+
+test("the statement that reserves can wait for more than one lock, and all of it ends with the parent's wait: behind the coach's lock, then behind two transactions one after the other on the booking's row", RACE, async () => {
+  await withEnv(CREDIT, async () => {
+    await withRelay(async (relay) => {
+      const seed = await payableCoach(relay);
+      const ben = await parentPaying(seed, 'Ben');
+      await rateConfirmed(await parentPaying(seed, 'Reader'));
+      await grantFeeCredit(db(), seed.coach.id, 500);
+      const now = new Date();
+      // The parent's wait, shorter than the app's 8 seconds so the test is
+      // short, and how long each of the three locks below is held.
+      const WAIT = 4000;
+      const COACH_LOCK_MS = 1000;
+      const ROW_LOCK_MS = 2400;
+      const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, Math.max(0, ms)));
+      const logged: string[] = [];
+      const original = console.error;
+      console.error = (...args: unknown[]) => logged.push(args.map(String).join(' '));
+
+      // Another checkout of the same coach is reserving: it holds the coach's lock.
+      const held = pauseAfter(db(), takesFeeLock);
+      const holding = settle(held.db.transaction!((tx) => lockCoachFeeCredit(tx, seed.coach.id)));
+      // Two more transactions lock the row of the booking being paid for.
+      // The second asks while the first holds it, so it is next in line.
+      let firstHasTheRow: () => void = () => {};
+      let letFirstGo: () => void = () => {};
+      let letSecondGo: () => void = () => {};
+      const firstLocked = new Promise<void>((resolve) => (firstHasTheRow = resolve));
+      const firstMayGo = new Promise<void>((resolve) => (letFirstGo = resolve));
+      const secondMayGo = new Promise<void>((resolve) => (letSecondGo = resolve));
+      const lockTheRow = (thenHold: () => Promise<void>) =>
+        settle(
+          db().transaction!(async (tx) => {
+            await tx.query('select id from booking where id = $1 for update', [ben.bookingId]);
+            await thenHold();
+          }),
+        );
+      const pending: Array<Promise<unknown>> = [holding];
+      try {
+        await within(held.reached, WAIT_MS, "the coach's lock being taken");
+        pending.push(
+          lockTheRow(async () => {
+            firstHasTheRow();
+            await firstMayGo;
+          }),
+        );
+        await within(firstLocked, WAIT_MS, "the booking's row being locked");
+        // Once it has the row, the second keeps it for ROW_LOCK_MS, or until the test is done.
+        pending.push(lockTheRow(() => Promise.race([secondMayGo, sleep(ROW_LOCK_MS)])));
+        await untilLockWaiters(db(), 1, WAIT_MS);
+
+        const started = Date.now();
+        const b = settle(feeCreditCheckoutUrl(db(), ben, now, waitOf(WAIT)));
+        pending.push(b);
+        await untilLockWaiters(db(), 2, WAIT_MS);
+        // The coach's lock is let go after a second. The insert then waits
+        // for the booking's row: first for its place in line, behind the
+        // second transaction, and then for that transaction itself. Each
+        // wait is shorter than the 3 seconds a lock may be waited for.
+        await sleep(COACH_LOCK_MS - (Date.now() - started));
+        held.release();
+        await sleep(COACH_LOCK_MS + ROW_LOCK_MS - (Date.now() - started));
+        letFirstGo();
+        const rb = await within(b, WAIT_MS, 'the checkout being answered');
+        const waited = Date.now() - started;
+
+        assert.ok(rb.ok, 'it did not fail');
+        assert.equal(rb.value, null, 'it uses the signed buy link');
+        // 1 second, 2.4 seconds, and then cut off: 4 in all, not the 5.8 the second row lock lasts.
+        assert.ok(waited >= WAIT - 500 && waited < WAIT + 500, `the parent waited about ${WAIT / 1000} seconds (${waited} ms)`);
+        const rows = await db().query('select status from fee_checkout where booking_id = $1', [ben.bookingId]);
+        assert.deepEqual(rows.rows, [], 'nothing was reserved for the booking');
+        assert.equal(relay.charges.length, 0, 'and the relay was not asked');
+        assert.ok(logged.some((line) => line.includes('fee-checkout: not made, the signed buy link is used:')), 'the log says why');
+      } finally {
+        console.error = original;
+        held.release();
+        letFirstGo();
+        letSecondGo();
+        await within(Promise.all(pending), WAIT_MS, 'everything ending').catch(() => {});
+      }
+      // The limits ended with the transaction that set them, cut short or
+      // not: no connection of the pool has kept either. Ten statements at
+      // once take every connection the pool has.
+      const settings = await within(
+        Promise.all(
+          Array.from({ length: 10 }, () =>
+            db().query<{ lock: string; statement: string }>(
+              "select current_setting('lock_timeout') as lock, current_setting('statement_timeout') as statement, pg_sleep(0.05)",
+            ),
+          ),
+        ),
+        WAIT_MS,
+        'reading the settings of every connection',
+      );
+      assert.deepEqual([...new Set(settings.map((r) => `${r.rows[0].lock} ${r.rows[0].statement}`))], ['0 0']);
     });
   });
 });
