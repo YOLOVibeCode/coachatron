@@ -24,7 +24,9 @@ coach terms in a later version.]
 
 - You can get a link once clients can pay you through Coachatron.
 - You send it yourself. Coachatron does not text or email anyone because you
-  invited them.
+  invited them. Behind a switch that stays off until legal review answers,
+  a coach can text `refer` and get a link that opens their own Messages with
+  a pre-written invite; they press Send from their own number.
 - While sign-up is invite-only, your link lets up to 5 coaches sign up. We may
   change that number.
 - You can replace your link or turn it off at any time. A replaced link stops
@@ -99,8 +101,13 @@ Coachatron.
 [Attorney: whether the notice on our own sign-up page, with rule 2, meets
 16 CFR 255.5, and whether we must check what coaches say.]
 
-[Attorney: whether a button that copies the link, or the title a link preview
-shows, counts as assisting a commercial text under Washington's RCW 19.190.]
+[Attorney: whether a pre-written, pre-addressed text that opens the coach's
+own Messages (`sms:` link; the other number rides after `#` so the server
+never sees it), as in Bottoms v. Block (W.D. Wash. May 2, 2024, Cash App
+Invite Friends), counts as assisting a commercial text under Washington's
+RCW 19.190.060. A button that copies the link, or the title a link preview
+shows, is the same question. Legal review is paused until this is answered;
+the `COACH_INVITE_BY_TEXT` switch stays off.]
 
 ## 8. How long it lasts, and changes
 

@@ -104,6 +104,8 @@ test('private-link paths are told apart from public ones', () => {
     '/P/abc',
     '/i/abc',
     '/I/abc',
+    '/go/abc',
+    '/GO/abc',
     '/signin/verify',
     '/c/pat/checkout/12',
     '/BOOKING/abc',

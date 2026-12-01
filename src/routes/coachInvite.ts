@@ -25,6 +25,7 @@ import { clientKey, takeRequest } from '../domain/requestLimits.js';
 import { isStartToken } from '../domain/startLink.js';
 import { clearCookie, parseCookies, serializeCookie } from '../lib/cookies.js';
 import { html, page, raw, type SafeHtml } from '../lib/html.js';
+import { inviteByTextRoutes } from './inviteByText.js';
 
 /** A coach's invite link (SPEC.md §9.6): the address a coach sends to a
  * coach they know, the "Invite a coach to Coachatron" block on Payments
@@ -311,6 +312,7 @@ export function coachInviteRoutes(requireAuth: RequestHandler): Router {
   // is matched answers an OPTIONS request, and refuses an address it cannot
   // decode, before its handler runs. The switch is read on each request.
   router.use((_req, _res, next) => (coachInviteStage() === 'off' ? next('router') : next()));
+  router.use(inviteByTextRoutes());
 
   // The link a coach sent. It answers no page of its own: a link that works
   // leaves its code in a cookie and goes on to sign-in, which says who

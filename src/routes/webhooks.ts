@@ -261,7 +261,11 @@ smsInboundRouter.post('/', async (req, res) => {
     }
 
     const answer = await handleCoachMessage(db, coach, body, 'sms', now);
-    await sendText(db, { to: from, body: answer.text, coachId: coach.id, template: 'assistant' }, now);
+    await sendText(
+      db,
+      { to: from, body: answer.text, logBody: answer.logText, coachId: coach.id, template: 'assistant' },
+      now,
+    );
     twimlEmpty(res);
     return;
   }

@@ -389,6 +389,10 @@ const DAY_MS = 24 * HOUR_MS;
  * never part of a counter's key. */
 export const INVITE_LOOKUP_LIMITS: LimitRule[] = [{ bucket: 'invite-ip-hour', windowMs: HOUR_MS, max: 60 }];
 
+/** Tap-to-send replies to one coach in a UTC day. The other person's
+ * number is never a counter key. */
+export const INVITE_BY_TEXT_LIMITS: LimitRule[] = [{ bucket: 'invite-by-text-day', windowMs: DAY_MS, max: 10 }];
+
 /** Sign-in codes asked for by people one coach's link lets in, from every
  * address together. A link that reached the wrong hands can then set off
  * only so many texts and emails: fewer than the app-wide ceiling on texts
