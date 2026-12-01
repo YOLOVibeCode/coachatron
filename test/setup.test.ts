@@ -219,7 +219,7 @@ test('talk, refine, publish: nothing is written until Publish, and Publish runs 
         assert.match(live, /You're live/);
         assert.match(live, /Clients can(&#39;|')t book yet/);
         assert.match(live, /<a class="action" href="\/app\/payments">Connect payments<\/a>/);
-        assert.match(live, /<span class="action ghost" aria-disabled="true">Share your link<\/span>/);
+        assert.match(live, /<span class="action ghost" aria-disabled="true">Share<\/span>/);
         assert.doesNotMatch(live, /<a class="action" href="sms:\?&amp;body=Book%20with%20me/);
 
         const publicPage = await (await fetch(`${base}/c/${coach.handle}`)).text();
@@ -486,7 +486,7 @@ test('schedule without payments shows a banner and does not promote sharing', as
         assert.match(live, /payments-banner/);
         assert.match(live, /Clients can(&#39;|')t book yet/);
         assert.match(live, /<button type="button" class="ghost" disabled>Copy link<\/button>/);
-        assert.match(live, /<span class="action ghost" aria-disabled="true">Share your link<\/span>/);
+        assert.match(live, /<span class="action ghost" aria-disabled="true">Share<\/span>/);
         assert.doesNotMatch(live, /<a class="action" href="sms:\?/);
         assert.match(live, /schedule-edit/);
         assert.match(live, /Describe a whole new week/);
