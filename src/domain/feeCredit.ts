@@ -5,7 +5,7 @@ import { APP_FEE_BPS, appEnv, coachInviteStage } from '../config.js';
 import { postAlert } from '../lib/alerts.js';
 import { buyerRef, checkoutReturnUrl, storeBaseUrl, type CheckoutPurchase } from '../relay/buy-link.js';
 import { CHECKOUT_TIMEOUT_MS, createSellerCheckout, SellerError, type SellerCheckout } from '../relay/seller.js';
-import { FEE_CHECKOUT_LIMITS, takeRequest } from './requestLimits.js';
+import { FEE_CHECKOUT_COACH_LIMITS, FEE_CHECKOUT_LIMITS, feeCheckoutCoachKey, takeRequest } from './requestLimits.js';
 
 /** A lower Coachatron fee at checkout (SPEC.md §9.6).
  *
@@ -228,7 +228,7 @@ async function rateStanding(db: DbClient, now: Date): Promise<RateStanding> {
 export interface FeeCheckoutRequest extends CheckoutPurchase {
   /** The coach being paid. */
   coachId: number;
-  /** The visitor's address, for the per-address limit (clientKey). */
+  /** The visitor's address, for the per-address limits (clientKey). */
   clientKey: string;
 }
 
@@ -429,6 +429,11 @@ async function tryFeeCheckout(db: DbClient, args: FeeCheckoutRequest, now: Date,
   // lock and the relay call share what is left of it (`left`): the relay is
   // given that and no more, and is not asked at all with too little left.
   if (!enoughToAsk(left())) return null;
+  // A new checkout is counted for the visitor's address: for this coach
+  // first, then against the address's own limits, which a tap refused by
+  // the first rule does not use up. Past either, the signed buy link at
+  // the standard fee, and the coach's fee credit stays for later payments.
+  if (!(await takeRequest(db, FEE_CHECKOUT_COACH_LIMITS, feeCheckoutCoachKey(args.coachId, args.clientKey), now))) return null;
   if (!(await takeRequest(db, FEE_CHECKOUT_LIMITS, args.clientKey, now))) return null;
   const reserved = await reserve(db, args, { buyerRef: purchase, live, reading }, now, left);
   if (!reserved) return null;
@@ -468,8 +473,9 @@ async function tryFeeCheckout(db: DbClient, args: FeeCheckoutRequest, now: Date,
  * Null means "use the signed buy link", which is the answer in every case of
  * doubt: the lower fee is off, the coach has nothing to use, the mode of
  * the coach's payment account is not known, the rate is unconfirmed, the
- * relay refused or was slow, or its answer did not check out. It never
- * throws, so it cannot keep a parent from paying.
+ * visitor's address has started as many checkouts as it may, the relay
+ * refused or was slow, or its answer did not check out. It never throws, so
+ * it cannot keep a parent from paying.
  *
  * `left` is what remains of the parent's wait: FEE_CHECKOUT_WAIT_MS from
  * this call on, unless the caller counts it. The wait behind another

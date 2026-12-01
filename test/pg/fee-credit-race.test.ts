@@ -383,6 +383,9 @@ test('the lower fee works on Postgres as it does in tests: a reading, a reduced 
         assert.equal(await availableFeeCredit(db(), seed.coach.id, new Date()), 0);
 
         // A third parent's checkout expires unpaid: its reservation is freed.
+        // Every tap here comes from one address, which gets two new
+        // checkouts a day for a coach, so its count is started again.
+        await db().query("delete from request_limit where bucket like 'fee-checkout-%'");
         await grantFeeCredit(db(), seed.coach.id, 60);
         const third = await start();
         assert.match(await tap(third), HOSTED_PAGE);

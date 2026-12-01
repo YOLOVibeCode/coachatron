@@ -680,7 +680,11 @@ account is a test or a live one, the relay refuses, is slow, or answers
 anything but what was asked for) the parent pays through the signed buy link
 at the standard fee, so paying is never blocked, and with no fee credit
 anywhere the app behaves as it did. Trying for the lower fee never keeps a
-parent waiting more than 8 seconds. Credit that came from a payment
+parent waiting more than 8 seconds. One client address can start at most
+two such checkouts a day for one coach; past that the parent pays the
+standard fee through the signed buy link, and the coach's fee credit stays
+for later payments (what this bounds and what it does not is in
+`docs/PLATFORM.md` §2.2). Credit that came from a payment
 stops counting while that payment is refunded, and credit spent on a
 payment that is refunded can be used again. The fee Coachatron took is
 recorded for every payment (`payment_fee`), with the switch set or not. In

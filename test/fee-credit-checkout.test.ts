@@ -25,7 +25,7 @@ import {
   type FeeCheckoutRequest,
 } from '../src/domain/feeCredit.js';
 import { recordPaidAt } from '../src/domain/paymentReceipt.js';
-import { FEE_CHECKOUT_LIMITS, takeRequest } from '../src/domain/requestLimits.js';
+import { FEE_CHECKOUT_COACH_LIMITS, FEE_CHECKOUT_LIMITS, feeCheckoutCoachKey, takeRequest } from '../src/domain/requestLimits.js';
 import { summarizeMoney } from '../src/domain/money.js';
 import { startOfWeekUtc } from '../src/lib/week.js';
 import { runMigrations } from '../src/db/migrate.js';
@@ -48,7 +48,8 @@ const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
 
 /** The lower fee switched on, outside production, with no Slack channel:
- * an alert then goes nowhere. */
+ * an alert then goes nowhere. The app is behind one proxy hop, as deployed,
+ * so a test can send a request from another visitor address (`from`). */
 const CREDIT: Record<string, string | undefined> = {
   COACH_INVITE_LINKS: 'credit',
   COACH_INVITES: undefined,
@@ -57,6 +58,7 @@ const CREDIT: Record<string, string | undefined> = {
   ALLOW_TEST_PAYMENTS: undefined,
   SLACK_ALERT_TOKEN: undefined,
   SLACK_ALERT_CHANNEL: undefined,
+  TRUST_PROXY_HOPS: undefined,
 };
 /** The same in production, where only live money counts. */
 const CREDIT_IN_PRODUCTION = { ...CREDIT, APP_ENV: 'production' };
@@ -194,19 +196,37 @@ async function startBooking(base: string, seed: SeededSession, extra: Record<str
   return booked.key;
 }
 
-/** The parent picks a way to pay: where they are sent. */
-async function tap(base: string, seed: SeededSession, key: string, fields: Record<string, string> = { mode: 'dropin' }): Promise<string> {
-  const res = await postCheckout(base, seed.coach.handle, key, fields);
+/** The parent picks a way to pay: where they are sent. `headers` is for a
+ * tap from another visitor address (`from`). */
+async function tap(
+  base: string,
+  seed: SeededSession,
+  key: string,
+  fields: Record<string, string> = { mode: 'dropin' },
+  headers: Record<string, string> = {},
+): Promise<string> {
+  const res = await postCheckout(base, seed.coach.handle, key, fields, headers);
   assert.equal(res.status, 303, 'the parent is always sent on to pay');
   const location = res.headers.get('location');
   assert.ok(location);
   return location;
 }
 
-/** Starts the per-address count again, for a test that makes more
- * checkouts than one address may in an hour. */
+/** A request from another visitor address: the last entry of
+ * X-Forwarded-For is the one the app reads behind its one proxy hop. */
+const from = (address: string) => ({ 'x-forwarded-for': address });
+
+/** Starts the counts of new checkouts again, the address's own and the
+ * one for an address and a coach: for a test that makes more checkouts
+ * than one address may, two a day for one coach and ten an hour in all. */
 async function forgetAddress(db: DbClient): Promise<void> {
   await db.query("delete from request_limit where bucket like 'fee-checkout-%'");
+}
+
+/** How many times a fee-checkout counter was added to, over all its keys and windows. */
+async function timesCounted(db: DbClient, bucket: string): Promise<number> {
+  const result = await db.query<{ hits: number }>('select coalesce(sum(hits), 0)::int as hits from request_limit where bucket = $1', [bucket]);
+  return Number(result.rows[0].hits);
 }
 
 /** Words the coach's screens never use for the lower fee. On Payments
@@ -588,6 +608,7 @@ test('a second tap on the same purchase goes back to the same checkout with no s
     assert.equal(await usable(db, seed.coach.id), 500 - 174, 'reserved once');
     const counted = await db.query<{ hits: number }>("select hits from request_limit where bucket = 'fee-checkout-ip-hour'");
     assert.deepEqual(counted.rows.map((r) => r.hits), [1], 'a tap that reuses a checkout is not counted against the address');
+    assert.equal(await timesCounted(db, 'fee-checkout-coach-ip-day'), 1, 'nor against the address for this coach');
 
     // The relay's page for it sends the parent on to pay.
     const page = await fetch(first, { redirect: 'manual' });
@@ -687,8 +708,20 @@ test('a drop-in tap followed by a package tap opens the package\'s own checkout,
     assert.equal(hostedRef(await tap(base, seed, key, { mode: 'package', package_id: String(packageId) }), relay), pack);
     assert.equal(relay.charges.length, 2);
 
-    // A one-time pack is a third purchase of its own.
-    const plan = hostedRef(await tap(base, seed, key, { mode: 'plan', plan_id: String(planId) }), relay);
+    // A one-time pack is a third purchase of its own. From this address it
+    // would be the third new checkout for this coach today, so it is paid
+    // through the signed buy link at the standard fee and reserves nothing.
+    const planFields = { mode: 'plan', plan_id: String(planId) };
+    const third = await tap(base, seed, key, planFields);
+    assertBuyLink(third, 'a third purchase from one address for one coach in a day');
+    assert.equal(buyerFromLocation(third), buyerRef(booking.id, 'plan', planId, 12000));
+    assert.equal(relay.charges.length, 2);
+    assert.equal(await usable(db, seed.coach.id), 5000 - 174 - 1497, 'the fee credit stays for later payments');
+    // The checkouts already made are still gone back to.
+    assert.equal(hostedRef(await tap(base, seed, key, { mode: 'dropin' }), relay), dropIn);
+    assert.equal(relay.charges.length, 2);
+    // Tapped from another address, the pack gets a checkout of its own.
+    const plan = hostedRef(await tap(base, seed, key, planFields, from('203.0.113.9')), relay);
     assert.ok(plan !== dropIn && plan !== pack);
     assert.equal(relay.charges[2].userId, buyerRef(booking.id, 'plan', planId, 12000));
     assert.equal(relay.charges[2].description, 'Monthly — Jamie Coach');
@@ -703,22 +736,35 @@ test('one booking gets at most three checkouts of the app\'s own; a fourth tap t
     await rateReading(db);
     const packages = [await seedPackage(db, seed.coach.id, 5, 15000), await seedPackage(db, seed.coach.id, 10, 30000), await seedPackage(db, seed.coach.id, 20, 50000)];
     const key = await startBooking(base, seed);
-    hostedRef(await tap(base, seed, key, { mode: 'dropin' }), relay);
-    hostedRef(await tap(base, seed, key, { mode: 'package', package_id: String(packages[0]) }), relay);
-    hostedRef(await tap(base, seed, key, { mode: 'package', package_id: String(packages[1]) }), relay);
+    // Each tap comes from an address of its own. One address gets two new
+    // checkouts a day for a coach, so a booking reaches three only when it
+    // is paid for from more than one; what stops the fourth here is the
+    // booking's own limit.
+    let taps = 0;
+    const tapFromItsOwnAddress = (bookingKey: string, fields: Record<string, string>) => {
+      taps += 1;
+      return tap(base, seed, bookingKey, fields, from(`203.0.113.${taps}`));
+    };
+    hostedRef(await tapFromItsOwnAddress(key, { mode: 'dropin' }), relay);
+    hostedRef(await tapFromItsOwnAddress(key, { mode: 'package', package_id: String(packages[0]) }), relay);
+    hostedRef(await tapFromItsOwnAddress(key, { mode: 'package', package_id: String(packages[1]) }), relay);
     const before = await usable(db, seed.coach.id);
 
-    assertBuyLink(await tap(base, seed, key, { mode: 'package', package_id: String(packages[2]) }), 'the fourth');
+    assertBuyLink(await tapFromItsOwnAddress(key, { mode: 'package', package_id: String(packages[2]) }), 'the fourth');
     assert.equal(relay.charges.length, 3);
     assert.equal(await usable(db, seed.coach.id), before, 'nothing more is reserved');
     // A purchase that already has its checkout is still sent back to it.
-    hostedRef(await tap(base, seed, key, { mode: 'dropin' }), relay);
+    hostedRef(await tapFromItsOwnAddress(key, { mode: 'dropin' }), relay);
     // Voided or lapsed rows count too: the limit is on rows, whatever became of them.
     await db.query("update fee_checkout set status = 'void' where coach_id = $1", [seed.coach.id]);
-    assertBuyLink(await tap(base, seed, key, { mode: 'dropin' }), 'still the fourth');
+    assertBuyLink(await tapFromItsOwnAddress(key, { mode: 'dropin' }), 'still the fourth');
     // Another booking has its own three.
     const other = await startBooking(base, seed);
-    hostedRef(await tap(base, seed, other), relay);
+    hostedRef(await tapFromItsOwnAddress(other, { mode: 'dropin' }), relay);
+    // No address above came near its own count, so that is not what
+    // refused the fourth: six taps needed a new checkout, one from each address.
+    const perAddress = await db.query<{ hits: number }>("select hits from request_limit where bucket = 'fee-checkout-coach-ip-day'");
+    assert.deepEqual(perAddress.rows.map((r) => r.hits), [1, 1, 1, 1, 1, 1]);
   });
 });
 
@@ -744,6 +790,154 @@ test('past the per-address limit a parent pays through the signed buy link', asy
     assertBuyLink(await tap(base, seed, next), 'past the limit for one address');
     assert.equal(relay.charges.length, 1);
     assert.equal((await feeCheckouts(db)).filter((r) => r.coach_id === seed.coach.id).length, 1, 'nothing was reserved for it');
+    // The count for this address and this coach was not what refused it.
+    assert.equal(await timesCounted(db, 'fee-checkout-coach-ip-day'), FEE_CHECKOUT_COACH_LIMITS[0].max);
+  });
+});
+
+test("one address gets two new checkouts a day for one coach: seven booking forms and seven taps reserve two purchases' worth and no more, and a parent at another address still gets a lower fee", async () => {
+  await scene(CREDIT, async ({ relay, db, base }) => {
+    assert.deepEqual(
+      FEE_CHECKOUT_COACH_LIMITS.map((r) => [r.bucket, r.windowMs, r.max]),
+      [['fee-checkout-coach-ip-day', DAY_MS, 2]],
+    );
+    // A coach who holds $10.00 of fee credit, with one $35.00 session of two spots.
+    const seed = await payableCoach(db, relay, { creditCents: 1000, capacity: 2 });
+    await rateReading(db);
+    // One visitor sends the booking form and taps a way to pay, seven times
+    // over. The same phone each time: a new form lets its earlier hold go
+    // and makes a new booking, so every tap is a purchase of its own.
+    const sent: string[] = [];
+    for (let i = 1; i <= 7; i += 1) {
+      const booked = await bookOnline(base, seed.coach.handle, seed.sessionId, 'Alex', '5551117001');
+      assert.ok(booked.key, `form ${i} is taken (${booked.status})`);
+      sent.push(await tap(base, seed, booked.key));
+    }
+    hostedRef(sent[0], relay);
+    hostedRef(sent[1], relay);
+    for (const [i, location] of sent.slice(2).entries()) assertBuyLink(location, `tap ${i + 3}`);
+    assert.equal(relay.charges.length, 2, 'the relay was asked twice');
+    const own = async () => (await feeCheckouts(db)).filter((r) => r.coach_id === seed.coach.id);
+    assert.deepEqual((await own()).map((r) => [r.status, r.use_cents]), [['held', 174], ['held', 174]]);
+    assert.equal(new Set((await own()).map((r) => r.booking_id)).size, 2, 'each for a booking of its own');
+    assert.equal(await usable(db, seed.coach.id), 1000 - 2 * 174, "two purchases' worth is reserved; the rest is still there to use");
+    // Every tap that needed a new checkout was counted for this coach and
+    // address. Past two, a tap is not counted against the address's own
+    // hourly and daily limits, which other coaches' checkouts share.
+    assert.equal(await timesCounted(db, 'fee-checkout-coach-ip-day'), 7);
+    assert.equal(await timesCounted(db, 'fee-checkout-ip-hour'), 2);
+    assert.equal(await timesCounted(db, 'fee-checkout-ip-day'), 2);
+
+    // A parent at another address pays the same coach at a lower fee.
+    const elsewhere = from('203.0.113.41');
+    const other = await bookOnline(base, seed.coach.handle, seed.sessionId, 'Blake', '5551117002', {}, elsewhere);
+    assert.ok(other.key, `booked (${other.status})`);
+    hostedRef(await tap(base, seed, other.key, { mode: 'dropin' }, elsewhere), relay);
+    assert.equal(relay.charges.length, 3);
+    assert.deepEqual([relay.charges[2].feeBps, relay.charges[2].feeCents], [3, 1]);
+    assert.equal(await usable(db, seed.coach.id), 1000 - 3 * 174);
+  });
+});
+
+test("the count is one coach's and one address's: past it the address still gets a lower-fee checkout for another coach, and a second tap on a purchase it already made goes back to that checkout uncounted", async () => {
+  await scene(CREDIT, async ({ relay, db, base }) => {
+    const seed = await payableCoach(db, relay, { creditCents: 5000, capacity: 8 });
+    const another = await payableCoach(db, relay, { creditCents: 500 });
+    await rateReading(db);
+    const first = await startBooking(base, seed);
+    const firstPage = await tap(base, seed, first);
+    hostedRef(firstPage, relay);
+    hostedRef(await tap(base, seed, await startBooking(base, seed)), relay);
+    assertBuyLink(await tap(base, seed, await startBooking(base, seed)), 'the third for this coach today');
+    assert.equal(relay.charges.length, 2);
+
+    // The key is the coach's id, then the address.
+    const address = (await db.query<{ key: string }>("select key from request_limit where bucket = 'fee-checkout-ip-hour'")).rows[0].key;
+    const keys = await db.query<{ key: string; hits: number }>("select key, hits from request_limit where bucket = 'fee-checkout-coach-ip-day'");
+    assert.deepEqual(keys.rows.map((r) => [r.key, r.hits]), [[feeCheckoutCoachKey(seed.coach.id, address), 3]]);
+    assert.equal(feeCheckoutCoachKey(seed.coach.id, address), `${seed.coach.id}:${address}`);
+
+    // The same address, another coach: a checkout with a lower fee.
+    hostedRef(await tap(base, another, await startBooking(base, another)), relay);
+    assert.equal(relay.charges.length, 3);
+    assert.equal(relay.charges[2].sellerKey, another.coach.handle);
+    assert.equal(await usable(db, another.coach.id), 500 - 174);
+
+    // A second tap on a purchase that has its checkout goes back to it,
+    // past the limit as before it, and is counted by neither rule.
+    assert.equal(await tap(base, seed, first), firstPage);
+    assert.equal(relay.charges.length, 3, 'with no call to the relay');
+    assert.equal(await timesCounted(db, 'fee-checkout-coach-ip-day'), 4, 'three for the first coach and one for the other');
+    assert.equal(await timesCounted(db, 'fee-checkout-ip-hour'), 3);
+  });
+});
+
+test('the count starts again each UTC day and a reservation stands for 30 hours: four of one address\'s can stand at once, and six in the six hours after midnight UTC', async () => {
+  await scene(CREDIT, async ({ relay, db }) => {
+    const seed = await payableCoach(db, relay, { creditCents: 100_000 });
+    await rateReading(db);
+    // A midnight UTC that is still to come. Every time below is counted
+    // from it, so nothing here depends on the hour the test runs at.
+    const midnight = (Math.floor(Date.now() / DAY_MS) + 2) * DAY_MS;
+    const at = (ms: number) => new Date(midnight + ms);
+    const MINUTE_MS = 60_000;
+    let purchases = 0;
+    /** A new purchase from the one address, at the time given: where the parent is sent. */
+    const purchase = async (now: Date): Promise<string | null> => {
+      purchases += 1;
+      const bookingId = await seedBookedSession(db, seed.sessionId, `Child ${purchases}`, `+1555000${String(7100 + purchases)}`);
+      return feeCreditCheckoutUrl(
+        db,
+        {
+          coachId: seed.coach.id,
+          seller: seed.coach.handle,
+          amountCents: 3500,
+          bookingId,
+          checkoutToken: `checkout-${purchases}`,
+          mode: 'dropin',
+          email: 'day@example.com',
+          handle: seed.coach.handle,
+          description: 'Goalkeeper Group',
+          clientKey: 'one-address',
+        },
+        now,
+      );
+    };
+    /** How many reservations stand at that time: each is 174 cents of the 100,000. */
+    const standing = async (now: Date) => (100_000 - (await availableFeeCredit(db, seed.coach.id, now))) / 174;
+
+    // A minute before midnight: two, and the third is one too many that day.
+    const lateOnDayOne = at(-MINUTE_MS);
+    assert.match((await purchase(lateOnDayOne)) ?? '', HOSTED_PAGE);
+    assert.match((await purchase(lateOnDayOne)) ?? '', HOSTED_PAGE);
+    assert.equal(await purchase(lateOnDayOne), null);
+    assert.equal(await standing(lateOnDayOne), 2);
+
+    // A minute after it the count has started again: two more, four standing.
+    const earlyOnDayTwo = at(MINUTE_MS);
+    assert.match((await purchase(earlyOnDayTwo)) ?? '', HOSTED_PAGE);
+    assert.match((await purchase(earlyOnDayTwo)) ?? '', HOSTED_PAGE);
+    assert.equal(await purchase(earlyOnDayTwo), null);
+    assert.equal(await standing(earlyOnDayTwo), 4);
+    // Through the rest of that day no more can be added.
+    assert.equal(await purchase(at(DAY_MS - MINUTE_MS)), null);
+    assert.equal(await standing(at(DAY_MS - MINUTE_MS)), 4);
+
+    // A minute after the next midnight: two more. The first two were made
+    // 24 hours and 2 minutes ago and stand for 30 hours, so six stand now.
+    const earlyOnDayThree = at(DAY_MS + MINUTE_MS);
+    assert.match((await purchase(earlyOnDayThree)) ?? '', HOSTED_PAGE);
+    assert.match((await purchase(earlyOnDayThree)) ?? '', HOSTED_PAGE);
+    assert.equal(await purchase(earlyOnDayThree), null);
+    assert.equal(await standing(earlyOnDayThree), 6);
+    // Until the first two lapse, 30 hours after they were made: at 05:59.
+    assert.equal(await standing(at(DAY_MS + 6 * HOUR_MS - MINUTE_MS - 1)), 6);
+    assert.equal(await standing(at(DAY_MS + 6 * HOUR_MS - MINUTE_MS)), 4);
+    assert.equal(await purchase(at(DAY_MS + 12 * HOUR_MS)), null, 'and the day has had its two');
+    assert.equal(await standing(at(DAY_MS + 12 * HOUR_MS)), 2, 'by noon only that day\'s two stand');
+
+    assert.equal(relay.charges.length, 6, 'six checkouts in all, two a day');
+    assert.equal(FEE_HOLD_MS, 30 * HOUR_MS);
   });
 });
 
@@ -783,9 +977,11 @@ test('a relay 503 falls back to the signed buy link and keeps the reservation un
 test('every other refusal keeps the reservation too, and only a plain relay code is logged or sent', async (t) => {
   const logged = quiet(t);
   await scene({ ...CREDIT, ...SLACK }, async ({ relay, db, base, alerts }) => {
-    const seed = await payableCoach(db, relay, { creditCents: 100_000, capacity: 12 });
+    const seed = await payableCoach(db, relay, { creditCents: 100_000, capacity: 20 });
     await rateReading(db);
     for (const status of [401, 403, 404, 409, 429, 500, 502]) {
+      // More checkouts than one address may start: each is counted from nothing.
+      await forgetAddress(db);
       const key = await startBooking(base, seed);
       relay.chargeNext = { status, code: 'SOME_CODE' };
       assertBuyLink(await tap(base, seed, key), `a ${status}`);
@@ -901,6 +1097,10 @@ test("the wait for the coach's lock and the relay call share the parent's 8 seco
     assert.equal((await own()).length, 2);
     assert.equal(await counted(), 2, 'not counted against the address');
 
+    // The address has had its two for this coach today. The cases below are
+    // about time running out, so its count is started again.
+    await forgetAddress(db);
+
     // The time runs out while the checkout waits for the coach's lock: nothing is reserved.
     let left = 8000;
     after = (sql) => {
@@ -979,8 +1179,12 @@ test('a 400 or a 422 means no checkout exists: the reservation ends at once and 
     assert.deepEqual([row.status, row.use_cents], ['void', 60]);
     assert.equal(await usable(db, seed.coach.id), 60);
 
-    // The next tap is a third row, and it works.
+    // Neither refusal left anything behind: the next new checkout for the
+    // booking is a third row, and it works. From the same address it would
+    // be the third for this coach today, so its count is started again.
+    await forgetAddress(db);
     hostedRef(await tap(base, seed, key), relay);
+    assert.equal((await feeCheckouts(db)).length, 4, 'the reading on file and three rows for the booking');
     assert.equal(await usable(db, seed.coach.id), 0);
   });
 });
@@ -1355,7 +1559,9 @@ test('a paid event that names no checkout is recorded as unknown only when its o
     assert.deepEqual(await unmatchedAlerts(), []);
 
     // 3. The booking's lower-fee checkout is already paid: a second payment
-    // for the same booking cannot be that checkout again.
+    // for the same booking cannot be that checkout again. (The address has
+    // started two checkouts for this coach by now; its count starts again.)
+    await forgetAddress(db);
     await grantFeeCredit(db, seed.coach.id, 60);
     const third = await startBooking(base, seed);
     hostedRef(await tap(base, seed, third), relay);
@@ -1562,7 +1768,7 @@ test('the expired event frees the reservation at once, under either name, and le
     const refs: string[] = [];
     for (let i = 0; i < 3; i += 1) {
       await grantFeeCredit(db, seed.coach.id, 60);
-      refs.push(hostedRef(await tap(base, seed, await startBooking(base, seed)), relay));
+      refs.push(hostedRef(await tap(base, seed, await startBooking(base, seed), { mode: 'dropin' }, from(`203.0.113.${i + 1}`)), relay));
     }
     assert.equal(await usable(db, seed.coach.id), 0);
 
@@ -1626,7 +1832,9 @@ test('a reading that is not the standard rate pauses spending and raises the ale
     assertBuyLink(await tap(base, seed, await startBooking(base, seed)), 'paused again');
     assert.equal(relay.charges.length, 2);
 
-    // The rate is put right; the next day's reading agrees and spending resumes.
+    // The rate is put right; the next day's reading agrees and spending
+    // resumes. It is another day for the address's count as well.
+    await forgetAddress(db);
     relay.feeDefaultBps = 500;
     await db.query("update fee_checkout set answered_at = now() - interval '25 hours' where fee_bps is null and answered_at > now() - interval '1 hour'");
     hostedRef(await tap(base, seed, await startBooking(base, seed)), relay);
@@ -1698,9 +1906,12 @@ test('the rate guard reads the clock it is given: 30 days, 24 hours and 23 hours
       const stale = await feeCreditCheckoutUrl(db, request('package', 30000, 2), at(30 * DAY_MS + 1000));
       assert.match(stale ?? '', HOSTED_PAGE);
       assert.equal(relay.charges[2].feeBps, undefined, 'the reading at t0 is too old now');
-      // The booking has had its three.
+      // The booking has had its three. The address's count for the day is
+      // started again first, so that count is not what refuses this one.
+      await forgetAddress(db);
       assert.equal(await feeCreditCheckoutUrl(db, request('package', 30000, 3), at(30 * DAY_MS + 2000)), null);
       assert.equal(relay.charges.length, 3);
+      assert.equal(await timesCounted(db, 'fee-checkout-coach-ip-day'), 1, 'counted, and within what the address may start');
       // What is reserved at each moment: the $14.97 from the second, for 30 hours.
       assert.equal(await availableFeeCredit(db, seed.coach.id, at(30 * DAY_MS + 30 * HOUR_MS - 1000)), 100_000 - 1497);
       assert.equal(await availableFeeCredit(db, seed.coach.id, at(30 * DAY_MS + 30 * HOUR_MS)), 100_000);
@@ -2465,6 +2676,9 @@ test('the four fee alerts each have their own ten minutes, and carry no name, co
       relay.chargeNext = { status: 503, code: 'UNAVAILABLE' };
       assertBuyLink(await tap(base, seed, await startBooking(base, seed, { contact_email: 'parent@example.com' })), 'a 503');
     }
+    // Those were the address's two for this coach today; the rest of the
+    // test needs two more.
+    await forgetAddress(db);
     // fee_rate_mismatch: the relay answers another fee than the one asked for.
     relay.chargeTamper = (v) => ({ ...v, feeCents: 2 });
     const key = await startBooking(base, seed, { contact_email: 'parent@example.com' });

@@ -84,6 +84,22 @@ export const FEE_CHECKOUT_LIMITS: LimitRule[] = [
   { bucket: 'fee-checkout-ip-day', windowMs: DAY, max: 30 },
 ];
 
+/** The same checkouts, from one address for one coach (keyed by the coach
+ * and the address, see feeCheckoutCoachKey). Each booking form is a new
+ * booking, so without this one address could start one after another and
+ * reserve all of a coach's fee credit, and tell from the answers about how
+ * much there is. Past it the parent pays through the signed buy link at the
+ * standard fee and the coach's fee credit stays for later payments, so
+ * nothing is lost. A second tap on the same purchase reuses its checkout
+ * and is not counted here either. */
+export const FEE_CHECKOUT_COACH_LIMITS: LimitRule[] = [{ bucket: 'fee-checkout-coach-ip-day', windowMs: DAY, max: 2 }];
+
+/** The counter key for one address's checkouts with one coach: the coach's
+ * id, then the address. */
+export function feeCheckoutCoachKey(coachId: number, clientKey: string): string {
+  return `${coachId}:${clientKey}`;
+}
+
 /** A parent messaging a coach from the public page, from one address. */
 export const CLIENT_MESSAGE_LIMITS: LimitRule[] = [
   { bucket: 'client-msg-ip-hour', windowMs: HOUR, max: 5 },

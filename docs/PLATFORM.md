@@ -276,9 +276,32 @@ SPEC.md §8.1.
     seconds at most for all of it: the wait for the lock and the relay call
     share that time, so the call gets what is left of it, and with under 1.5
     seconds left the relay is not asked (a row already reserved is then
-    `void`, since no checkout can exist for it). One booking gets at most 3
-    such rows, and one client address 10 an hour and 30 a day
-    (`FEE_CHECKOUT_LIMITS`).
+    `void`, since no checkout can exist for it).
+  - **Limits on new checkouts.** One booking gets at most 3 such rows,
+    whatever became of them. One client address starts at most 10 an hour
+    and 30 a day (`FEE_CHECKOUT_LIMITS`) and, counted first, 2 a UTC day
+    for one coach (`FEE_CHECKOUT_COACH_LIMITS`), a rate reading included.
+    So a booking gets its third only when it is paid for from more than
+    one address or on more than one UTC day. A second tap on the same
+    purchase goes back to its checkout and is counted by none of these.
+    Past any of them the parent pays through the signed buy link at the
+    standard fee, and the coach's fee credit stays for later payments.
+  - **What the rule for one address and one coach bounds.** Each booking
+    form is a new booking, so without the rule one address could reserve
+    all of a coach's fee credit with a few taps. With it one address makes
+    at most two new reservations a UTC day for one coach. A reservation
+    stands up to 30 hours and the count starts again at midnight UTC, so
+    four of one address's can stand at once, and six for up to six hours
+    after midnight UTC. A family's third purchase from one address for one
+    coach in a day pays the standard fee. It is a bound, not a wall.
+    Accepted, and unchanged by any rule of this kind: a visitor who starts
+    checkouts and does not pay can keep some of a coach's fee credit
+    reserved; one purchase whose standard fee is more than the coach has
+    takes all of it, to within the rounding of the plan above, for up to
+    30 hours; a visitor with many addresses is held back no more than by
+    any other per-address limit in the app; and a visitor can tell that a
+    coach has fee credit to use. Nothing is lost by any of it: a
+    reservation lapses, and fee credit has no end date.
   - **The answer is checked** before the parent is sent on: the checkout
     ref has the relay's shape, the amount is the one asked for, test or live
     matches the coach's payment account, and the fee is exactly the plan's.
