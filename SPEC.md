@@ -717,20 +717,24 @@ is how a coach comes to hold fee credit.
   (`payment_fee.credit_decided_at`), and never again: not by a second event
   for the payment, not when a fee recorded as unknown is filled in later,
   and not by the tick, which only writes a record that is missing. A payment
-  that arrives while the switch is not `credit` gives nothing, also once it
-  is. Nor does a payment whose fee is not known, one the event names only by
-  its order (a refund could not find it), or, in production, a test-mode
-  one. Nothing in this can stop a booking: it waits at most 3 seconds for
-  a lock, and a failure here leaves the fee record to the tick, which then
-  settles the payment as its event would have.
+  whose fee record is first written while the switch is not `credit` gives
+  nothing, also once it is. The rule goes by when the record is written,
+  because nothing else is kept about what the switch said when an event
+  arrived: a payment whose record could not be written then is settled when
+  the tick writes it, by the switch as it is at that moment. Nor does a
+  payment give anything when its fee is not known, when the event names it
+  only by its order (a refund could not find it), or, in production, when
+  it was made with test money. Nothing in this can stop a booking: it waits
+  at most 3 seconds for a lock, and a failure here leaves the fee record to
+  the tick, which then settles the payment as its event would have.
 - **Refunds.** Fee credit from a payment stops counting while that payment
   is refunded, at any age, and counts again if the refund fails. Nothing is
   written for it. What it had already lowered is covered by later fee
   credit first, and is never billed.
 - **The invited coach.** $10 comes off Coachatron's own fee on their first
   client payments (source `welcome`, once per coach, usable at once). When
-  their first payment is the rate reading (above), it takes the standard
-  fee, and the $10 starts with the next.
+  their first payment is the rate reading (`docs/PLATFORM.md` §2.2, the
+  rate guard), it takes the standard fee, and the $10 starts with the next.
 - **Told first.** Nothing counts until the invited coach was told. The
   sign-in page and every form that can create the account (profile, confirm
   mobile, start link) say who invited them, that 20% of Coachatron's fee on
@@ -775,13 +779,13 @@ is how a coach comes to hold fee credit.
   invited coach is told that first, and `/privacy` says it. The block does
   not say which coaches count.
 - **Paused.** While the newest rate reading does not match the standard
-  rate (above), no checkout takes a lower fee, and the block says "Fee
-  reductions are paused right now."
+  rate (`docs/PLATFORM.md` §2.2, the rate guard), no checkout takes a lower
+  fee, and the block says "Fee reductions are paused right now."
 - **Set back to `on`.** New fee credit stops, and no checkout takes a lower
   fee. What was recorded stays, and so do the five rules a coach accepted.
   The block shows four rules again, and says "Fee reductions are paused
-  right now." to a coach who holds fee credit. A payment that arrived in
-  the meantime never gives fee credit later.
+  right now." to a coach who holds fee credit. A payment whose fee record
+  was written in the meantime never gives fee credit later.
 
 ---
 

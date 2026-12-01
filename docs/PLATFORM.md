@@ -394,6 +394,10 @@ SPEC.md §8.1.
     most 3 seconds for a lock. If it fails, neither row exists, the alert
     `fee_settle_failed` is raised, the booking is unaffected, and the tick's
     repair settles the payment later exactly as its event would have, once.
+    The repair reads the switch when it writes the record, since no column
+    keeps what the switch said when the event arrived: a record that could
+    not be written while the switch was not `credit` is settled by what the
+    switch says when the tick reaches it.
   - **When a payment gives it.** All of: the switch is `credit`; the fee is
     known (`fee_source` `checkout` or `rate`); the event named the payment
     by a payment ref of its own (`from_payment_id`), which is how a refund
