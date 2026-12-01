@@ -2497,9 +2497,9 @@ test('the four fee alerts each have their own ten minutes, and carry no name, co
 
 // ---- The database ----
 
-test('migration 0046 can run again on a database that has it, every statement is guarded, and the tables refuse what the code never writes', async () => {
+test('migration 0047 can run again on a database that has it, every statement is guarded, and the tables refuse what the code never writes', async () => {
   const db = await freshDb();
-  const sql = readFileSync(new URL('../src/db/migrations/0046_fee_credit.sql', import.meta.url), 'utf8')
+  const sql = readFileSync(new URL('../src/db/migrations/0047_fee_credit.sql', import.meta.url), 'utf8')
     .split('\n')
     .map((line) => (line.includes('--') ? line.slice(0, line.indexOf('--')) : line))
     .join('\n');
@@ -2515,7 +2515,7 @@ test('migration 0046 can run again on a database that has it, every statement is
   const seed = await seedCoachWithSession(db);
   const bookingId = await seedBookedSession(db, seed.sessionId, 'Sam', '+15550001111');
   await grantFeeCredit(db, seed.coach.id, 60);
-  await db.query("delete from schema_migrations where name = '0046_fee_credit.sql'");
+  await db.query("delete from schema_migrations where name = '0047_fee_credit.sql'");
   await runMigrations(db);
   assert.equal(await availableFeeCredit(db, seed.coach.id, new Date()), 60, 'what was there is kept');
 

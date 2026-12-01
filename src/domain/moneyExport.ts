@@ -16,7 +16,7 @@ import { addCalendarDays, zonedParts, zonedTimeToUtc } from './scheduling.js';
  * session starts. A payment is one row however many children it paid for,
  * and it is there whether or not it booked: a payment kept for the coach to
  * resolve reached their account too. Coachatron's fee is not in the file.
- * The app has recorded a fee for each payment since migration 0046
+ * The app has recorded a fee for each payment since migration 0047
  * (`payment_fee`), but only for a checkout it asked the relay for is that
  * the fee the relay answered. For a payment through a signed buy link it is
  * worked out from the standard rate, and a payment from before has none, so

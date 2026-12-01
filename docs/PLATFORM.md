@@ -244,7 +244,7 @@ SPEC.md §8.1.
   parent is told by text or email, and Money lists it with whether they were
   told.
 - **A lower fee at checkout** *(2026-11-30, SPEC.md §9.6;
-  `src/domain/feeCredit.ts`, migration 0046)*. A coach can hold fee credit
+  `src/domain/feeCredit.ts`, migration 0047)*. A coach can hold fee credit
   (`fee_credit`, a ledger). It is not money and is never paid out: it only
   lowers Coachatron's own fee on payments made to that coach. Nothing gives
   a coach fee credit yet, so with no rows the app behaves as before.
