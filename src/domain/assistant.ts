@@ -582,11 +582,13 @@ async function executeWrite(
     return executeMove(db, coach, classified.session_id, classified.new_when, classified.location, now);
   }
   if (classified.intent === 'broadcast.send' && classified.session_id != null) {
-    return executeBroadcast(db, coach, classified);
+    return executeBroadcast(db, coach, classified, now);
   }
   if (classified.intent === 'roster.offer' && classified.session_id != null) {
-    await startCascade(db, classified.session_id, 'backup');
-    return 'Asked the next person on your roster.';
+    const result = await startCascade(db, classified.session_id, 'backup');
+    if (result === 'asked') return 'Asked the next person on your roster.';
+    if (result === 'nobody') return 'Nobody on your roster could be asked.';
+    return 'That session is gone.';
   }
   return catchThat().text;
 }
@@ -740,18 +742,25 @@ async function executeMove(
   return clipSms(`Moved ${row.name} to ${formatConfirmWhen(starts.toISOString(), row.tz)}.`);
 }
 
-async function executeBroadcast(db: DbClient, coach: CoachRow, classified: ClassifiedIntent): Promise<string> {
+async function executeBroadcast(
+  db: DbClient,
+  coach: CoachRow,
+  classified: ClassifiedIntent,
+  now: Date,
+): Promise<string> {
   const sessionId = classified.session_id;
   if (sessionId == null) return catchThat().text;
-  const session = await db.query<{ starts_at_utc: string; tz: string; name: string }>(
-    `select s.starts_at_utc, s.tz, st.name
+  const session = await db.query<{ starts_at_utc: string; tz: string; name: string; status: string }>(
+    `select s.starts_at_utc, s.tz, st.name, s.status
      from session s
      join session_type st on st.id = s.session_type_id
      where s.id = $1 and st.coach_id = $2`,
     [sessionId, coach.id],
   );
   const row = session.rows[0];
-  if (!row) return catchThat().text;
+  if (!row || row.status !== 'scheduled' || new Date(row.starts_at_utc) <= now) {
+    return 'That session is gone.';
+  }
   const brief: SessionBrief = {
     id: sessionId,
     name: row.name,
@@ -771,10 +780,15 @@ async function executeBroadcast(db: DbClient, coach: CoachRow, classified: Class
   );
   let sent = 0;
   for (const athlete of athletes.rows) {
-    const outcome = await sendText(db, { to: athlete.contact_phone, body, coachId: coach.id, template: 'broadcast' });
-    if (outcome === 'sent') sent += 1;
+    try {
+      if ((await sendText(db, { to: athlete.contact_phone, body, coachId: coach.id, template: 'broadcast' }, now)) === 'sent') {
+        sent += 1;
+      }
+    } catch (err) {
+      console.error(`assistant: broadcast to an athlete failed:`, err instanceof Error ? err.message : err);
+    }
   }
-  return clipSms(`Sent to ${sent} athletes.`);
+  return clipSms(`Sent to ${sent} of ${athletes.rows.length} athletes.`);
 }
 
 async function classifyUtterance(
@@ -872,7 +886,29 @@ async function resolvePendingRow(
     });
     return { text: 'Dropped.', pendingId: null, kind: 'dropped' };
   }
-  const text = await executeWrite(db, coach, pending.payload, now);
+  let text: string;
+  try {
+    text = await executeWrite(db, coach, pending.payload, now);
+  } catch (err) {
+    console.error(
+      `assistant: ${pending.intent} for coach ${coach.id} failed:`,
+      err instanceof Error ? err.message : err,
+    );
+    await logAssistant(db, {
+      coachId: coach.id,
+      phone: coach.phone,
+      channel,
+      rawMessage: 'Y',
+      layer: 'execute',
+      intent: pending.intent,
+      outcome: 'failed',
+    });
+    return {
+      text: clipSms(`That didn't go through. Check ${APP_BASE_URL}/app/schedule`),
+      pendingId: null,
+      kind: 'done',
+    };
+  }
   await logAssistant(db, {
     coachId: coach.id,
     phone: coach.phone,
@@ -904,6 +940,21 @@ export async function handleCoachMessage(
     const reply = await resolvePendingRow(db, coach, pending, kw === 'Y', now, channel);
     await setLastReply(db, coach.id, reply.text, reply.pendingId, now);
     return reply;
+  }
+
+  if (kw === 'Y' || kw === 'N') {
+    const text = clipSms('Nothing is waiting for a yes or no.');
+    await logAssistant(db, {
+      coachId: coach.id,
+      phone: coach.phone,
+      channel,
+      rawMessage: trimmed,
+      layer: 'keyword',
+      intent: kw,
+      outcome: 'nothing-pending',
+    });
+    await setLastReply(db, coach.id, text, null, now);
+    return { text, pendingId: null, kind: 'answer' };
   }
 
   if (pending && kw === null) {
