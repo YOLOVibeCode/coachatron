@@ -9,7 +9,7 @@ import { buyerFromLocation, postStorePaid } from '../helpers/store-event.js';
 import { paymentFee } from '../helpers/fee-credit.js';
 import { createCoach, type CoachRow } from '../../src/domain/auth.js';
 import { createPendingBooking } from '../../src/domain/pricing.js';
-import { availableFeeCredit, settlePaidFee, type PaidFeeFacts } from '../../src/domain/feeCredit.js';
+import { availableFeeCredit, repairPaymentFees, settlePaidFee, type PaidFeeFacts } from '../../src/domain/feeCredit.js';
 import { answerInviteNotice } from '../../src/domain/inviteCredit.js';
 import { countCounted, makeInviteLink } from '../../src/domain/invites.js';
 import { INVITE_COUNTED_MAX } from '../../src/config.js';
@@ -205,6 +205,48 @@ test('with two places left that count, two sign-ups at once both count, one afte
   });
 });
 
+/** The statement that counts the coaches who count for an inviting coach. */
+const countsThoseWhoCount = (sql: string) => sql.includes('r.notice_at is not null and r.ended_at is null');
+
+test('a sign-up that has counted and not yet written still holds the lock: the next one waits, and counts it', RACE, async () => {
+  await withEnv(CREDIT, async () => {
+    const inviter = await inviterWithLink('Nora Whitfield');
+    for (let i = 1; i < INVITE_COUNTED_MAX; i += 1) await join(db(), inviter.id, `Sooner ${i}`);
+    assert.equal(await countCounted(db(), inviter.id), 24);
+
+    // The first has counted 24, and has not yet written that it is the 25th.
+    const { ra, rb, seen } = await atOnce(
+      countsThoseWhoCount,
+      (client) => join(client, inviter.id, 'Oscar Lindgren'),
+      () => join(db(), inviter.id, 'Priya Raman'),
+      waitingOrDone,
+    );
+    assert.equal(seen, 'waiting', 'the count and the write are under one lock, in one transaction');
+    assert.ok(ra.ok && rb.ok, 'neither failed');
+    assert.deepEqual(await toldOf(ra.value.id), COUNTS);
+    assert.deepEqual(await toldOf(rb.value.id), NEVER_COUNTS, 'the second counted 25, the first among them');
+    assert.equal(await countCounted(db(), inviter.id), 25, '25 count, never 26');
+
+    // The same for the card: an OK that has counted and not yet written.
+    const other = await inviterWithLink('Quincy Adeyemi');
+    const sage = await joinedBefore(other.id, 'Sage Okonkwo');
+    const tess = await joinedBefore(other.id, 'Tess Marlow');
+    for (let i = 1; i < INVITE_COUNTED_MAX; i += 1) await join(db(), other.id, `Before the card ${i}`);
+    const now = new Date();
+    const card = await atOnce(
+      countsThoseWhoCount,
+      (client) => answerInviteNotice(client, sage.id, 'ok', now),
+      () => answerInviteNotice(db(), tess.id, 'ok', now),
+      waitingOrDone,
+    );
+    assert.equal(card.seen, 'waiting');
+    assert.ok(card.ra.ok && card.rb.ok, 'neither failed');
+    assert.deepEqual(await toldOf(sage.id), COUNTS);
+    assert.deepEqual(await toldOf(tess.id), NEVER_COUNTS);
+    assert.equal(await countCounted(db(), other.id), 25);
+  });
+});
+
 test("a sign-up through another coach's link does not wait for this one's count", RACE, async () => {
   await withEnv(CREDIT, async () => {
     const one = await inviterWithLink('Harper Quinn');
@@ -277,7 +319,7 @@ test('two coaches say OK at once for the last place that counts: one counts, the
   });
 });
 
-test('OK and No thanks at once end in one of the two: here No thanks lands first, so nothing counts and no welcome is given', RACE, async () => {
+test('OK and No thanks at once end in one of the two, whichever lands first, with at most one welcome', RACE, async () => {
   await withEnv(CREDIT, async () => {
     const inviter = await inviterWithLink('Uma Frost');
     const riley = await joinedBefore(inviter.id, 'Vera Lane');
@@ -314,7 +356,8 @@ test('OK and No thanks at once end in one of the two: here No thanks lands first
  * $60.00 session. */
 async function toldCoach(inviterId: number, name: string): Promise<SeededSession> {
   const seed = await seedCoachWithSession(db(), { capacity: 20, priceCents: 6000, name, invite: { inviterId, shown: 'long' } });
-  // Their welcome is put aside, so their client payments take the standard fee.
+  // Their welcome is taken out of the way here, so their client payments
+  // take the standard fee.
   await db().query("delete from fee_credit where coach_id = $1 and source = 'welcome'", [seed.coach.id]);
   return seed;
 }
@@ -386,6 +429,58 @@ test('two events for one payment delivered at the same moment book once and give
         assert.equal((await db().query("select 1 from booking where charge_id = 'ns_pay_race_http' and status = 'booked'")).rows.length, 1, 'booked once');
         assert.deepEqual([(await paymentFee(db(), 'ns_pay_race_http'))?.fee_cents, (await paymentFee(db(), 'ns_pay_race_http'))?.fee_source], [300, 'rate']);
         assert.deepEqual(await givenFor('ns_pay_race_http'), [{ coach_id: inviter.id, source_coach_id: riley.coach.id, fee_cents: 300, amount_cents: 60, level: 1 }]);
+      });
+    });
+  });
+});
+
+test('a paid event does not wait long for a lock its fee credit needs: the payment books after about three seconds, and the tick gives the fee credit later, once', RACE, async () => {
+  await withEnv(CREDIT, async () => {
+    await withRelay(async (relay) => {
+      await withServer(async (base) => {
+        const inviter = await inviterWithLink('Petra Novak');
+        const riley = await toldCoach(inviter.id, 'Quentin Abara');
+        relay.enableCharges('coachatron', riley.coach.handle);
+        const booked = await bookOnline(base, riley.coach.handle, riley.sessionId, 'Alex', '5554443001');
+        assert.ok(booked.key, `booked (${booked.status})`);
+        const tapped = await postCheckout(base, riley.coach.handle, booked.key, { mode: 'dropin' });
+        const userId = buyerFromLocation(tapped.headers.get('location'));
+
+        // Something holds the whole fee credit ledger, so nothing can be
+        // written to it until that is let go.
+        const held = pauseAfter(db(), (sql) => sql.includes('lock table fee_credit'));
+        const holding = settle(held.db.transaction!((tx) => tx.query('lock table fee_credit in access exclusive mode')));
+        const logged: string[] = [];
+        const original = console.error;
+        console.error = (...args: unknown[]) => logged.push(args.map(String).join(' '));
+        try {
+          await within(held.reached, WAIT_MS, 'the ledger being locked');
+          const started = Date.now();
+          const paid = await within(
+            postStorePaid(base, { userId, amountCents: 6000, paymentId: 'ns_pay_race_locked', sellerKey: riley.coach.handle }),
+            WAIT_MS,
+            'the paid event being answered while the ledger is locked',
+          );
+          const waited = Date.now() - started;
+          assert.equal(paid.status, 200, 'the event is accepted');
+          assert.ok(waited >= 2500 && waited < 8000, `it waited about three seconds for the lock, and no longer (${waited} ms)`);
+          assert.equal((await db().query("select 1 from booking where charge_id = 'ns_pay_race_locked' and status = 'booked'")).rows.length, 1, 'the payment booked');
+          assert.equal(await paymentFee(db(), 'ns_pay_race_locked'), null, 'no fee record without what it settles');
+          assert.ok(logged.some((line) => line.includes('payment-fee: the fee was not recorded')), 'and the log says the record was not written');
+        } finally {
+          console.error = original;
+          held.release();
+          await within(holding, WAIT_MS, 'the lock being let go').catch(() => {});
+        }
+
+        // With the ledger free again the tick writes the record and gives
+        // the fee credit, as the event would have, and only once.
+        assert.ok((await repairPaymentFees(db(), new Date())) >= 1);
+        assert.deepEqual([(await paymentFee(db(), 'ns_pay_race_locked'))?.fee_cents, (await paymentFee(db(), 'ns_pay_race_locked'))?.fee_source], [300, 'rate']);
+        const once = [{ coach_id: inviter.id, source_coach_id: riley.coach.id, fee_cents: 300, amount_cents: 60, level: 1 }];
+        assert.deepEqual(await givenFor('ns_pay_race_locked'), once);
+        await repairPaymentFees(db(), new Date());
+        assert.deepEqual(await givenFor('ns_pay_race_locked'), once);
       });
     });
   });

@@ -720,9 +720,9 @@ is how a coach comes to hold fee credit.
   that arrives while the switch is not `credit` gives nothing, also once it
   is. Nor does a payment whose fee is not known, one the event names only by
   its order (a refund could not find it), or, in production, a test-mode
-  one. Nothing in this can stop a booking: a failure here leaves the fee
-  record to the tick, which then settles the payment as its event would
-  have.
+  one. Nothing in this can stop a booking: it waits at most 3 seconds for
+  a lock, and a failure here leaves the fee record to the tick, which then
+  settles the payment as its event would have.
 - **Refunds.** Fee credit from a payment stops counting while that payment
   is refunded, at any age, and counts again if the refund fails. Nothing is
   written for it. What it had already lowered is covered by later fee

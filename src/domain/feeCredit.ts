@@ -44,7 +44,9 @@ export const RATE_READING_MIN_CENTS = 2000;
 export const FEE_CHECKOUTS_PER_BOOKING = 3;
 /** How long a checkout waits for any one lock while it reserves: for
  * another checkout of the same coach to finish reserving, or for a row its
- * insert names. Past it, it gives up and the signed buy link is used. */
+ * insert names. Past it, it gives up and the signed buy link is used. A paid
+ * event waits no longer than this for a lock, or for any one statement,
+ * while its fee record is written with what it settles (writePaymentFee). */
 const RESERVE_WAIT_MS = 3000;
 /** How long one checkout may keep a parent waiting in all, from the tap on,
  * for the locks it takes while it reserves and for the relay's answer. They
@@ -631,6 +633,10 @@ async function writePaymentFee(db: DbClient, facts: PaidFeeFacts, record: FeeRec
     return;
   }
   await inTransaction(db, async (tx) => {
+    // The payment is waiting to book behind this, so nothing here waits
+    // long for a lock. Past the limit the statement fails, neither row is
+    // written, and the tick settles the payment later.
+    await limitLockWait(tx, () => RESERVE_WAIT_MS);
     const isNew = await insertPaymentFee(tx, facts, record, now, true);
     if (isNew) await giveInviteCredit(tx, { ...facts, feeCents: record.feeCents, feeSource: record.source }, now);
   });
