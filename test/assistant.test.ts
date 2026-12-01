@@ -89,7 +89,7 @@ test('pattern cancel confirms, Y texts athletes and returns credits', async () =
         const confirm = relay.sms.filter((m) => m.to === seed.coach.phone).at(-1);
         assert.ok(confirm);
         assert.match(confirm!.body, /Cancel /);
-        assert.match(confirm!.body, /Reply Y/);
+        assert.match(confirm!.body, /\/go\/[a-f0-9]{32}/);
         assert.match(confirm!.body, /2 athletes/);
 
         const yes = await smsTo(base, seed.coach.phone, 'Y');
@@ -583,7 +583,7 @@ test('an add that overlaps another session says so in the question, and a Y afte
       setComplete(fakeComplete(addIntent(seed.sessionTypeId, new Date(existing.getTime() + 30 * 60_000).toISOString())));
       const ask = await handleCoachMessage(db, seed.coach, 'add a group at 6:30', 'sms');
       assert.equal(ask.kind, 'confirm');
-      assert.match(ask.text, /Overlaps Goalkeeper Group at 6:00pm\. Reply Y\.$/);
+      assert.match(ask.text, /Overlaps Goalkeeper Group at 6:00pm\. https:\/\/\S+\/go\/[a-f0-9]{32}$/);
       const yes = await handleCoachMessage(db, seed.coach, 'Y', 'sms');
       assert.equal(yes.kind, 'done');
       assert.equal(await countSessions(db, seed.sessionTypeId), 2);
@@ -603,7 +603,7 @@ test('an add that overlaps another session says so in the question, and a Y afte
   });
 });
 
-test('a long add question still ends "Reply Y." once the brand is put in front and it is fitted to one text', async () => {
+test('a long add question keeps its review link whole in one text', async () => {
   await withRelay(async (relay) => {
     const db = await freshDb();
     const seed = await seedCoachWithSession(db);
@@ -625,20 +625,20 @@ test('a long add question still ends "Reply Y." once the brand is put in front a
           const sent = composeText(ask.text, 'assistant');
           assert.equal(segmentCount(sent), 1, `${n}: ${sent.length} characters`);
           assert.match(sent, /^Coachatron: Add 60-min Goalkeeper Group /);
-          assert.match(sent, / Reply Y\.$/, `${n}: ${sent}`);
-          if (when === overlapping) assert.match(sent, /Overlaps (Goalkeeper Group at 6:00pm|another session)\. Reply Y\.$/);
+          assert.match(sent, /\/go\/[a-f0-9]{32}$/, `${n}: ${sent}`);
+          if (when === overlapping) assert.match(sent, /Overlaps (Goalkeeper Group at 6:00pm|another session)\. https:\/\//);
           assert.equal((await handleCoachMessage(db, seed.coach, 'N', 'sms')).kind, 'dropped');
         }
       }
 
       // A place written in letters outside GSM-7 makes the text UCS-2, 70
-      // characters; the question still ends "Reply Y."
+      // characters; the review link stays whole.
       await db.query('delete from assistant_model_call');
       setComplete(fakeComplete(addIntent(seed.sessionTypeId, clear, { location: '体育场 north field, the one past the gate' })));
       const wide = await handleCoachMessage(db, seed.coach, 'add a group there', 'sms');
       const wideSent = composeText(wide.text, 'assistant');
       assert.equal(segmentCount(wideSent), 1, wideSent);
-      assert.match(wideSent, / Reply Y\.$/);
+      assert.match(wideSent, /\/go\/[a-f0-9]{32}/);
       await handleCoachMessage(db, seed.coach, 'N', 'sms');
 
       // The same, end to end: the text the coach gets.
@@ -651,7 +651,7 @@ test('a long add question still ends "Reply Y." once the brand is put in front a
       const reply = relay.sms.filter((m) => m.to === seed.coach.phone).pop();
       assert.ok(reply, 'the question was texted');
       assert.equal(segmentCount(reply.body), 1);
-      assert.match(reply.body, /^Coachatron: Add .*Overlaps another session\. Reply Y\.$/);
+      assert.match(reply.body, /^Coachatron: Add .*Overlaps another session\. https:\/\/\S+\/go\/[a-f0-9]{32}$/);
     } finally {
       resetComplete();
     }
