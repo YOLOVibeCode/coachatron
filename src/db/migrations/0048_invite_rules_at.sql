@@ -8,7 +8,7 @@
 --           they accepted the rules that say so.
 alter table coach_invite add column if not exists rules_at timestamptz;
 
--- Nothing else changes shape. Columns that migrations 0045 and 0046 made
+-- Nothing else changes shape. Columns that migrations 0046 and 0047 made
 -- and nothing wrote are written from now on:
 --   coach_inviter.notice_version, notice_at: which notice the invited coach
 --           was shown, and when they were told that their client payments
