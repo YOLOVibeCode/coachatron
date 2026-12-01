@@ -343,6 +343,8 @@ function renderContactForm(value = '', error?: string, saved = false) {
 }
 
 const NOT_TEXTABLE = 'We text only US and Canadian mobile numbers. Use your email instead.';
+/** A second mobile typed where a mobile sign-up asks for an email. */
+const SECOND_MOBILE_NOT_TAKEN = 'You signed in with a mobile already. Enter an email here, or skip for now.';
 /** Code checks: the longest of their windows is an hour. */
 const TOO_MANY_TRIES = 'Too many tries. Try again in an hour.';
 /** Code requests from one address: the longest window is a day. */
@@ -738,6 +740,10 @@ coachRouter.post('/signin/confirm-phone', async (req, res) => {
     res.status(422).send(renderConfirmPhoneForm(pending, {}, INVITE_ONLY_SIGNIN));
     return;
   }
+  // The email this person proved may sit unproved on another account, typed
+  // there and never confirmed. It comes off that account first, as it does
+  // when the sign-up ends on the profile form, so the account can be made.
+  if (pending.primary.kind === 'email') await releaseUnprovedEmail(db, pending.primary.email);
   const coach = await createCoach(db, {
     phone: pending.confirmPhone,
     email: pending.primary.kind === 'email' ? pending.primary.email : '',
@@ -870,6 +876,12 @@ coachRouter.post('/signin/profile', async (req, res) => {
       res.redirect(303, '/signin/confirm-phone');
       return;
     }
+    // They signed in with a mobile, and this second one has no account to
+    // link to. The form asks for an email here: a second number is not
+    // kept, and nothing has shown it is theirs, so it is not taken and no
+    // consent to texts is recorded for it.
+    res.status(422).send(renderProfileForm(pending, values, SECOND_MOBILE_NOT_TAKEN));
+    return;
   }
 
   const unproved =
@@ -881,26 +893,27 @@ coachRouter.post('/signin/profile', async (req, res) => {
 
   if (
     !signupAllowed(
-      pending.primary.kind === 'phone' ? pending.primary.phone : extraPhone,
+      pending.primary.kind === 'phone' ? pending.primary.phone : null,
       pending.primary.kind === 'email' ? pending.primary.email : (extraEmail ?? ''),
     )
   ) {
     res.status(422).send(renderProfileForm(pending, values, INVITE_ONLY_SIGNIN));
     return;
   }
+  // No second mobile reaches this point: one typed at an email sign-up went
+  // to be confirmed by text above, and one typed at a mobile sign-up was
+  // linked or turned away.
   const coach = await createCoach(db, {
-    phone: pending.primary.kind === 'phone' ? pending.primary.phone : extraPhone,
+    phone: pending.primary.kind === 'phone' ? pending.primary.phone : null,
     email: pending.primary.kind === 'email' ? pending.primary.email : (extraEmail ?? ''),
     emailVerified: pending.primary.kind === 'email',
     name,
     tz: isValidTimeZone(tz) ? tz : DEFAULT_TZ,
   });
 
+  // Consent to texts is recorded only for the number a code proved.
   if (pending.primary.kind === 'phone' && pending.smsConsent) {
     await recordCodeConsent(db, req, pending.primary.phone, '/signin/otp');
-  }
-  if (extraPhone && smsConsentChecked(req.body)) {
-    await recordCodeConsent(db, req, extraPhone, '/signin/profile');
   }
 
   await finishSignIn(req, res, coach);
