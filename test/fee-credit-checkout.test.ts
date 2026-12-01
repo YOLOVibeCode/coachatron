@@ -1002,12 +1002,16 @@ test('every other refusal keeps the reservation too, and only a plain relay code
     assert.deepEqual(alerts, ['Coachatron fee_checkout_refused · status=401 · code=SOME_CODE'], 'one alert in ten minutes, however many refusals');
     // The alert carries the status and the code, and nothing else of the
     // answer. A code is only what the relay writes as one: capital letters,
-    // digits and underscores, starting with a letter. Text of another shape
-    // is not passed on, whatever it is: a sentence, 22 letters and digits as
-    // a booking's checkout token with no dash in it is, or a number.
+    // digits and underscores, starting with a letter, 60 characters at
+    // most. Text of another shape is not passed on, whatever it is: a
+    // sentence, 22 letters and digits as a booking's checkout token with no
+    // dash in it is, a number, text that only ends the way a code does, or
+    // capital letters one more than a code may have.
     const likeAToken = 'Ab3dEf6hIj9kLm2nOp5qRs';
     assert.match(likeAToken, /^[A-Za-z0-9]{22}$/);
-    for (const text of ['RECIPIENT NOT FOUND <b>dana@example.com</b>', likeAToken, '4155550123']) {
+    const endsLikeACode = 'dana@example.com NOT_FOUND';
+    const oneTooLong = 'A'.repeat(61);
+    for (const text of ['RECIPIENT NOT FOUND <b>dana@example.com</b>', likeAToken, '4155550123', endsLikeACode, oneTooLong]) {
       // A kind alerts once in ten minutes, and an address starts two checkouts a day for a coach.
       await alertsFromHere(alerts);
       await forgetAddress(db);
@@ -1020,11 +1024,13 @@ test('every other refusal keeps the reservation too, and only a plain relay code
       await alertsSettled();
       assert.deepEqual(alerts, ['Coachatron fee_checkout_refused · status=404 · code='], `text that is not a code is not passed on (${text})`);
     }
-    // The relay's own codes still arrive, in the log line and in the alert.
+    // The relay's own codes still arrive, in the log line and in the alert,
+    // and so does a code of 60 characters, the longest that is taken.
     for (const [status, code] of [
       [422, 'INVALID_REQUEST'],
       [400, 'FEE_EXCEEDS_CEILING'],
       [409, 'SELLER_NOT_CONNECTED'],
+      [404, 'A'.repeat(60)],
     ] as const) {
       await alertsFromHere(alerts);
       await forgetAddress(db);
