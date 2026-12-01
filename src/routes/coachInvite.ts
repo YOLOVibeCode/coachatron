@@ -1,17 +1,22 @@
 import { Router, type Request, type RequestHandler, type Response } from 'express';
-import { coachInviteStage } from '../config.js';
+import { coachInviteStage, INVITE_COUNTED_MAX, INVITE_CREDIT_BPS, INVITE_CREDIT_WAIT_DAYS, INVITE_WELCOME_CENTS } from '../config.js';
 import { getDb, type DbClient } from '../db/client.js';
+import { feeReductionsPaused } from '../domain/feeCredit.js';
+import { answerInviteNotice, hasFeeCreditRow, inviterToAnswer, noticeField, noticeShown, type NoticeShown } from '../domain/inviteCredit.js';
 import {
+  acceptInviteRules,
   canInvite,
   coachInvitesOn,
   countAdmitted,
   findInvite,
   getInviteCode,
+  getInviteLink,
   INVITE_COOKIE,
   INVITE_COOKIE_MAX_AGE,
   INVITE_LOOKUP_LIMITS,
   inviteAdmitLimit,
   inviteFromCookies,
+  listJoined,
   listJoinedNames,
   makeInviteLink,
   replaceInviteLink,
@@ -25,16 +30,33 @@ import { clientKey, takeRequest } from '../domain/requestLimits.js';
 import { isStartToken } from '../domain/startLink.js';
 import { clearCookie, parseCookies, serializeCookie } from '../lib/cookies.js';
 import { html, page, raw, type SafeHtml } from '../lib/html.js';
+import { formatCoachDollars } from '../lib/time.js';
 import { inviteByTextRoutes } from './inviteByText.js';
 
 /** A coach's invite link (SPEC.md §9.6): the address a coach sends to a
  * coach they know, the "Invite a coach to Coachatron" block on Payments
- * (screen 7) that makes, replaces and turns off that link, and the line the
- * sign-up forms show a person who opened one. No screen of its own.
+ * (screen 7) that makes, replaces and turns off that link, the notice the
+ * sign-up forms show a person who opened one, and the card on Payments
+ * that asks a coach who joined before an invite could lower a fee. No
+ * screen of its own.
  *
  * Coachatron sends and writes nothing for an invite: the block holds no
  * text or email link, no message for the coach to send, and no field for
- * another person's phone number or email. */
+ * another person's phone number or email.
+ *
+ * While COACH_INVITE_LINKS is "on" an invite changes no fee, and every
+ * word here is as it was. Once it is "credit" an invite can lower a fee,
+ * and the notice, the block and the card say what that means. Nothing they
+ * say is a total, a count of payments, or what any one coach is paid. */
+
+// ---- The numbers the screens say, each written from its constant ----
+
+/** "20%": the share of Coachatron's fee on a payment to an invited coach. */
+const SHARE = `${INVITE_CREDIT_BPS / 100}%`;
+/** "a week": how long after a payment it first lowers a fee. */
+const WAIT = INVITE_CREDIT_WAIT_DAYS === 7 ? 'a week' : `${INVITE_CREDIT_WAIT_DAYS} days`;
+/** "$10": what comes off Coachatron's own fee for an invited coach. */
+const WELCOME = formatCoachDollars(INVITE_WELCOME_CENTS);
 
 // ---- The link, and the person who opened it ----
 
@@ -84,17 +106,83 @@ export async function visitorInvite(req: Request): Promise<FoundInvite | null> {
   return inviteFromCookies(getDb(), req.headers.cookie);
 }
 
-/** The line a sign-up form shows a person whose invite can let them in:
- * who invited them. Where anyone may sign up, it also offers to go on
- * without the invite, back on the form it is shown on (`shownOn`). Nothing
- * for no invite, or one that cannot let in more coaches (usableInvite):
- * that one is not recorded either. */
+/** Which notice the sign-up forms show for an invite once an invite can
+ * lower a fee: the long one while another coach can still count for the
+ * inviting coach, else the short one. Null while an invite changes no fee:
+ * the invite was then read without that count, and the forms say only who
+ * invited the person. */
+function noticeFor(invite: FoundInvite): NoticeShown | null {
+  if (invite.canCount === undefined) return null;
+  return invite.canCount ? 'long' : 'short';
+}
+
+/** The words of the notice. The inviting coach's name is said as it is
+ * cleaned (shownCoachName), every time. */
+function noticeWords(invite: FoundInvite): string {
+  const name = shownCoachName(invite.inviterName);
+  const invited = `${name} invited you to Coachatron.`;
+  const notice = noticeFor(invite);
+  if (notice === null) return invited;
+  const ownFee = `Coachatron also takes ${WELCOME} off its own fee on your first client payments.`;
+  if (notice === 'short') return `${invited} ${ownFee}`;
+  return (
+    `${invited} If you sign up with this link, ${name}'s Coachatron fee goes down: ${SHARE} of Coachatron's fee on each payment your clients make to you comes off ${name}'s own fee. ` +
+    `It costs you nothing and your fee stays the same. From it, ${name} can tell about how much you are paid in total, and nothing else about your clients or sessions. ${ownFee}`
+  );
+}
+
+/** The notice a sign-up form shows a person whose invite can let them in:
+ * who invited them and, once an invite can lower a fee, what follows from
+ * signing up with it (noticeWords). Where anyone may sign up, it also
+ * offers to go on without the invite, back on the form it is shown on
+ * (`shownOn`). Nothing for no invite, or one that cannot let in more
+ * coaches (usableInvite): that one is not recorded either. */
 export function inviteNotice(invite: FoundInvite | null, shownOn: InviteNoticePlace = 'signin'): SafeHtml | null {
   const usable = usableInvite(invite);
   if (!usable) return null;
-  return html`<p class="muted invite-notice">${shownCoachName(usable.inviterName)} invited you to Coachatron.${
+  return html`<p class="muted invite-notice">${noticeWords(usable)}${
     coachInvitesOn() ? raw('') : html` <a href="${withoutInviteHref(shownOn)}">Sign up without this invite</a>`
   }</p>`;
+}
+
+/** The field a form that can make the account carries to say which notice
+ * it showed (noticeField). */
+const NOTICE_FIELD = 'invite_notice';
+
+/** The code of the invite link this visitor holds, as their cookie has it. */
+function heldCode(req: Request): string | undefined {
+  return parseCookies(req.headers.cookie)[INVITE_COOKIE];
+}
+
+/** What a form that can make the account shows for an invite: the notice
+ * above the form, and inside the form a hidden field that says which
+ * notice that was and for which link. The field is empty while an invite
+ * changes no fee. */
+export interface InviteOnForm {
+  line: SafeHtml;
+  field: SafeHtml;
+}
+
+export function inviteOnForm(req: Request, invite: FoundInvite | null, shownOn: InviteNoticePlace): InviteOnForm | null {
+  const usable = usableInvite(invite);
+  const line = inviteNotice(usable, shownOn);
+  if (!usable || !line) return null;
+  const notice = noticeFor(usable);
+  const code = heldCode(req);
+  const field = notice && code ? html`<input type="hidden" name="${NOTICE_FIELD}" value="${noticeField(notice, code)}" />` : raw('');
+  return { line, field };
+}
+
+/** The invite as a sign-up records it: the one the forms named
+ * (usableInvite), with the notice the posted form showed for the link this
+ * visitor holds now. A field made for another link, or none, counts as no
+ * notice shown. */
+export function signUpInvite(req: Request, invite: FoundInvite | null): { inviterId: number; shown: NoticeShown | null } | null {
+  const usable = usableInvite(invite);
+  if (!usable) return null;
+  const code = heldCode(req);
+  const field = (req.body as Record<string, unknown> | undefined)?.[NOTICE_FIELD];
+  return { inviterId: usable.inviterId, shown: code ? noticeShown(field, code) : null };
 }
 
 /** Added to a response's cookies once the person is signed in: the invite
@@ -107,6 +195,7 @@ export function clearInviteCookie(req: Request): string[] {
 
 const PAYMENTS_BLOCK = '/app/payments#invite';
 const CHANGE_LINK = '/app/payments/invite';
+const ANSWER_NOTICE = '/app/payments/invite-notice';
 
 /** The Payments address that shows the block in one of its states. Any
  * state opens the block: the request came back from its form. */
@@ -129,13 +218,23 @@ const INVITE_ONLY_NOW = 'Coachatron is invite-only for now.';
 const LINK_LETS_IN = 'Your link lets a coach you know sign up.';
 const INTRO_OPEN = 'Know a coach who could use Coachatron? Send them your link.';
 const SAME_FEE = 'Inviting a coach does not change your fee.';
-/** What a coach agrees to by getting a link (INVITE_LINK_RULES_VERSION). */
+/** In place of SAME_FEE once an invite can lower a fee. */
+const LOWER_FEE =
+  `While you both take payments on Coachatron, ${SHARE} of Coachatron's fee on each payment their clients make comes off Coachatron's fee on your own client payments, starting ${WAIT} after each payment. ` +
+  `It only lowers your fee. It is never paid out, and you get nothing for a sign-up alone. A payment that is refunded stops counting. At most ${INVITE_COUNTED_MAX} coaches you invited count. ` +
+  'Coachatron may change or end this and will say so here first.';
+const REDUCTIONS_PAUSED = 'Fee reductions are paused right now.';
+/** What a coach agrees to by getting a link while an invite changes no fee
+ * (INVITE_LINK_RULES_VERSION). */
 const INVITE_RULES = [
   'Invite only coaches you know.',
   'One account per coach.',
   'Do not post your link in public.',
   'Do not say what anyone will make or save.',
 ];
+/** The same once an invite can lower a fee (INVITE_RULES_VERSION): one
+ * more rule, second. */
+const INVITE_RULES_LOWER_FEE = [INVITE_RULES[0], 'Tell them your fee goes down if they join.', ...INVITE_RULES.slice(1)];
 const SEND_IT_YOURSELF = 'Send it yourself. Coachatron does not text or email anyone because you invited them.';
 const LINK_REPLACED = 'This is your new link. The one before no longer works.';
 const LINK_FULL = 'Your link has let in as many coaches as it can for now.';
@@ -152,6 +251,48 @@ export interface InviteBlockView {
   /** Sign-up is invite-only and this coach's link can let in no more
    * coaches, whether they hold a link now or would get one. */
   full: boolean;
+  /** Fee reductions are paused, and the block says so. */
+  paused: boolean;
+  /** Only once an invite can lower a fee: what the block then also needs. */
+  lowerFee?: {
+    /** The coach has accepted the five rules. Until they have, a link they
+     * hold is not shown: the rules are, to read first. */
+    rulesAccepted: boolean;
+    /** The coaches who joined while an invite changed no fee and have yet
+     * to answer the card on their own Payments screen, listed apart. */
+    joinedBefore: string[];
+  };
+}
+
+/** What the block says about the fee. While an invite changes no fee: that
+ * it does not, or, for a coach who holds fee credit from a time it did,
+ * that reductions are paused. Once it can lower a fee: how, and under it
+ * the paused line while the rate reading does not match. */
+function feeLines(view: InviteBlockView): SafeHtml {
+  const paused = html`<p class="muted">${REDUCTIONS_PAUSED}</p>`;
+  if (!view.lowerFee) return view.paused ? paused : html`<p class="muted">${SAME_FEE}</p>`;
+  const how = html`<p class="muted">${LOWER_FEE}</p>`;
+  return view.paused
+    ? html`${how}
+    ${paused}`
+    : how;
+}
+
+/** Names only: no count, nothing about what a coach who joined is paid,
+ * and nothing about which of them count. */
+function joinedLines(view: InviteBlockView): SafeHtml {
+  const lines: SafeHtml[] = [];
+  if (view.joined.length > 0) lines.push(html`<p>Joined with your link: ${view.joined.join(', ')}.</p>`);
+  const before = view.lowerFee?.joinedBefore ?? [];
+  if (before.length > 0) lines.push(html`<p>Joined before fees could change: ${before.join(', ')}.</p>`);
+  return raw(lines.map((line) => line.value).join('\n      '));
+}
+
+/** The rules a coach reads above the button that records them. */
+function rulesList(view: InviteBlockView): SafeHtml {
+  return html`<ul class="invite-rules muted">
+        ${(view.lowerFee ? INVITE_RULES_LOWER_FEE : INVITE_RULES).map((rule) => html`<li>${rule}</li>`)}
+      </ul>`;
 }
 
 function confirmCard(opts: { question: string; effect: string; action: string; confirm: string; keep: string }): SafeHtml {
@@ -177,16 +318,13 @@ function blockBody(view: InviteBlockView, state: string): SafeHtml {
   // does, and says below that it cannot, with a link or without one.
   const opening = !view.inviteOnly ? INTRO_OPEN : view.full ? INVITE_ONLY_NOW : `${INVITE_ONLY_NOW} ${LINK_LETS_IN}`;
   const intro = html`<p class="muted">${opening}</p>
-    <p class="muted">${SAME_FEE}</p>`;
-  // Names only: no count, and nothing about what a coach who joined is paid.
-  const joined = view.joined.length > 0 ? html`<p>Joined with your link: ${view.joined.join(', ')}.</p>` : raw('');
+    ${feeLines(view)}`;
+  const joined = joinedLines(view);
   const full = view.full ? html`<p class="muted">${LINK_FULL}</p>` : raw('');
   if (view.link === null) {
     return html`<div class="card">
       ${intro}
-      <ul class="invite-rules muted">
-        ${INVITE_RULES.map((rule) => html`<li>${rule}</li>`)}
-      </ul>
+      ${rulesList(view)}
       <form method="post" action="${CHANGE_LINK}">
         <button type="submit" name="action" value="get" class="ghost">Get your invite link</button>
       </form>
@@ -216,6 +354,25 @@ function blockBody(view: InviteBlockView, state: string): SafeHtml {
       keep: 'Keep it on',
     });
   }
+  const changeLink = html`<div class="btn-row">
+      ${view.canInvite ? html`<a class="action ghost" href="${blockIn('new')}">Get a new link</a>` : raw('')}
+      <a class="action ghost" href="${blockIn('off')}">Turn off</a>
+    </div>`;
+  if (view.lowerFee && !view.lowerFee.rulesAccepted) {
+    // A link made under the four rules, now that an invite can lower a
+    // fee: the coach reads the five before the link shows again. The link
+    // itself keeps working for the people it was sent to in the meantime.
+    return html`<div class="card">
+      ${intro}
+      ${rulesList(view)}
+      <form method="post" action="${CHANGE_LINK}">
+        <button type="submit" name="action" value="rules" class="ghost">Show my invite link</button>
+      </form>
+      ${joined}
+      ${full}
+      ${changeLink}
+    </div>`;
+  }
   return html`<div class="card">
     ${state === 'replaced' ? html`<p>${LINK_REPLACED}</p>` : raw('')}
     ${intro}
@@ -225,10 +382,7 @@ function blockBody(view: InviteBlockView, state: string): SafeHtml {
     <p class="muted">${SEND_IT_YOURSELF}</p>
     ${joined}
     ${full}
-    <div class="btn-row">
-      ${view.canInvite ? html`<a class="action ghost" href="${blockIn('new')}">Get a new link</a>` : raw('')}
-      <a class="action ghost" href="${blockIn('off')}">Turn off</a>
-    </div>
+    ${changeLink}
   </div>`;
 }
 
@@ -247,15 +401,19 @@ export function renderInviteBlock(view: InviteBlockView, state: string): SafeHtm
 
 /** The block for this coach, for the Payments screen to place. Nothing,
  * and no query, while invite links are off. */
-export async function inviteBlock(db: DbClient, coachId: number, state: unknown): Promise<SafeHtml> {
-  if (coachInviteStage() === 'off') return raw('');
+export async function inviteBlock(db: DbClient, coachId: number, state: unknown, now: Date = new Date()): Promise<SafeHtml> {
+  const stage = coachInviteStage();
+  if (stage === 'off') return raw('');
   const shown = typeof state === 'string' ? state : '';
   const inviteOnly = coachInvitesOn();
   const allowed = await canInvite(db, coachId);
-  const code = await getInviteCode(db, coachId);
+  // Once an invite can lower a fee, the link is read with whether its
+  // coach has accepted the five rules. Before that, as it always was.
+  const held = stage === 'credit' ? await getInviteLink(db, coachId) : null;
+  const code = held ? held.code : await getInviteCode(db, coachId);
   // Clients cannot pay this coach and they hold no link: the one line.
   if (!allowed && code === null) {
-    return renderInviteBlock({ canInvite: false, link: null, joined: [], inviteOnly, full: false }, shown);
+    return renderInviteBlock({ canInvite: false, link: null, joined: [], inviteOnly, full: false, paused: false }, shown);
   }
   // Whether this coach's link can let in no more coaches, counted for the
   // coach the way a sign-up counts it (createCoach), so the block and the
@@ -263,16 +421,58 @@ export async function inviteBlock(db: DbClient, coachId: number, state: unknown)
   // off keeps the places it used, and with a limit of 0 no link has any.
   // Nothing is read while sign-up is open, when no link has to let anyone in.
   const full = inviteOnly && (await countAdmitted(db, coachId)) >= (await inviteAdmitLimit(db, coachId));
+  const link = code === null ? null : inviteLinkUrl(code);
+  if (!held) {
+    return renderInviteBlock(
+      {
+        canInvite: allowed,
+        link,
+        joined: (await listJoinedNames(db, coachId)).map(shownCoachName),
+        inviteOnly,
+        full,
+        // A coach who holds fee credit while an invite changes no fee: an
+        // invite could lower a fee before, and the switch was set back.
+        // Nothing they hold lowers a fee for now, and the block says so.
+        paused: await hasFeeCreditRow(db, coachId),
+      },
+      shown,
+    );
+  }
+  const joined = await listJoined(db, coachId);
+  const names = (notToldYet: boolean) => joined.filter((coach) => coach.notToldYet === notToldYet).map((coach) => shownCoachName(coach.name));
   return renderInviteBlock(
     {
       canInvite: allowed,
-      link: code === null ? null : inviteLinkUrl(code),
-      joined: (await listJoinedNames(db, coachId)).map(shownCoachName),
+      link,
+      joined: names(false),
       inviteOnly,
       full,
+      paused: await feeReductionsPaused(db, now),
+      lowerFee: { rulesAccepted: held.rulesAccepted, joinedBefore: names(true) },
     },
     shown,
   );
+}
+
+/** The card a coach who joined with a link while an invite changed no fee
+ * sees above "This week" on Payments, once an invite can lower a fee and
+ * until they answer it: nothing counts for the coach who invited them, and
+ * nothing comes off their own fee, before they say OK. Nothing, and no
+ * query, while an invite changes no fee. */
+export async function inviteNoticeCard(db: DbClient, coachId: number): Promise<SafeHtml> {
+  if (coachInviteStage() !== 'credit') return raw('');
+  const asked = await inviterToAnswer(db, coachId);
+  if (!asked) return raw('');
+  const name = shownCoachName(asked.inviterName);
+  return html`<div class="card" id="invite-ask">
+      <p>${name} invited you to Coachatron. From now on, ${SHARE} of Coachatron's fee on each payment your clients make to you can come off ${name}'s own fee. It costs you nothing and your fee stays the same. From it, ${name} can tell about how much you are paid in total. If you agree, Coachatron also takes ${WELCOME} off its own fee on your next client payments.</p>
+      <form method="post" action="${ANSWER_NOTICE}">
+        <div class="btn-row">
+          <button type="submit" name="answer" value="ok">OK</button>
+          <button type="submit" name="answer" value="no" class="ghost">No thanks</button>
+        </div>
+      </form>
+    </div>`;
 }
 
 // ---- The address, and the block's one form ----
@@ -358,9 +558,22 @@ export function coachInviteRoutes(requireAuth: RequestHandler): Router {
       await turnOffInviteLink(db, coachId);
       res.redirect(303, blockIn('turned-off'));
       return;
+    } else if (action === 'rules') {
+      // "Show my invite link": the five rules, read. It changes nothing
+      // while an invite changes no fee, when the block does not show them.
+      await acceptInviteRules(db, coachId, new Date());
     }
     // Anything else changes nothing, like the screen's other forms.
     res.redirect(303, blockIn('open'));
+  });
+
+  // The card's two buttons. It changes the signed-in coach's own row and
+  // no other, only while an invite can lower a fee, and only while that
+  // row is unanswered. Anything else changes nothing.
+  router.post(ANSWER_NOTICE, requireAuth, async (req, res) => {
+    const answer = (req.body as Record<string, unknown> | undefined)?.answer;
+    if (answer === 'ok' || answer === 'no') await answerInviteNotice(getDb(), res.locals.coachId as number, answer, new Date());
+    res.redirect(303, '/app/payments');
   });
 
   return router;

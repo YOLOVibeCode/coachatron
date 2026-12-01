@@ -43,7 +43,6 @@ import {
   inviteRefusal,
   isInvited,
   signupAllowed,
-  usableInvite,
   type FoundInvite,
 } from '../domain/invites.js';
 import {
@@ -135,7 +134,17 @@ import { handleCoachMessage, loadScheduleAssistant, resolvePendingForCoach } fro
 import { getPendingByReviewToken } from '../domain/assistantPending.js';
 import { clearCookie, parseCookies, serializeCookie } from '../lib/cookies.js';
 import { calendarBlock, calendarRoutes } from './calendar.js';
-import { clearInviteCookie, coachInviteRoutes, inviteBlock, inviteNotice, visitorInvite } from './coachInvite.js';
+import {
+  clearInviteCookie,
+  coachInviteRoutes,
+  inviteBlock,
+  inviteNotice,
+  inviteNoticeCard,
+  inviteOnForm,
+  signUpInvite,
+  visitorInvite,
+  type InviteOnForm,
+} from './coachInvite.js';
 import {
   answerAsk,
   pendingAskForCoach,
@@ -635,12 +644,13 @@ function renderVerifyForm(
   );
 }
 
-/** `notice`: the invite line (inviteNotice), as on the sign-in page. */
+/** `notice`: the invite notice as on the sign-in page, with the field that
+ * says which notice this form showed (inviteOnForm). */
 function renderProfileForm(
   pending: SigninPending,
   values: { name?: string; extra?: string; tz?: string },
   error?: string,
-  notice: SafeHtml | null = null,
+  notice: InviteOnForm | null = null,
 ) {
   const wantsEmail = pending.primary.kind === 'phone';
   const hint = wantsEmail ? 'Adding your email lets you sign in with either one.' : 'Adding your mobile lets you sign in with either one.';
@@ -650,7 +660,7 @@ function renderProfileForm(
   return signInPage(
     'Finish signing up',
     html`<h1>Almost done</h1>
-      ${notice ?? raw('')}
+      ${notice?.line ?? raw('')}
       <p class="muted">${hint}</p>
       <form method="post" action="/signin/profile">
         <label for="name">Your name</label>
@@ -658,7 +668,7 @@ function renderProfileForm(
         <label for="${extraName}">${extraLabel}</label>
         <input id="${extraName}" name="${extraName}" type="${extraType}" autocomplete="${wantsEmail ? 'email' : 'tel'}" value="${values.extra ?? ''}" />
         ${wantsEmail ? raw('') : smsConsentCheckbox()}
-        <input id="tz" name="tz" type="hidden" value="${values.tz ?? ''}" />
+        <input id="tz" name="tz" type="hidden" value="${values.tz ?? ''}" />${notice?.field ?? raw('')}
         <button type="submit">Continue</button>
         ${wantsEmail ? html`<button type="submit" class="ghost" name="skip" value="1">Skip for now</button>` : raw('')}
       </form>
@@ -746,15 +756,16 @@ coachRouter.post('/signin/verify', async (req, res) => {
   res.redirect(303, '/signin/profile');
 });
 
-/** `notice`: the invite line (inviteNotice), as on the sign-in page. */
-function renderConfirmPhoneForm(pending: SigninPending, values: { code?: string }, error?: string, notice: SafeHtml | null = null) {
+/** `notice`: the invite notice as on the sign-in page, with the field that
+ * says which notice this form showed (inviteOnForm). */
+function renderConfirmPhoneForm(pending: SigninPending, values: { code?: string }, error?: string, notice: InviteOnForm | null = null) {
   const phone = pending.confirmPhone!;
   return signInPage(
     'Confirm your mobile',
     html`<h1>Confirm your mobile</h1>
-      ${notice ?? raw('')}
+      ${notice?.line ?? raw('')}
       <p class="muted">Enter the 6-digit code we texted to ${phone}.</p>
-      <form method="post" action="/signin/confirm-phone">
+      <form method="post" action="/signin/confirm-phone">${notice?.field ?? raw('')}
         <label for="code">Code</label>
         <input id="code" name="code" inputmode="numeric" autocomplete="one-time-code" value="${values.code ?? ''}" required />
         <button type="submit">Continue</button>
@@ -773,7 +784,7 @@ coachRouter.get('/signin/confirm-phone', async (req, res) => {
     res.redirect(303, '/signin/profile');
     return;
   }
-  res.status(200).send(renderConfirmPhoneForm(pending, {}, undefined, inviteNotice(await visitorInvite(req), 'confirm')));
+  res.status(200).send(renderConfirmPhoneForm(pending, {}, undefined, inviteOnForm(req, await visitorInvite(req), 'confirm')));
 });
 
 coachRouter.post('/signin/confirm-phone', async (req, res) => {
@@ -785,7 +796,7 @@ coachRouter.post('/signin/confirm-phone', async (req, res) => {
   const code = field(req.body, 'code');
   const db = getDb();
   const invite = await visitorInvite(req);
-  const notice = inviteNotice(invite, 'confirm');
+  const notice = inviteOnForm(req, invite, 'confirm');
   const phoneContact: Contact = { kind: 'phone', phone: pending.confirmPhone };
   if (!(await takeCodeCheck(db, req, phoneContact))) {
     res.status(429).send(renderConfirmPhoneForm(pending, { code }, TOO_MANY_TRIES, notice));
@@ -825,8 +836,9 @@ coachRouter.post('/signin/confirm-phone', async (req, res) => {
       emailVerified: pending.primary.kind === 'email',
       name: pending.name,
       tz: isValidTimeZone(pending.tz ?? '') ? pending.tz! : DEFAULT_TZ,
-      // Recorded only when the form named the coach who invited them.
-      invite: usableInvite(invite),
+      // Recorded only when the form named the coach who invited them, with
+      // the notice that form showed.
+      invite: signUpInvite(req, invite),
     });
   } catch (err) {
     // The link let in its last coach between the check above and here.
@@ -844,7 +856,7 @@ coachRouter.get('/signin/profile', async (req, res) => {
     res.redirect(303, '/signin');
     return;
   }
-  res.status(200).send(renderProfileForm(pending, {}, undefined, inviteNotice(await visitorInvite(req), 'profile')));
+  res.status(200).send(renderProfileForm(pending, {}, undefined, inviteOnForm(req, await visitorInvite(req), 'profile')));
 });
 
 async function attachPrimaryToExisting(
@@ -870,7 +882,7 @@ coachRouter.post('/signin/profile', async (req, res) => {
   // A coach's invite link this person opened, if it still works.
   const invite = await visitorInvite(req);
   const again = (status: number, error: string) => {
-    res.status(status).send(renderProfileForm(pending, values, error, inviteNotice(invite, 'profile')));
+    res.status(status).send(renderProfileForm(pending, values, error, inviteOnForm(req, invite, 'profile')));
   };
 
   if (!name) {
@@ -1003,8 +1015,9 @@ coachRouter.post('/signin/profile', async (req, res) => {
       emailVerified: pending.primary.kind === 'email',
       name,
       tz: isValidTimeZone(tz) ? tz : DEFAULT_TZ,
-      // Recorded only when the form named the coach who invited them.
-      invite: usableInvite(invite),
+      // Recorded only when the form named the coach who invited them, with
+      // the notice that form showed.
+      invite: signUpInvite(req, invite),
     });
   } catch (err) {
     // The link let in its last coach between the check above and here.
@@ -3684,6 +3697,9 @@ async function renderPaymentsPage(
   // clients can pay this coach: the block reads that saved answer. Nothing,
   // and no query, while invite links are off.
   const invite = await inviteBlock(db, coach.id, opts.invite);
+  // For a coach who joined with a link before an invite could lower a fee:
+  // the card that asks them. Nothing, and no query, for everyone else.
+  const inviteAsk = await inviteNoticeCard(db, coach.id);
   const attention = await listPaymentAttention(db, coach.id);
   const refundList = await listRefunds(db, coach.id);
   const disputes = await listDisputes(db, coach.id);
@@ -3718,7 +3734,7 @@ async function renderPaymentsPage(
       html`${coachAppHeader(coach, 'payments')}
         <h1>Payments</h1>
         ${confirm ? renderRefundConfirm(confirm, { action: '/app/payments/refund', keepHref: PAYMENTS_SCREEN, hidden: { target: confirmTarget }, feeLowered: confirmFeeLowered }) : raw('')}
-        ${renderPaymentsPageTopBanner(payments, notice, error)}
+        ${renderPaymentsPageTopBanner(payments, notice, error)}${inviteAsk}
         <h2>This week <span class="muted">· ${weekDates}</span></h2>
         <div class="card">
           <p class="muted money-card-hero-label">You receive, after fees</p>

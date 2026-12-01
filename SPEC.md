@@ -617,7 +617,9 @@ can get an invite link on the Payments screen and send it themselves to a
 coach they know. The link lets a new coach sign up while sign-up is
 invite-only (`COACH_INVITES`), 5 per coach by default (`COACH_INVITE_LIMIT`),
 and records who invited whom. It is behind a switch, `COACH_INVITE_LINKS`:
-unset, the link's address is not found and no coach sees anything new.
+unset, the link's address is not found and no coach sees anything new; `on`,
+an invite changes no fee; `credit`, an invite can lower a fee, as the last
+two parts of this section say.
 
 - **Where.** The "Invite a coach to Coachatron" block on Payments (screen 7,
   Money in §8.1) makes the link, `coachatron.com/i/<code>`, replaces it, and
@@ -631,7 +633,11 @@ unset, the link's address is not found and no coach sees anything new.
   it off when clients cannot pay them for now; the link keeps working until
   they do.
 - **One level only.** A link records the coach it brought in and nothing
-  beyond that: a database check pins `coach_inviter.level` to 1.
+  beyond that: a database check pins `coach_inviter.level` to 1. Fee credit
+  keeps to the same line: a payment gives it to the coach who invited the
+  coach who was paid and to nobody else, and a second check pins
+  `fee_credit.level` to 1. A second level is not planned, and would need
+  legal review and the payment provider's review first.
 - **Coachatron sends nothing to the invited coach.** No text or email goes
   out from the Coachatron number because a coach was invited. The Payments
   block is unchanged: it writes no message and takes no other person's
@@ -651,8 +657,9 @@ unset, the link's address is not found and no coach sees anything new.
   once cannot both take the last place.
 - **What each coach sees.** The new coach sees the name of the coach who
   invited them, and that coach sees the names of the coaches who joined with
-  their link. While sign-up is open to everyone, a coach can sign up without
-  the invite. Who invited whom is recorded for a sign-up whose forms named
+  their link. Once an invite can lower a fee, each sees a little more (the
+  last part of this section). While sign-up is open to everyone, a coach
+  can sign up without the invite. Who invited whom is recorded for a sign-up whose forms named
   the inviting coach, counted or not, and for no other: a link that cannot
   let in more coaches names nobody, so a coach on the list who still carries
   it signs up as if without it.
@@ -669,9 +676,6 @@ unset, the link's address is not found and no coach sees anything new.
   or unsetting the switch stops the codes at once. A link that reached the
   wrong hands therefore cannot use up the app-wide ceiling on texts to
   people who are not signed in (`docs/PLATFORM.md` §4.5).
-- **Not built yet.** How a coach gets fee credit. The lower fee at checkout
-  below is built, but nothing gives a coach fee credit to use with it, so an
-  invite changes no fee yet.
 
 **A lower fee at checkout.** *(Built 2026-11-30, behind the same switch:
 `COACH_INVITE_LINKS=credit`.)* A coach can hold **fee credit** (`fee_credit`).
@@ -702,6 +706,81 @@ a week that includes a payment at a lower fee, "You receive, after fees" on
 Payments includes what came off and one line says so, and no screen says 5%
 about a payment that was charged less. No new screen. Detail in
 `docs/PLATFORM.md` §2.2.
+
+**Fee credit from invited coaches.** *(Built 2026-11-30, behind the same
+switch: `COACH_INVITE_LINKS=credit`. Not switched on in production.)* This
+is how a coach comes to hold fee credit.
+
+- **From payments.** When clients pay a coach who signed up with another
+  coach's link, 20% of the fee Coachatron took from that payment becomes
+  fee credit for the coach who invited them (`fee_credit`, source `invite`),
+  rounded down to whole cents and usable 7 days after the payment. It is a
+  share of the fee actually taken: a payment whose own fee was lowered gives
+  a share of the lower fee, and a fee under 5 cents gives nothing. A sign-up
+  alone gives the inviting coach nothing. It is never paid out: it only
+  lowers Coachatron's fee on the inviting coach's own client payments, as
+  above.
+- **Settled once.** Whether a payment gives fee credit is settled as its fee
+  record is first written, in the same transaction
+  (`payment_fee.credit_decided_at`), and never again: not by a second event
+  for the payment, not when a fee recorded as unknown is filled in later,
+  and not by the tick, which only writes a record that is missing. A payment
+  that arrives while the switch is not `credit` gives nothing, also once it
+  is. Nor does a payment whose fee is not known, one the event names only by
+  its order (a refund could not find it), or, in production, a test-mode
+  one. Nothing in this can stop a booking: a failure here leaves the fee
+  record to the tick, which then settles the payment as its event would
+  have.
+- **Refunds.** Fee credit from a payment stops counting while that payment
+  is refunded, at any age, and counts again if the refund fails. Nothing is
+  written for it. What it had already lowered is covered by later fee
+  credit first, and is never billed.
+- **The invited coach.** $10 comes off Coachatron's own fee on their first
+  client payments (source `welcome`, once per coach, usable at once). When
+  their first payment is the rate reading (above), it takes the standard
+  fee, and the $10 starts with the next.
+- **Told first.** Nothing counts until the invited coach was told. The
+  sign-in page and every form that can create the account (profile, confirm
+  mobile, start link) say who invited them, that 20% of Coachatron's fee on
+  each payment their clients make comes off that coach's fee, that it costs
+  them nothing, and that from it that coach can tell about how much they
+  are paid in total. The form that makes the account carries which notice
+  it showed, tied to the link it was shown for, and only a coach whose form
+  showed it is recorded as told (`coach_inviter.notice_version`,
+  `notice_at`). A coach who joined while the switch was `on` sees one card
+  on Payments, above "This week", with "OK" and "No thanks": nothing counts
+  and no $10 is given until they say OK, and after "No thanks" nothing ever
+  does (`ended_at`).
+- **At most 25.** At most 25 invited coaches count for one inviting coach
+  at one time: those who were told and whose row has not been ended. The
+  count and the write are one transaction under the inviting coach's lock,
+  so two at once cannot both take the last place. A coach who signs up, or
+  says OK, when 25 already count is recorded as told only about their own
+  $10 and never counts, even if a place frees later, because they were
+  never told while one was free. Signing up is not limited by this.
+- **The rules.** Once an invite can lower a fee the block shows five rules
+  above the button (the new one: tell them your fee goes down if they
+  join), version `v1`, the title of `docs/legal/invite-rules.md`, and keeps
+  when the coach accepted them (`coach_invite.rules_at`). No payment gives
+  fee credit to a coach who has not accepted them. A coach whose link was
+  made under the four rules reads the five before the link shows again
+  ("Show my invite link"); the link itself keeps working in the meantime.
+- **What each coach sees.** The inviting coach sees the names of the coaches
+  who joined, those who have yet to answer the card listed apart, and the
+  one line on the week's card that says how much came off Coachatron's fee
+  that week. No running total, no count, no line per coach or per payment,
+  and nothing an invited coach was paid. From the week's amount they can
+  tell about how much the coaches they invited are paid in total; the
+  invited coach is told that first, and `/privacy` says it. The block does
+  not say which coaches count.
+- **Paused.** While the newest rate reading does not match the standard
+  rate (above), no checkout takes a lower fee, and the block says "Fee
+  reductions are paused right now."
+- **Set back to `on`.** New fee credit stops, and no checkout takes a lower
+  fee. What was recorded stays, and so do the five rules a coach accepted.
+  The block shows four rules again, and says "Fee reductions are paused
+  right now." to a coach who holds fee credit. A payment that arrived in
+  the meantime never gives fee credit later.
 
 ---
 
@@ -836,9 +915,10 @@ receipt, 0039 setup draft warnings, 0040 texts consent prompt dismissed, 0041 on
 session type name per coach, 0042 client contact channel on the public page,
 0043 coach public bio and sessions place, 0044 session listing note and
 hide-from-public, 0045 the text assistant's review link. 0046 is coach
-invite links and 0047 the lower fee at checkout, §9.6.)*
+invite links, 0047 the lower fee at checkout, and 0048 when a coach accepted
+the invite rules, §9.6.)*
 
-Added since the sketch (migrations 0013–0047): `request_limit` (fixed-window
+Added since the sketch (migrations 0013–0048): `request_limit` (fixed-window
 counts per client address, phone, or email) and `otp_code.attempts`;
 `coach.email_verified_at`; `coach_payments` (whether the coach can take
 charges, and the payment texts owed) and `payments_link`;
@@ -883,6 +963,10 @@ the app asks the relay for: what it reserves, and whether it was paid),
 `payment_fee` (the fee Coachatron took from each payment), and the checkout
 and order refs, the mode and whether the event named a payment on
 `payment_receipt` (§9.6).
+Migration 0048 adds `coach_invite.rules_at` (when the coach accepted the
+invite rules on their link). From it on, `fee_credit` rows with source
+`invite` and `welcome` are written, and `coach_inviter.notice_version`,
+`notice_at` and `ended_at` (§9.6).
 
 Two column names predate the move to Stripe and were kept: `square_merchant_id`
 is unused (a coach reaches their Stripe account through

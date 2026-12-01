@@ -5,6 +5,7 @@ import { APP_FEE_BPS, appEnv, coachInviteStage } from '../config.js';
 import { postAlert } from '../lib/alerts.js';
 import { buyerRef, checkoutReturnUrl, storeBaseUrl, type CheckoutPurchase } from '../relay/buy-link.js';
 import { CHECKOUT_TIMEOUT_MS, createSellerCheckout, SellerError, type SellerCheckout } from '../relay/seller.js';
+import { giveInviteCredit } from './inviteCredit.js';
 import { FEE_CHECKOUT_COACH_LIMITS, FEE_CHECKOUT_LIMITS, feeCheckoutCoachKey, takeRequest } from './requestLimits.js';
 
 /** A lower Coachatron fee at checkout (SPEC.md §9.6).
@@ -231,6 +232,14 @@ async function rateStanding(db: DbClient, now: Date): Promise<RateStanding> {
   if (age > RATE_READING_MAX_AGE_MS) return 'unread';
   if (newest.fee_cents === standardFeeCents(newest.amount_cents)) return 'confirmed';
   return age > RATE_READING_RETRY_MS ? 'retry' : 'paused';
+}
+
+/** Whether fee reductions are paused: the newest rate reading is not the
+ * standard rate, so no checkout takes a lower fee until a reading agrees
+ * again. The invite block on Payments says so. */
+export async function feeReductionsPaused(db: DbClient, now: Date): Promise<boolean> {
+  const standing = await rateStanding(db, now);
+  return standing === 'paused' || standing === 'retry';
 }
 
 /** One purchase to try a checkout of the app's own for. */
@@ -574,19 +583,24 @@ interface FeeRecord {
   feeCheckoutId: number | null;
 }
 
+/** Added to the statement below so it answers whether it inserted the row.
+ * A row it only updated (an unknown fee filled in) carries the id of the
+ * transaction that changed it in `xmax`. A row it inserted carries none. */
+const WROTE_NEW_ROW_SQL = '\n     returning (xmax = 0) as inserted';
+
 /** One row per payment: a second event for the same payment changes
  * nothing, except that a fee saved as unknown is filled in once an event
- * says which checkout was paid. Today no payment gives anyone fee credit,
- * so that is settled as the row is written. */
-async function writePaymentFee(db: DbClient, facts: PaidFeeFacts, record: FeeRecord, now: Date): Promise<void> {
-  await db.query(
+ * says which checkout was paid. With `saysIfNew` it answers whether this
+ * call inserted the payment's row. */
+async function insertPaymentFee(db: DbClient, facts: PaidFeeFacts, record: FeeRecord, now: Date, saysIfNew = false): Promise<boolean> {
+  const written = await db.query<{ inserted: boolean }>(
     `insert into payment_fee
        (payment_ref, coach_id, amount_cents, fee_cents, fee_source, live, from_payment_id, fee_checkout_id, paid_at,
         credit_decided_at, recorded_at)
      values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10)
      on conflict (payment_ref) do update set
        fee_cents = excluded.fee_cents, fee_source = excluded.fee_source, fee_checkout_id = excluded.fee_checkout_id
-     where payment_fee.fee_source = 'unknown' and excluded.fee_source = 'checkout'`,
+     where payment_fee.fee_source = 'unknown' and excluded.fee_source = 'checkout'${saysIfNew ? WROTE_NEW_ROW_SQL : ''}`,
     [
       facts.paymentRef,
       facts.coachId,
@@ -600,6 +614,26 @@ async function writePaymentFee(db: DbClient, facts: PaidFeeFacts, record: FeeRec
       now.toISOString(),
     ],
   );
+  return written.rows[0]?.inserted === true;
+}
+
+/** Writes a payment's fee record, and settles whether the payment gives
+ * fee credit to the coach who invited the coach who was paid
+ * (giveInviteCredit). That is settled once, by the call that first writes
+ * the payment's row and in the same transaction, so a fee record never
+ * exists without it: `credit_decided_at` is when. A second event for the
+ * payment, and the update that fills in an unknown fee, settle nothing.
+ * While the lower fee is not switched on no payment gives any, and the row
+ * is written as it was before there was anything to settle. */
+async function writePaymentFee(db: DbClient, facts: PaidFeeFacts, record: FeeRecord, now: Date): Promise<void> {
+  if (coachInviteStage() !== 'credit') {
+    await insertPaymentFee(db, facts, record, now);
+    return;
+  }
+  await inTransaction(db, async (tx) => {
+    const isNew = await insertPaymentFee(tx, facts, record, now, true);
+    if (isNew) await giveInviteCredit(tx, { ...facts, feeCents: record.feeCents, feeSource: record.source }, now);
+  });
 }
 
 async function settle(db: DbClient, facts: PaidFeeFacts, now: Date): Promise<void> {
