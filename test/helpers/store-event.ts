@@ -14,7 +14,9 @@ export async function postStorePaid(
   base: string,
   args: {
     userId: string;
-    amountCents: number;
+    /** What was paid. Null: the event names no amount, which the relay's
+     * paid event for a hosted checkout always does today. */
+    amountCents: number | null;
     /** The payment's ref. Null: the event names no payment of its own, as
      * one the relay could not tie to a payment ref. Defaults to one per buyer. */
     paymentId?: string | null;

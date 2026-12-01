@@ -2330,6 +2330,101 @@ test('the tick repair does not guess either: a payment that named no checkout, f
   });
 });
 
+test("the tick repair settles a payment that named no amount when its refs name one of the coach's checkouts, and leaves alone one whose refs name none", async (t) => {
+  quiet(t);
+  await scene({ ...CREDIT, ...SLACK }, async ({ relay, db, base, alerts }) => {
+    const seed = await payableCoach(db, relay, { creditCents: 500, capacity: 6 });
+    await rateReading(db);
+    // Two parents, each sent to a checkout of $35.00 at a fee of 1 cent.
+    const keys = [await startBooking(base, seed), await startBooking(base, seed)];
+    const refs: string[] = [];
+    for (const key of keys) refs.push(hostedRef(await tap(base, seed, key), relay));
+    const charges = relay.charges.slice(-2);
+    assert.deepEqual(charges.map((c) => [c.amountCents, c.feeBps, c.feeCents]), [[3500, 3, 1], [3500, 3, 1]]);
+    assert.equal(await usable(db, seed.coach.id), 500 - 2 * 174);
+    const rowOf = async (ref: string) => (await feeCheckouts(db)).find((r) => r.checkout_ref === ref)!;
+    /** A paid event that names its checkout by both refs and carries no amount. */
+    const paidWithNoAmount = (charge: { userId: string; checkoutRef: string | null; orderRef: string | null }, paymentId: string, sellerKey: string) =>
+      postStorePaid(base, { userId: charge.userId, amountCents: null, paymentId, checkoutId: charge.checkoutRef, orderId: charge.orderRef, sellerKey });
+
+    const query = db.query.bind(db);
+    const transaction = db.transaction!.bind(db);
+    let refuse: RegExp | null = null;
+    const refusing = (run: DbClient['query']) =>
+      (async (sql: string, params?: unknown[]) => {
+        if (refuse && refuse.test(sql)) throw new Error('database unavailable');
+        return run(sql, params);
+      }) as DbClient['query'];
+    db.query = refusing(query);
+    db.transaction = <T>(fn: (tx: DbClient) => Promise<T>) => transaction((tx) => fn({ query: refusing(tx.query.bind(tx)) }));
+
+    // The first arrives while the database refuses every fee statement.
+    refuse = /fee_checkout|payment_fee/;
+    assert.equal((await paidWithNoAmount(charges[0], 'ns_pay_no_amount_1', seed.coach.handle)).status, 200);
+    // The second while only the record cannot be written: its reservation is marked spent.
+    refuse = /payment_fee/;
+    assert.equal((await paidWithNoAmount(charges[1], 'ns_pay_no_amount_2', seed.coach.handle)).status, 200);
+    refuse = null;
+
+    // With no amount a payment cannot book. It is kept for the coach, and nothing says what was paid.
+    for (const key of keys) assert.equal((await bookingByKey(db, key)).status, 'pending');
+    const kept = await db.query<{ payment_ref: string; reason: string; amount_cents: number | null; coach_id: number }>(
+      'select payment_ref, reason, amount_cents, coach_id from payment_attention order by id',
+    );
+    assert.deepEqual(kept.rows, [
+      { payment_ref: 'ns_pay_no_amount_1', reason: 'amount_mismatch', amount_cents: null, coach_id: seed.coach.id },
+      { payment_ref: 'ns_pay_no_amount_2', reason: 'amount_mismatch', amount_cents: null, coach_id: seed.coach.id },
+    ]);
+    assert.equal((await db.query('select 1 from payment_fee')).rows.length, 0);
+    let rows = [await rowOf(refs[0]), await rowOf(refs[1])];
+    assert.deepEqual(rows.map((r) => [r.status, r.payment_ref]), [['held', null], ['spent', 'ns_pay_no_amount_2']]);
+    await alertsSettled();
+    assert.deepEqual(alerts.filter((text) => text.includes('fee_')), ['Coachatron fee_settle_failed']);
+
+    // The tick settles each as its event would have: the amount and the fee
+    // are the checkout's, and the reservation is spent.
+    assert.equal(await repairPaymentFees(db, new Date()), 2);
+    rows = [await rowOf(refs[0]), await rowOf(refs[1])];
+    assert.deepEqual(rows.map((r) => [r.status, r.payment_ref]), [['spent', 'ns_pay_no_amount_1'], ['spent', 'ns_pay_no_amount_2']]);
+    for (const [i, paymentId] of ['ns_pay_no_amount_1', 'ns_pay_no_amount_2'].entries()) {
+      const fee = await paymentFee(db, paymentId);
+      assert.deepEqual(
+        [fee?.coach_id, fee?.amount_cents, fee?.fee_cents, fee?.fee_source, fee?.fee_checkout_id, fee?.live, fee?.from_payment_id],
+        [seed.coach.id, 3500, 1, 'checkout', rows[i].id, false, true],
+        paymentId,
+      );
+    }
+    // Spent for good: the cents do not come back when the reservations would have lapsed.
+    assert.equal(await usable(db, seed.coach.id, new Date(Date.now() + FEE_HOLD_MS + 60_000)), 500 - 2 * 174);
+    assert.equal(await repairPaymentFees(db, new Date()), 0, 'the next tick looks at nothing');
+
+    // A payment of no amount whose refs name none of this coach's checkouts
+    // has nothing to be settled from: a signed buy link's own refs, and
+    // another coach's payment that names this coach's checkout.
+    const third = await startBooking(base, seed);
+    const thirdBooking = await bookingByKey(db, third);
+    const byLink = await postStorePaid(base, {
+      userId: buyerRef(thirdBooking.id, 'dropin', undefined, 3500),
+      amountCents: null,
+      paymentId: 'ns_pay_no_amount_link',
+      checkoutId: 'ns_chk_fromthebuylink03',
+      orderId: 'ns_ord_fromthebuylink03',
+      sellerKey: seed.coach.handle,
+    });
+    assert.equal(byLink.status, 200);
+    const other = await payableCoach(db, relay);
+    const theirs = await bookingByKey(db, await startBooking(base, other));
+    const named = await paidWithNoAmount({ userId: buyerRef(theirs.id, 'dropin', undefined, 3500), checkoutRef: refs[0], orderRef: charges[0].orderRef }, 'ns_pay_no_amount_theirs', other.coach.handle);
+    assert.equal(named.status, 200);
+    assert.equal((await db.query("select 1 from payment_receipt where payment_ref like 'ns_pay_no_amount_%' and mode = 'test'")).rows.length, 4, 'each has its receipt');
+    for (let tick = 0; tick < 2; tick += 1) assert.equal(await repairPaymentFees(db, new Date()), 0, 'left alone, and not looked at again');
+    assert.equal(await paymentFee(db, 'ns_pay_no_amount_link'), null);
+    assert.equal(await paymentFee(db, 'ns_pay_no_amount_theirs'), null);
+    assert.equal((await rowOf(refs[0])).payment_ref, 'ns_pay_no_amount_1', "the other coach's payment changed nothing");
+    assert.deepEqual(await runTick(db, new Date()), [], 'every tick step succeeds');
+  });
+});
+
 test('the tick repair leaves alone a receipt from before this code, one older than 7 days, and one whose coach cannot be found; on an empty database it does nothing', async () => {
   const empty = await freshDb();
   assert.equal(await repairPaymentFees(empty, new Date()), 0);

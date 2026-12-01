@@ -660,8 +660,11 @@ const REPAIR_BATCH = 20;
  * exactly as its event would have settled it, from the refs kept with the
  * receipt. The coach and the amount come from the bookings the payment is
  * on, or from the payment kept for the coach when it booked nothing. A
- * payment whose coach or amount cannot be found is left alone. Returns how
- * many were looked at.
+ * payment of no known amount is settled only when its refs name one of the
+ * coach's checkouts, whose amount it then takes, as its event would have.
+ * A payment whose coach cannot be found, or that has neither an amount nor
+ * such a checkout, is left alone and is not read again. Returns how many
+ * were looked at.
  */
 export async function repairPaymentFees(db: DbClient, now: Date): Promise<number> {
   const due = await db.query<{
@@ -672,7 +675,7 @@ export async function repairPaymentFees(db: DbClient, now: Date): Promise<number
     mode: string;
     from_payment_id: boolean | null;
     coach_id: number;
-    amount_cents: number;
+    amount_cents: number | null;
     booking_ids: number[] | null;
   }>(
     `select pr.payment_ref, pr.paid_at, pr.checkout_ref, pr.order_ref, pr.mode, pr.from_payment_id,
@@ -696,7 +699,10 @@ export async function repairPaymentFees(db: DbClient, now: Date): Promise<number
      where pr.mode is not null and pr.recorded_at > $1
        and not exists (select 1 from payment_fee f where f.payment_ref = pr.payment_ref)
        and coalesce(paid.coach_id, kept.coach_id) is not null
-       and coalesce(paid.amount_cents, kept.amount_cents) is not null
+       and (coalesce(paid.amount_cents, kept.amount_cents) is not null
+            or exists (select 1 from fee_checkout k
+                       where k.coach_id = coalesce(paid.coach_id, kept.coach_id)
+                         and (k.checkout_ref = pr.checkout_ref or k.order_ref = pr.order_ref)))
      order by pr.recorded_at, pr.payment_ref
      limit ${REPAIR_BATCH}`,
     [new Date(now.getTime() - REPAIR_WINDOW_MS).toISOString()],
