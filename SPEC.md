@@ -603,7 +603,8 @@ unset, the link's address is not found and no coach sees anything new.
   Money in §8.1) makes the link, `coachatron.com/i/<code>`, replaces it, and
   turns it off; a link that was replaced or turned off stops working at
   once. Opening a link goes on to Sign in (screen 1), which says who invited
-  them. No new screen.
+  them. No new product screen: `/i/<code>/send` is the link's handoff, not a
+  thirteenth screen.
 - **Who.** A coach can get or replace a link once clients can pay them
   (`coach_payments.charges_enabled`), whether their payment account is a
   test or a live one. A coach who holds a link keeps seeing it and can turn
@@ -611,10 +612,17 @@ unset, the link's address is not found and no coach sees anything new.
   they do.
 - **One level only.** A link records the coach it brought in and nothing
   beyond that: a database check pins `coach_inviter.level` to 1.
-- **Coachatron sends nothing for it.** No text or email goes out because a
-  coach was invited, the block writes no message for the coach to send, and
-  no screen takes another person's phone number or email. So it is not
-  marketing automation, and §3 and §10 still hold.
+- **Coachatron sends nothing to the invited coach.** No text or email goes
+  out from the Coachatron number because a coach was invited. The Payments
+  block is unchanged: it writes no message and takes no other person's
+  number. Behind `COACH_INVITE_BY_TEXT=on`, and only while invite links are
+  on, a coach who texts `refer` or `invite` gets one reply with a link that
+  opens *their own* Messages with the invite written (a pre-written,
+  pre-addressed `sms:` handoff; the other number rides after `#` so the
+  server never sees it). Unset, those texts are handled as they are today
+  and `/i/:code/send` is not found. Decision of 2026-11-30: the owner
+  lifted "composes nothing" for this path; the switch stays off until the
+  attorney answers the Washington CEMA question.
 - **The limit.** Only a sign-up the link is what let in counts toward the 5;
   a coach who is on the list, or who signs up while sign-up is open to
   everyone, is not counted. Only a phone or an email the person has proved

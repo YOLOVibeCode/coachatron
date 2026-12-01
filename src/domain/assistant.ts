@@ -7,6 +7,7 @@ import { addCalendarDays, SLOT_HORIZON_DAYS, zonedParts, zonedTimeToUtc } from '
 import { APP_BASE_URL } from '../config.js';
 import { reserveModelCall } from './modelBudget.js';
 import { coachHasSchedule, handleSetupMessage, setupSmsReply } from './setup.js';
+import { handleInviteByText } from './inviteByText.js';
 import { complete } from '../llm/complete.js';
 import {
   INTENT_JSON_SCHEMA,
@@ -38,6 +39,9 @@ export interface AssistantReply {
   text: string;
   pendingId: number | null;
   kind: 'answer' | 'confirm' | 'unknown' | 'done' | 'dropped' | 'reask';
+  /** When set, last-reply and message_log store this instead of `text`
+   * (the other person's number on an invite text). */
+  logText?: string;
 }
 
 export interface SessionBrief {
@@ -974,6 +978,24 @@ export async function handleCoachMessage(
       return { text, pendingId: pending.id, kind: 'reask' };
     }
     await consumePending(db, pending.id, now);
+  }
+
+  // refer/invite by text, before voice setup and before any model call.
+  if (channel === 'sms') {
+    const invite = await handleInviteByText(db, coach, trimmed, now);
+    if (invite) {
+      await logAssistant(db, {
+        coachId: coach.id,
+        phone: coach.phone,
+        channel,
+        rawMessage: invite.logRaw,
+        layer: 'keyword',
+        intent: 'invite.by-text',
+        outcome: invite.logText,
+      });
+      await setLastReply(db, coach.id, invite.logText, null, now);
+      return { text: invite.text, pendingId: null, kind: 'answer', logText: invite.logText };
+    }
   }
 
   // A coach with nothing on the calendar is setting up, not asking about a

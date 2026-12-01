@@ -339,7 +339,7 @@ smsInboundRouter.post('/', async (req, res) => {
     await deliverReply(
       db,
       res,
-      { to: from, body: answer.text, coachId: coach.id, template: 'assistant' },
+      { to: from, body: answer.text, logBody: answer.logText, coachId: coach.id, template: 'assistant' },
       now,
       answer.kind !== 'unknown',
     );
