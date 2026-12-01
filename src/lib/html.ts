@@ -118,7 +118,9 @@ export const POSTCARD_TOKENS_CSS = `
     padding: 12px 14px;
     margin-bottom: 10px;
   }
-  .payments-banner p { margin: 0 0 8px; font-weight: 600; }
+  .payments-banner p { margin: 0 0 8px; }
+  .payments-banner p strong { font-weight: 600; }
+  .payments-banner p.muted { font-weight: 400; }
   .share-disabled {
     opacity: 0.45;
     pointer-events: none;
@@ -131,16 +133,82 @@ export const POSTCARD_TOKENS_CSS = `
     color: var(--screen-muted);
   }
   .schedule-day-heading:first-child { margin-top: 0; }
+  .session-card { padding: 12px 14px; }
+  .session-card-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .session-card-main { min-width: 0; flex: 1 1 auto; }
+  .session-card-aside {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
   .session-card .session-when {
-    font-size: 0.9rem;
+    display: block;
+    font-size: 0.85rem;
     color: var(--screen-muted);
     margin-bottom: 4px;
   }
   .session-card .session-price {
     margin: 4px 0 0;
-    font-size: 0.95rem;
+    font-size: 0.85rem;
     color: var(--screen-muted);
   }
+  .spots-pill {
+    display: inline-block;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: var(--line);
+    font-size: 0.8rem;
+    color: var(--screen-muted);
+    font-family: ui-sans-serif, system-ui, sans-serif;
+    white-space: nowrap;
+  }
+  .session-chevron {
+    font-size: 1.25rem;
+    line-height: 1;
+    color: var(--screen-muted);
+  }
+  .schedule-card-title {
+    font-size: 1.1rem;
+    margin: 0 0 8px;
+    font-weight: 600;
+  }
+  .page-link-url {
+    margin: 0 0 10px;
+    font-size: 0.95rem;
+    color: var(--screen-muted);
+    font-family: ui-sans-serif, system-ui, sans-serif;
+    word-break: break-all;
+  }
+  .page-link-copy-src {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+  .email-signin-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px 12px;
+  }
+  .email-signin-row p.muted { margin: 0; flex: 1 1 12rem; }
+  .email-signin-row form { margin: 0; flex: 0 0 auto; }
+  .calendar-feed-actions .btn-row { margin-top: 10px; }
+  .calendar-feed-actions .btn-row .ghost { flex: 1 1 auto; text-align: center; }
+  .calendar-private-note { margin: 10px 0 0; font-size: 0.85rem; }
+  .calendar-new-link { margin-top: 6px; display: inline-block; }
   .schedule-edit-wrap {
     flex-shrink: 0;
     position: sticky;
@@ -188,6 +256,10 @@ export const POSTCARD_TOKENS_CSS = `
     font: inherit;
     font-family: ui-sans-serif, system-ui, sans-serif;
     font-size: 16px;
+  }
+  input:focus-visible, select:focus-visible, textarea:focus-visible {
+    outline: 2px solid var(--teal);
+    outline-offset: 2px;
   }
   button, .action {
     display: inline-block;
@@ -532,6 +604,14 @@ export const POSTCARD_TOKENS_CSS = `
     font-weight: 600;
   }
   .download-custom[hidden] { display: none; }
+  .download-range-span { margin: 4px 0 0; font-size: 0.85rem; }
+  .download-custom-pair {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px 12px;
+    margin-top: 8px;
+  }
+  .download-custom-field label { margin-top: 0; }
   .download-rows { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; }
   .download-row {
     display: flex;
@@ -558,6 +638,11 @@ export const POSTCARD_TOKENS_CSS = `
     pointer-events: none;
   }
   .page-link label { margin-top: 0; }
+  details.invite-coach { margin: 18px 0 10px; }
+  details.invite-coach > summary { cursor: pointer; padding: 10px 0; }
+  details.invite-coach > summary h2 { display: inline; margin: 0; }
+  .invite-rules { margin: 8px 0 0; padding-left: 1.2rem; }
+  .invite-notice a { color: var(--teal); }
   button.ghost { background: transparent; color: var(--teal); border: 1px solid var(--teal); }
   a.card { display: block; color: inherit; text-decoration: none; }
   textarea { min-height: 9rem; resize: vertical; line-height: 1.4; }
