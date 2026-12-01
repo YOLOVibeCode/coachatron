@@ -1,5 +1,5 @@
 import type { DbClient } from '../../src/db/client.js';
-import { createCoach, type CoachRow } from '../../src/domain/auth.js';
+import { createCoach, type CoachRow, type NewCoachInput } from '../../src/domain/auth.js';
 import { grantSmsConsent } from '../../src/domain/sms-consent.js';
 import { weekWindowUtc } from '../../src/lib/week.js';
 import crypto from 'node:crypto';
@@ -13,10 +13,13 @@ export interface SeededSession {
 }
 
 /** Seeds a coach, one session type, and one future session directly (no
- * HTTP round trip) so payment tests can focus on checkout, not sign-in. */
+ * HTTP round trip) so payment tests can focus on checkout, not sign-in.
+ * `name` is the coach's name ('Jamie Coach' by default), and `invite` the
+ * coach whose invite link they signed up with, if any, as createCoach
+ * takes it. */
 export async function seedCoachWithSession(
   db: DbClient,
-  opts: { capacity?: number; priceCents?: number; paymentsReady?: boolean } = {},
+  opts: { capacity?: number; priceCents?: number; paymentsReady?: boolean; name?: string; invite?: NewCoachInput['invite'] } = {},
 ): Promise<SeededSession> {
   const capacity = opts.capacity ?? 2;
   const priceCents = opts.priceCents ?? 3500;
@@ -24,10 +27,11 @@ export async function seedCoachWithSession(
   const phone = `+1555${Math.floor(1000000 + Math.random() * 8999999)}`;
   const coach = await createCoach(db, {
     phone,
-    name: 'Jamie Coach',
+    name: opts.name ?? 'Jamie Coach',
     // Emails are unique per coach, so each seeded coach gets its own.
     email: `jamie${phone.slice(-7)}@example.com`,
     tz: 'America/Chicago',
+    ...(opts.invite ? { invite: opts.invite } : {}),
   });
   await grantSmsConsent(db, coach.phone);
   // A coach who can take payments, unless the test says otherwise.
