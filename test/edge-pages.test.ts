@@ -204,7 +204,7 @@ test('a fault in a route logs its stack once and shows a branded 500 that gives 
   assert.deepEqual([...logs.info, ...logs.warn], []);
 });
 
-test('the relay refusing a reply is a fault here: its message and stack are logged at error level', async () => {
+test('the relay refusing a reply is logged at error level, and the webhook is 200', async () => {
   const stranger = '+15553217777';
   let res: Response | undefined;
   let body = '';
@@ -223,13 +223,13 @@ test('the relay refusing a reply is a fault here: its message and stack are logg
       }),
     );
   });
-  assert.equal(res?.status, 500, 'not the relay\'s 400: the request that came in was fine');
-  assertBranded(body, /<h1>Something went wrong<\/h1>/, '500');
+  assert.equal(res?.status, 200, 'the inbound request was fine; the send failed after the work ran');
+  assert.match(body, /<Response><\/Response>/);
   assert.deepEqual([...logs.info, ...logs.warn], [], 'not a line about the request');
   assert.equal(logs.error.length, 1, 'logged once');
   assert.match(
     logs.error[0],
-    /^500 POST \/webhooks\/sms: RelayHttpError: relay sms send failed: 21211 The 'To' number \+15553217777 is not a valid phone number\.\n\s+at /,
+    /sms inbound: auto-reply to a number failed: RelayHttpError: relay sms send failed: 21211 The 'To' number \+15553217777 is not a valid phone number\.\n\s+at /,
     'with the relay\'s code, its message and the stack',
   );
 });

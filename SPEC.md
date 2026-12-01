@@ -696,7 +696,11 @@ gave, with the amount, what it was for, and the manage link.)*
 ask (§7.3). Anything else gets a single reply pointing at the web link.
 *(Updated 2026-11-03: an inbound text or status callback is acted on only
 when the relay confirms Twilio's own signature checked out; anything else
-changes nothing. `docs/PLATFORM.md` §3.)*
+changes nothing. `docs/PLATFORM.md` §3. Updated 2026-12-01: a reply that
+fails on the send path (the relay is down or at its limit) still reaches a
+coach as TwiML when it is a question or the result of a Y or N; "I didn't
+catch that" does not, so it cannot loop. A picture with no words from a
+coach gets a one-line answer.)*
 
 In Slice 2 this grows into **natural-language control** — the coach runs the
 business by texting in plain English. Intent extraction goes through one
