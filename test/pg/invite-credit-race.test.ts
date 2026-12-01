@@ -319,6 +319,46 @@ test('two coaches say OK at once for the last place that counts: one counts, the
   });
 });
 
+test('a sign-up and an OK on the card at once for the last place that counts: one counts, the other does not, whichever came first', RACE, async () => {
+  await withEnv(CREDIT, async () => {
+    // The sign-up first. It has counted 24, and has not yet written that it
+    // is the 25th, when a coach who joined before says OK.
+    const inviter = await inviterWithLink('Ada Brandt');
+    const waited = await joinedBefore(inviter.id, 'Bea Calloway');
+    for (let i = 1; i < INVITE_COUNTED_MAX; i += 1) await join(db(), inviter.id, `Counted ${i}`);
+    assert.equal(await countCounted(db(), inviter.id), 24);
+    const first = await atOnce(
+      countsThoseWhoCount,
+      (client) => join(client, inviter.id, 'Cleo Darrow'),
+      () => answerInviteNotice(db(), waited.id, 'ok', new Date()),
+      waitingOrDone,
+    );
+    assert.equal(first.seen, 'waiting', 'the card waits for the lock a sign-up holds: it is one lock for both');
+    assert.ok(first.ra.ok && first.rb.ok, 'neither failed');
+    assert.deepEqual(await toldOf(first.ra.value.id), COUNTS, 'the sign-up took the last place that counts');
+    assert.deepEqual(await toldOf(waited.id), NEVER_COUNTS, 'the OK counted 25, the sign-up among them');
+    assert.equal(await countCounted(db(), inviter.id), 25, '25 count, never 26');
+
+    // The other way round: the OK has counted 24 and not yet written, when
+    // a new coach signs up.
+    const other = await inviterWithLink('Dov Eastman');
+    const asked = await joinedBefore(other.id, 'Elin Farrow');
+    for (let i = 1; i < INVITE_COUNTED_MAX; i += 1) await join(db(), other.id, `Counting ${i}`);
+    assert.equal(await countCounted(db(), other.id), 24);
+    const second = await atOnce(
+      countsThoseWhoCount,
+      (client) => answerInviteNotice(client, asked.id, 'ok', new Date()),
+      () => join(db(), other.id, 'Finn Garrity'),
+      waitingOrDone,
+    );
+    assert.equal(second.seen, 'waiting', 'the sign-up waits for the lock the card holds');
+    assert.ok(second.ra.ok && second.rb.ok, 'neither failed: the sign-up went through');
+    assert.deepEqual(await toldOf(asked.id), COUNTS);
+    assert.deepEqual(await toldOf(second.rb.value.id), NEVER_COUNTS);
+    assert.equal(await countCounted(db(), other.id), 25, '25 count, never 26');
+  });
+});
+
 test('OK and No thanks at once end in one of the two, whichever lands first, with at most one welcome', RACE, async () => {
   await withEnv(CREDIT, async () => {
     const inviter = await inviterWithLink('Uma Frost');
