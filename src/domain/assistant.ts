@@ -472,20 +472,45 @@ function athleteBroadcastBody(session: SessionBrief, classified: ClassifiedInten
   return clipSms(`Coachatron: ${session.name} on ${when} has an update from your coach.`);
 }
 
-/** A question that still ends "Reply Y." once it is sent: the brand goes in
- * front and the text is fitted to one segment (`composeText`), so it is
- * measured that way. The overlap note gives way first, then the end of the
- * question. The schedule screen shows the same words. */
+/** The proposal the schedule shows. The text that carries it is fitted
+ * around the review link, not around "Reply Y." */
 function confirmQuestion(question: string, note: string | null = null): string {
-  const tail = ' Reply Y.';
+  return note ? `${question}${note}` : question;
+}
+
+/** Shorten the front of a question and keep the part from "?" on, so the
+ * consequence ("2 athletes…") survives a long link. */
+function clipKeepingAsk(question: string, max: number): string {
+  if (question.length <= max) return question;
+  const q = question.indexOf('?');
+  if (q <= 0) return clipSms(question, max);
+  const tail = question.slice(q);
+  if (tail.length + 4 >= max) return clipSms(question, max);
+  return `${clipSms(question.slice(0, q), max - tail.length)}${tail}`;
+}
+
+/** One segment, brand in front, the review link whole at the end. The
+ * overlap note shortens first, then the front of the question. A text that
+ * cannot hold both keeps the link. */
+function fitReviewSms(proposal: string, url: string): string {
+  const overlapAt = proposal.lastIndexOf(' Overlaps ');
+  const question = overlapAt === -1 ? proposal : proposal.slice(0, overlapAt);
+  const note = overlapAt === -1 ? null : proposal.slice(overlapAt);
+  const tail = ` ${url}`;
   const fits = (text: string) => fitsOneSegment(text, 'assistant');
   if (note && fits(`${question}${note}${tail}`)) return `${question}${note}${tail}`;
   const shortNote = note ? ' Overlaps another session.' : '';
   let text = `${question}${shortNote}${tail}`;
   for (let max = question.length - 1; max > 1 && !fits(text); max -= 1) {
-    text = `${clipSms(question, max)}${shortNote}${tail}`;
+    text = `${clipKeepingAsk(question, max)}${shortNote}${tail}`;
   }
-  return text;
+  if (fits(text)) return text;
+  return url;
+}
+
+function withReviewLink(channel: AssistantChannel, proposal: string, token: string | null): string {
+  if (channel !== 'sms' || !token) return proposal;
+  return fitReviewSms(proposal, `${APP_BASE_URL}/go/${token}`);
 }
 
 async function renderConfirm(
@@ -893,8 +918,9 @@ export async function handleCoachMessage(
         intent: pending.intent,
         outcome: 'reask',
       });
-      await setLastReply(db, coach.id, pending.confirmText, pending.id, now);
-      return { text: pending.confirmText, pendingId: pending.id, kind: 'reask' };
+      const text = withReviewLink(channel, pending.confirmText, pending.reviewToken);
+      await setLastReply(db, coach.id, text, pending.id, now);
+      return { text, pendingId: pending.id, kind: 'reask' };
     }
     await consumePending(db, pending.id, now);
   }
@@ -911,6 +937,10 @@ export async function handleCoachMessage(
   const types = await loadSessionTypes(db, coach.id);
   const classified = await classifyUtterance(db, coach, trimmed, sessions, types, now, channel);
   const reply = await applyClassified(db, coach, classified, sessions, types, now);
+  if (reply.kind === 'confirm' && reply.pendingId !== null) {
+    const live = await getLivePending(db, coach.id, now);
+    reply.text = withReviewLink(channel, reply.text, live?.reviewToken ?? null);
+  }
   await setLastReply(db, coach.id, reply.text, reply.pendingId, now);
   return reply;
 }

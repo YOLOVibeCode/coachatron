@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import type { DbClient } from '../db/client.js';
 import { ASSISTANT_CONFIRM_TTL_MS } from '../config.js';
 import type { ClassifiedIntent } from '../llm/schema.js';
@@ -8,6 +9,8 @@ export interface PendingRow {
   intent: string;
   payload: ClassifiedIntent;
   confirmText: string;
+  /** Opens the schedule already signed in, while this proposal is live. */
+  reviewToken: string | null;
   expiresAt: Date;
   reaskedAt: Date | null;
 }
@@ -28,10 +31,11 @@ export async function getLivePending(db: DbClient, coachId: number, now: Date): 
     intent: string;
     payload: string;
     confirm_text: string;
+    review_token: string | null;
     expires_at: string;
     reasked_at: string | null;
   }>(
-    `select id, coach_id, intent, payload, confirm_text, expires_at, reasked_at
+    `select id, coach_id, intent, payload, confirm_text, review_token, expires_at, reasked_at
      from assistant_pending
      where coach_id = $1 and consumed_at is null and expires_at > $2
      order by id desc
@@ -46,6 +50,37 @@ export async function getLivePending(db: DbClient, coachId: number, now: Date): 
     intent: row.intent,
     payload: parsePayload(row.payload),
     confirmText: row.confirm_text,
+    reviewToken: row.review_token,
+    expiresAt: new Date(row.expires_at),
+    reaskedAt: row.reasked_at ? new Date(row.reasked_at) : null,
+  };
+}
+
+export async function getPendingByReviewToken(db: DbClient, token: string, now: Date): Promise<PendingRow | null> {
+  const result = await db.query<{
+    id: number;
+    coach_id: number;
+    intent: string;
+    payload: string;
+    confirm_text: string;
+    review_token: string | null;
+    expires_at: string;
+    reasked_at: string | null;
+  }>(
+    `select id, coach_id, intent, payload, confirm_text, review_token, expires_at, reasked_at
+     from assistant_pending
+     where review_token = $1 and consumed_at is null and expires_at > $2`,
+    [token, now.toISOString()],
+  );
+  const row = result.rows[0];
+  if (!row) return null;
+  return {
+    id: row.id,
+    coachId: row.coach_id,
+    intent: row.intent,
+    payload: parsePayload(row.payload),
+    confirmText: row.confirm_text,
+    reviewToken: row.review_token,
     expiresAt: new Date(row.expires_at),
     reaskedAt: row.reasked_at ? new Date(row.reasked_at) : null,
   };
@@ -63,10 +98,11 @@ export async function getPendingById(
     intent: string;
     payload: string;
     confirm_text: string;
+    review_token: string | null;
     expires_at: string;
     reasked_at: string | null;
   }>(
-    `select id, coach_id, intent, payload, confirm_text, expires_at, reasked_at
+    `select id, coach_id, intent, payload, confirm_text, review_token, expires_at, reasked_at
      from assistant_pending
      where id = $1 and coach_id = $2 and consumed_at is null and expires_at > $3`,
     [pendingId, coachId, now.toISOString()],
@@ -79,6 +115,7 @@ export async function getPendingById(
     intent: row.intent,
     payload: parsePayload(row.payload),
     confirmText: row.confirm_text,
+    reviewToken: row.review_token,
     expiresAt: new Date(row.expires_at),
     reaskedAt: row.reasked_at ? new Date(row.reasked_at) : null,
   };
@@ -93,12 +130,13 @@ export async function createPending(
   now: Date,
 ): Promise<PendingRow> {
   await expireLivePendingForCoach(db, coachId, now);
+  const reviewToken = randomBytes(16).toString('hex');
   const expiresAt = new Date(now.getTime() + ASSISTANT_CONFIRM_TTL_MS);
   const result = await db.query<{ id: number }>(
-    `insert into assistant_pending (coach_id, intent, payload, confirm_text, expires_at)
-     values ($1, $2, $3, $4, $5)
+    `insert into assistant_pending (coach_id, intent, payload, confirm_text, review_token, expires_at)
+     values ($1, $2, $3, $4, $5, $6)
      returning id`,
-    [coachId, classified.intent, JSON.stringify(classified), confirmText, expiresAt.toISOString()],
+    [coachId, classified.intent, JSON.stringify(classified), confirmText, reviewToken, expiresAt.toISOString()],
   );
   const id = result.rows[0].id;
   return {
@@ -107,6 +145,7 @@ export async function createPending(
     intent: classified.intent,
     payload: classified,
     confirmText,
+    reviewToken,
     expiresAt,
     reaskedAt: null,
   };

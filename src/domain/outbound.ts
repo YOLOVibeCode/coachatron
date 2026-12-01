@@ -194,7 +194,7 @@ export function composeText(body: string, template: string): string {
 /** True when this body goes out whole as one segment, with nothing cut to
  * make room for the brand or the opt-out line. Texts that carry a link use
  * it to pick a shorter wording instead of losing the end of the link, and
- * the assistant's questions to keep their "Reply Y." */
+ * the assistant's questions to keep the review link. */
 export function fitsOneSegment(body: string, template: string): boolean {
   return segmentRoom(body, template) >= 0;
 }
