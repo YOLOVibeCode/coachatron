@@ -2159,7 +2159,7 @@ test('the migration can run again without losing anything, and its checks hold',
   const riley = await createCoach(db, { phone: null, email: 'riley@example.com', name: 'Riley Park', tz: TZ, invite: { inviterId: dana.id } });
   const code = await linkOf(db, dana.id);
   for (let run = 0; run < 2; run += 1) {
-    await db.query("delete from schema_migrations where name = '0045_coach_invite.sql'");
+    await db.query("delete from schema_migrations where name = '0046_coach_invite.sql'");
     await runMigrations(db);
   }
   assert.equal(await getInviteCode(db, dana.id), code);
@@ -2187,7 +2187,7 @@ test('the migration can run again without losing anything, and its checks hold',
   // The file as the runner reads it: comments out, split on semicolons.
   // Every statement is safe to run again, and none holds a string literal
   // (which could hide a semicolon or two dashes from the runner).
-  const sql = readFileSync(new URL('../src/db/migrations/0045_coach_invite.sql', import.meta.url), 'utf8')
+  const sql = readFileSync(new URL('../src/db/migrations/0046_coach_invite.sql', import.meta.url), 'utf8')
     .split('\n')
     .map((line) => (line.includes('--') ? line.slice(0, line.indexOf('--')) : line))
     .join('\n');

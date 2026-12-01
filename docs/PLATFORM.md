@@ -381,9 +381,10 @@ its conclusion.
 ```
 Coach: "cancel tomorrow's 6pm, field's flooded"
   →    "Cancel Tue Oct 7, 6:00pm Goalkeeper Group? 6 athletes booked,
-        they'll be texted and credits returned. Reply Y."
-Coach: "Y"
-  →    "Cancelled. 6 athletes notified, 6 credits returned."
+        they'll be texted and credits returned.
+        https://coachatron.com/go/…"
+Coach opens the link, sees the proposal on the schedule, and taps Yes or No.
+A texted Y still confirms. A texted N still drops it.
 ```
 
 ### 4.1 Three layers, cheapest first

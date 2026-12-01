@@ -130,6 +130,7 @@ import {
   type RefundTarget,
 } from '../domain/refunds.js';
 import { handleCoachMessage, loadScheduleAssistant, resolvePendingForCoach } from '../domain/assistant.js';
+import { getPendingByReviewToken } from '../domain/assistantPending.js';
 import { clearCookie, parseCookies, serializeCookie } from '../lib/cookies.js';
 import { calendarBlock, calendarRoutes } from './calendar.js';
 import { clearInviteCookie, coachInviteRoutes, inviteBlock, inviteNotice, visitorInvite } from './coachInvite.js';
@@ -226,6 +227,31 @@ for (const name of ['id', 'bookingId', 'slotId', 'sessionId']) {
     next();
   });
 }
+
+/** A text's proposal. The link signs the coach in and opens the schedule,
+ * where the change is waiting to be kept or dropped. */
+coachRouter.get('/go/:token', async (req, res) => {
+  const token = req.params.token;
+  if (!/^[a-f0-9]{32}$/.test(token)) {
+    res.status(404).send(page('Not found', html`<h1>Not found</h1>`));
+    return;
+  }
+  const pending = await getPendingByReviewToken(getDb(), token, new Date());
+  if (!pending) {
+    res.status(404).send(
+      page(
+        'Link expired',
+        html`<h1>That link has expired</h1>
+          <p class="muted">Text the change again, or sign in to your schedule.</p>
+          <a class="action" href="/signin">Sign in</a>`,
+      ),
+    );
+    return;
+  }
+  const session = await createCoachSession(getDb(), pending.coachId);
+  res.setHeader('Set-Cookie', serializeCookie(SESSION_COOKIE, session, 30 * 24 * 60 * 60));
+  res.redirect(303, '/app/schedule');
+});
 
 function field(body: unknown, key: string): string {
   const value = (body as Record<string, unknown> | undefined)?.[key];
@@ -2421,9 +2447,11 @@ coachRouter.get('/app/schedule', requireAuth, async (req, res) => {
           ${req.query.linked === '1' ? html`<p class="muted">That contact was added to your account. You can sign in with either one.</p>` : raw('')}
           ${assistant.reply
             ? html`<div class="card ask-reply">
+                ${assistant.livePendingId ? html`<p><strong>Proposed change</strong></p>` : raw('')}
                 <p>${assistant.reply.body}</p>
                 ${assistant.livePendingId
-                  ? html`<form class="btn-row" method="post" action="/app/schedule/confirm">
+                  ? html`<p class="muted">Nothing changes until you choose.</p>
+                      <form class="btn-row" method="post" action="/app/schedule/confirm">
                       <input type="hidden" name="id" value="${assistant.livePendingId}" />
                       <button type="submit" name="answer" value="yes">Yes</button>
                       <button type="submit" name="answer" value="no" class="ghost">No</button>

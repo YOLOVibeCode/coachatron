@@ -767,14 +767,15 @@ message_log(id, to_phone, template, body, provider_id, sent_at, status)
 `credit.contact_phone` is the join key for a buyer, by design (§9.2). Normalize
 to E.164 on write.
 
-*(Numbers 0033–0044 are Slice 2, §8.2: 0033 refund policy, 0034 locations,
+*(Numbers 0033–0045 are Slice 2, §8.2: 0033 refund policy, 0034 locations,
 0035 my-sessions link, 0036 assistant pay, 0037 calendar feed, 0038 payment
 receipt, 0039 setup draft warnings, 0040 texts consent prompt dismissed, 0041 one active
 session type name per coach, 0042 client contact channel on the public page,
 0043 coach public bio and sessions place, 0044 session listing note and
-hide-from-public. 0045 is coach invite links, §9.6.)*
+hide-from-public, 0045 the text assistant's review link. 0046 is coach
+invite links, §9.6.)*
 
-Added since the sketch (migrations 0013–0045): `request_limit` (fixed-window
+Added since the sketch (migrations 0013–0046): `request_limit` (fixed-window
 counts per client address, phone, or email) and `otp_code.attempts`;
 `coach.email_verified_at`; `coach_payments` (whether the coach can take
 charges, and the payment texts owed) and `payments_link`;
@@ -810,7 +811,7 @@ link: the booking, the session it left and the one it joined), and 0032
 `message_log.inbound_reply` (the start link that answers a text from a
 number we do not know, counted in its own app-wide budget, apart from the
 web forms' visitor ceiling).
-Migration 0045 adds `coach_invite` (a coach's invite link: one row per
+Migration 0046 adds `coach_invite` (a coach's invite link: one row per
 coach, kept when the link is replaced or turned off) and `coach_inviter`
 (who invited whom, with a check that pins `level` to 1) (§9.6).
 
