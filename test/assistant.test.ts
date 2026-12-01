@@ -676,7 +676,7 @@ test('the assistant counts spots as Schedule does; WHO and a broadcast still mea
     const cookie = cookieFor(await createCoachSession(db, seed.coach.id));
     await withServer(async (base) => {
       const schedule = await (await fetch(`${base}${await scheduleUrlFor(db, seed.sessionId)}`, { headers: { cookie } })).text();
-      assert.match(schedule, /class="spots">3 of 6 spots booked/, 'Schedule counts Ada, Ben and Cal');
+      assert.match(schedule, /spots-pill">3 of 6 spots booked/, 'Schedule counts Ada, Ben and Cal');
     });
 
     setComplete(fakeComplete(new Error('pattern only')));
