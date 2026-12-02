@@ -2866,7 +2866,7 @@ test('the block and the sign-up line keep to plain words, and the block writes o
   });
 });
 
-test('credit behaves like on for now', async () => {
+test('for the invite link and its block, credit is the same as on', async () => {
   await withRelay(async (relay) => {
     const db = await freshDb();
     const dana = await payableCoach(db, relay, 'Dana Lopez');

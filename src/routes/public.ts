@@ -47,7 +47,8 @@ import {
   rosterMemberByOptInToken,
   type RosterOptIn,
 } from '../domain/cascade.js';
-import { buyerEmail, cameBackFromPaying, connectBuyUrl } from '../relay/buy-link.js';
+import { buyerEmail, cameBackFromPaying, connectBuyUrl, type CheckoutPurchase } from '../relay/buy-link.js';
+import { feeCreditCheckoutUrl } from '../domain/feeCredit.js';
 import { hasActiveConsent, isOptedOut, optedOutNotice, recordConsent } from '../domain/sms-consent.js';
 import {
   BOOKING_HOLD_LIMITS,
@@ -1245,6 +1246,16 @@ async function sendCreditCode(db: DbClient, phone: string): Promise<SendOutcome 
   return outcome;
 }
 
+/** Where a parent goes to pay for a purchase. When the coach holds fee
+ * credit that lowers the fee on it (SPEC.md §9.6), the relay's page for a
+ * checkout the app asked for; in every other case, and in any doubt, the
+ * signed buy link at the standard fee, exactly as before. Only the signed
+ * buy link can throw here. */
+async function payUrl(db: DbClient, req: Request, coach: CoachRow, purchase: CheckoutPurchase): Promise<string> {
+  const lowerFee = await feeCreditCheckoutUrl(db, { ...purchase, coachId: coach.id, clientKey: clientKey(req) }, new Date());
+  return lowerFee ?? connectBuyUrl(purchase);
+}
+
 publicRouter.post('/c/:handle/checkout/:token', async (req, res) => {
   const db = getDb();
   const coach = await findCoachByHandle(db, req.params.handle);
@@ -1453,7 +1464,7 @@ publicRouter.post('/c/:handle/checkout/:token', async (req, res) => {
     if (mode === 'dropin') {
       // The relay's buy link names one amount, with no quantity: several
       // children are one charge of the price for each (SPEC.md §9.5).
-      const url = connectBuyUrl({
+      const url = await payUrl(db, req, coach, {
         seller: recipientKey,
         amountCents: ctx.session.price_cents * children,
         bookingId,
@@ -1474,7 +1485,7 @@ publicRouter.post('/c/:handle/checkout/:token', async (req, res) => {
         res.status(404).send(notFound());
         return;
       }
-      const url = connectBuyUrl({
+      const url = await payUrl(db, req, coach, {
         seller: recipientKey,
         amountCents: pkg.price_cents,
         bookingId,
@@ -1496,7 +1507,7 @@ publicRouter.post('/c/:handle/checkout/:token', async (req, res) => {
         res.status(404).send(notFound());
         return;
       }
-      const url = connectBuyUrl({
+      const url = await payUrl(db, req, coach, {
         seller: recipientKey,
         amountCents: plan.price_cents,
         bookingId,

@@ -25,6 +25,7 @@ import { sendBookingConfirmation, sendPaymentCredited } from '../domain/bookingM
 import { recordPaymentAttention, type AttentionReason } from '../domain/paymentAttention.js';
 import { applyRefundFailed, applyRefunded, recordDispute, type DisputeState, type RefundReport } from '../domain/refunds.js';
 import { recordPaidAt } from '../domain/paymentReceipt.js';
+import { settlePaidFee, voidExpiredCheckout } from '../domain/feeCredit.js';
 
 export const storeWebhookRouter = Router();
 
@@ -202,12 +203,25 @@ function paidAt(event: StoreEvent): Date {
   return Number.isNaN(at.getTime()) || at > now ? now : at;
 }
 
+/** A relay ref an event carries, or null. */
+function eventRef(value: unknown): string | null {
+  return typeof value === 'string' && value ? value : null;
+}
+
 async function handlePaid(db: DbClient, event: StoreEvent, eventId: string): Promise<void> {
   const parsed = parseBuyerRef(event.buyer?.userId);
   const paymentRef = event.refs?.paymentId || event.refs?.orderId || event.id || eventId;
   const amount = typeof event.money?.amountCents === 'number' ? event.money.amountCents : null;
-  // Kept whatever the payment turns out to be, for the payments download.
-  await recordPaidAt(db, paymentRef, paidAt(event));
+  const paid = paidAt(event);
+  // The checkout the payment came from, as the event names it. The fee is
+  // never read from the event (money.feeCents): the relay does not send it.
+  const checkoutRef = eventRef(event.refs?.checkoutId);
+  const orderRef = eventRef(event.refs?.orderId);
+  const fromPaymentId = eventRef(event.refs?.paymentId) !== null;
+  const mode = relayMode(event.mode);
+  // Kept whatever the payment turns out to be, for the payments download
+  // and for the payment's fee record.
+  await recordPaidAt(db, paymentRef, paid, { checkoutRef, orderRef, mode: mode ?? 'unknown', fromPaymentId });
   const attention = async (
     reason: AttentionReason,
     who: { coachId: number | null; booking?: BookingRow | null },
@@ -227,8 +241,30 @@ async function handlePaid(db: DbClient, event: StoreEvent, eventId: string): Pro
 
   const booking = parsed ? await getBooking(db, parsed.bookingId) : null;
   const session = booking ? await loadPaidSession(db, booking.session_id) : null;
+  // Who was paid: the session's coach, else the coach the seller key names.
+  const payee = session ? session.coach_id : await coachIdForSeller(db, event.seller?.key);
+  // The fee Coachatron took is recorded for every payment, whatever becomes
+  // of the booking below. It never throws and changes nothing the booking
+  // reads.
+  if (payee !== null) {
+    await settlePaidFee(
+      db,
+      {
+        coachId: payee,
+        paymentRef,
+        amountCents: amount,
+        bookingIds: booking ? [booking.id] : [],
+        checkoutRef,
+        orderRef,
+        live: mode === 'live',
+        fromPaymentId,
+        paidAt: paid,
+      },
+      new Date(),
+    );
+  }
   if (!parsed || !booking || !session) {
-    await attention('booking_missing', { coachId: await coachIdForSeller(db, event.seller?.key) });
+    await attention('booking_missing', { coachId: payee });
     return;
   }
   const who = { coachId: session.coach_id, booking };
@@ -449,6 +485,18 @@ const onDispute = handledOnce(
   (event) => (event.refs?.disputeId ? `${String(event.type ?? '')}:${event.refs.disputeId}` : null),
 );
 
+/** A hosted checkout expired without being paid. When it is one the app
+ * asked the relay for (SPEC.md §9.6), the fee credit reserved for it is free
+ * again at once. An expired checkout from a signed buy link has no row, and
+ * nothing changes. */
+const onCheckoutExpired = handledOnce(
+  async (db, event) => {
+    const checkoutRef = eventRef(event.refs?.checkoutId);
+    if (checkoutRef) await voidExpiredCheckout(db, checkoutRef);
+  },
+  (event) => (event.refs?.checkoutId ? `${String(event.type ?? '')}:${event.refs.checkoutId}` : null),
+);
+
 storeWebhookRouter.post('/', (req, res) => {
   const secret = process.env.RELAY_WEBHOOK_SECRET ?? '';
   if (!secret) {
@@ -473,6 +521,8 @@ storeWebhookRouter.post('/', (req, res) => {
       'purchase.dispute_won': onDispute,
       'marketplace.purchase.dispute_lost': onDispute,
       'purchase.dispute_lost': onDispute,
+      'marketplace.checkout.expired': onCheckoutExpired,
+      'checkout.expired': onCheckoutExpired,
       'seller.updated': onSellerEvent,
       'seller.disconnected': onSellerEvent,
     },

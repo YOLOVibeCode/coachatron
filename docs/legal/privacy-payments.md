@@ -43,6 +43,10 @@ When you choose to pay, Coachatron creates a signed payment link that carries:
 - your email address, if you gave one; and
 - the Coachatron page to return you to.
 
+For some payments Coachatron asks the relay for the checkout directly instead
+of creating a signed link. The request carries the same details and nothing
+more, and you pay on the same hosted checkout page.
+
 [Attorney: when a parent gives no email, Coachatron puts a placeholder address
 made from the digits of the parent's mobile number in the email field
 (`…@book.coachatron.test`). Decide whether to keep that, since it passes the

@@ -9,7 +9,7 @@ files win over a generic stack preference.
 - `design/index.html` is the Postcard reference. Match it. Do not replace the product with that file.
 - Server-rendered HTML. No SPA. Mobile first.
 - One service. Postgres in production. Tests may use PGlite so `npm test` needs no daemon.
-- Payments go through signed Noctusoft marketplace buy links (`GET /buy/connect/coachatron/:seller`). The relay runs them on Stripe Connect; the coach is the merchant. Do not import a Stripe or Square SDK or a card form, and hold no Stripe key or id.
+- Payments go through signed Noctusoft marketplace buy links (`GET /buy/connect/coachatron/:seller`). A checkout with a lower Coachatron fee (SPEC.md §9.6) is asked for through the relay's authenticated charge route (`POST /connect/coachatron/recipients/:seller/charge`) and paid on the relay's hosted page; in any doubt the buy link is used. The relay runs both on Stripe Connect; the coach is the merchant. Do not import a Stripe or Square SDK or a card form, and hold no Stripe key or id.
 - SMS and email go through the Noctusoft relay. Do not import Twilio or SendGrid.
 - The model is one interface. The production client calls LiteLLM on litellm-vm at `https://ai.noctusoft.com/v1`. No provider SDK. Tests use a fake. The text assistant and voice setup (SMS + the schedule screen) are the only callers.
 

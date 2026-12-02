@@ -1,5 +1,6 @@
 import type { DbClient } from '../db/client.js';
 import { addWeeksUtc, startOfWeekUtc } from '../lib/week.js';
+import { feeWasReducedSql } from './feeCredit.js';
 
 export interface MoneySummary {
   bookedThisWeekCount: number;
@@ -12,6 +13,10 @@ export interface MoneySummary {
    * collected, whichever week its session is in. */
   refundedThisWeekCount: number;
   refundedThisWeekCents: number;
+  /** How much less than the standard fee Coachatron took from the payments
+   * counted in collected, because the coach's fee credit lowered it
+   * (SPEC.md §9.6). Each payment once; 0 when none was lowered. */
+  feeReducedThisWeekCents: number;
 }
 
 interface SessionAggregate {
@@ -89,7 +94,7 @@ export async function summarizeMoney(db: DbClient, coachId: number, now: Date): 
   const nextWeekStart = addWeeksUtc(thisWeekStart, tz, 1);
   const weekAfterNextStart = addWeeksUtc(thisWeekStart, tz, 2);
 
-  const [booked, nextWeek, collected, outstanding, refunded] = await Promise.all([
+  const [booked, nextWeek, collected, outstanding, refunded, feeReduced] = await Promise.all([
     aggregateBookings(db, coachId, thisWeekStart, nextWeekStart),
     aggregateSessionSlots(db, coachId, nextWeekStart, weekAfterNextStart),
     // "Collected" is the actual gross amount charged (booking.gross_cents,
@@ -120,6 +125,25 @@ export async function summarizeMoney(db: DbClient, coachId: number, now: Date): 
        where coach_id = $1 and status = 'refunded' and refunded_at >= $2 and refunded_at < $3`,
       [coachId, thisWeekStart.toISOString(), nextWeekStart.toISOString()],
     ),
+    // What came off Coachatron's fee on the payments counted in collected:
+    // one row per payment, so a payment for several children counts once,
+    // and a refunded payment not at all.
+    db.query<{ total_cents: string }>(
+      `select coalesce(sum(k.use_cents), 0)::text as total_cents
+       from fee_checkout k
+       where k.coach_id = $1 and ${feeWasReducedSql('k')}
+         and not exists (select 1 from refund r where r.payment_ref = k.payment_ref and r.status = 'refunded')
+         and exists (
+           select 1 from booking b
+           join session s on s.id = b.session_id
+           join session_type st on st.id = s.session_type_id
+           where b.charge_id = k.payment_ref and st.coach_id = $1
+             and (b.status in ${EARNED_BOOKING_STATUSES} or ${keptAsCreditSql('b')})
+             and s.starts_at_utc >= $2
+             and s.starts_at_utc < $3
+         )`,
+      [coachId, thisWeekStart.toISOString(), nextWeekStart.toISOString()],
+    ),
   ]);
 
   return {
@@ -131,5 +155,6 @@ export async function summarizeMoney(db: DbClient, coachId: number, now: Date): 
     nextWeekCents: nextWeek.totalCents,
     refundedThisWeekCount: Number(refunded.rows[0]?.count ?? '0'),
     refundedThisWeekCents: Number(refunded.rows[0]?.total_cents ?? '0'),
+    feeReducedThisWeekCents: Number(feeReduced.rows[0]?.total_cents ?? '0'),
   };
 }
