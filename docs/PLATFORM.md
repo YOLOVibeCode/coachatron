@@ -246,8 +246,10 @@ SPEC.md §8.1.
 - **A lower fee at checkout** *(2026-11-30, SPEC.md §9.6;
   `src/domain/feeCredit.ts`, migration 0047)*. A coach can hold fee credit
   (`fee_credit`, a ledger). It is not money and is never paid out: it only
-  lowers Coachatron's own fee on payments made to that coach. Nothing gives
-  a coach fee credit yet, so with no rows the app behaves as before.
+  lowers Coachatron's own fee on payments made to that coach. A coach comes
+  to hold it from payments made to coaches they invited, and an invited
+  coach gets some of their own (the next item). With no rows the app
+  behaves as before.
   - **When.** Only while `COACH_INVITE_LINKS` is `credit`, only for a coach
     who has something to use, and only for a coach whose payment account
     the relay has reported as a test or a live one
@@ -371,6 +373,80 @@ SPEC.md §8.1.
     letter. Any other text in its place is dropped whole. An answer that is
     not JSON is not quoted either: its log line names the kind of error and
     nothing of the answer.
+- **Fee credit from invited coaches** *(2026-11-30, SPEC.md §9.6;
+  `src/domain/inviteCredit.ts`, migration 0048)*. Only while
+  `COACH_INVITE_LINKS` is `credit`. With the switch unset or `on` none of
+  this runs: a paid event writes its fee record with the statement it used
+  before, and a sign-up writes what it wrote before.
+  - **How it is given.** `settlePaidFee` writes the payment's fee record
+    and, in the same transaction, one `fee_credit` row for the coach who
+    invited the coach who was paid: source `invite`, `source_coach_id` the
+    paid coach, the payment's ref, the fee taken, `rate_bps` 2000,
+    `amount_cents` `floor(fee × 2000 / 10000)`, `live` as the payment was,
+    and `usable_at` the payment's time plus 7 days. One statement finds the
+    inviting coach from the paid coach's own `coach_inviter` row and writes
+    the row; nobody else is looked up, and `level` is 1 on every row.
+  - **Decided once.** Only the call that first inserts the payment's
+    `payment_fee` row decides (the insert answers whether it was new). A
+    second event for the payment, a redelivery, the update that fills in an
+    `unknown` fee, and a later change of the switch decide nothing:
+    `credit_decided_at` is when it was settled. The transaction waits at
+    most 3 seconds for a lock. If it fails, neither row exists, the alert
+    `fee_settle_failed` is raised, the booking is unaffected, and the tick's
+    repair settles the payment later exactly as its event would have, once.
+    The repair reads the switch when it writes the record, since no column
+    keeps what the switch said when the event arrived: a record that could
+    not be written while the switch was not `credit` is settled by what the
+    switch says when the tick reaches it.
+  - **When a payment gives it.** All of: the switch is `credit`; the fee is
+    known (`fee_source` `checkout` or `rate`); the event named the payment
+    by a payment ref of its own (`from_payment_id`), which is how a refund
+    names it; the paid coach's `coach_inviter` row has `notice_at` set and
+    `ended_at` null; the inviting coach's `coach_invite.rules_version` is
+    `v1`, whether their link is on or off; the payment was made (`paid_at`)
+    no earlier than that `notice_at` and that row's `rules_at`, so one made
+    before the paid coach said OK, or before the inviting coach accepted
+    the rules, gives nothing however late its event arrives; and, in
+    production, the payment was live money. An amount that rounds down to 0
+    writes no row.
+  - **Refunds** write nothing: what a coach can use (above) leaves out a
+    row whose payment is `refunded`.
+  - **Telling the invited coach.** A link is read with how many coaches
+    count for its coach (`notice_at` set, `ended_at` null). The forms show
+    the long notice while fewer than 25 count, else a short one about the
+    $10 alone. Each form that can create the account carries a hidden
+    field, `invite_notice`: the notice's version and the first 16 hex
+    characters of an HMAC-SHA256 over that version and the link's code. The
+    key is derived from `SESSION_SECRET` for this use only; with the secret
+    unset or under 32 characters it is a key of the process's own, and a
+    form drawn before a restart then counts as having shown nothing. On the
+    post the server works the field out again from the `cx_invite` cookie,
+    so one made for another link, or by anyone but the server, counts as no
+    notice shown. `createCoach`
+    then writes, in the transaction and under the lock it already takes
+    for the inviting coach: `notice_version` `v1` and `notice_at` when the
+    long notice was shown and fewer than 25 count; `v1-nofee` and no
+    `notice_at` when 25 count or the short notice was shown; nothing when
+    the form showed no notice. In the first two cases it also writes one
+    `fee_credit` row for the new coach: source `welcome`, 1000 cents,
+    usable at once, `live` null. A unique index keeps it to one per coach.
+  - **The card.** `POST /app/payments/invite-notice` (`answer` `ok` or
+    `no`) acts on the signed-in coach's own row, only while it is
+    unanswered. `ok` does what a sign-up that showed the long notice does,
+    under the same lock. `no` sets `ended_at`.
+  - **The rules.** `coach_invite.rules_version` is `v1` once the coach has
+    accepted the five rules, and `rules_at` says when they first did. Each
+    form of the block that lists the five rules carries a hidden field,
+    `rules`: the version and a signature over it and the coach's id, made
+    as `invite_notice` is. "Get your invite link", "Get a new link" and
+    "Show my invite link" (`POST /app/payments/invite`, `action=rules`)
+    record `v1` only when the form that was sent carries that field and the
+    switch is `credit`. Otherwise they record `links-1`, so a form drawn
+    under the four rules and sent later records the four, and the block
+    then lists the five to read before the link shows. The card that asks
+    before a new link lists the five for a coach who has not accepted them.
+    `rules_at` is written only when the version on the row changes, so a
+    new link does not move it. No statement replaces `v1` with `links-1`.
 - **Confirmations.** A booked parent gets one confirmation with the manage
   link: a text when they ticked the texts box, an email when they gave an
   address. The page they return to after paying shows the link as well.

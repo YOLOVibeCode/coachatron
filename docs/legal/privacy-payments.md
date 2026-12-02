@@ -5,7 +5,7 @@
 *Draft of 2026-11-03. Proposed new sections for the Privacy Policy at
 coachatron.com/privacy. That page covers text messages and, since 2026-11-30
 and only while coach invite links are switched on, has a short section on
-invites between coaches. Nothing in this draft is wired into the app.*
+invites between coaches. Nothing else in this draft is wired into the app.*
 
 Notes in square brackets, "[Attorney: ...]", are open questions for review. They
 are not part of the policy.
@@ -148,7 +148,9 @@ information directly from children under 13 (`SPEC.md` §13).]
 
 ## Invites between coaches
 
-*Proposed with the coach invite rules (`invite-rules.md`). Not built.*
+*Proposed with the coach invite rules (`invite-rules.md`). Built behind a
+switch (`COACH_INVITE_LINKS=credit`) that is not set in production. While
+the switch is set, coachatron.com/privacy carries a shorter form of this.*
 
 A coach can send another coach an invite link. When someone signs up with it:
 
@@ -169,7 +171,9 @@ A coach can send another coach an invite link. When someone signs up with it:
   is masked in logs. The Payments block still takes no other person's number
   or email.
 - **Choice:** when sign-up is open to everyone, a coach can sign up without the
-  invite, and then nothing above is kept.
+  invite, and then nothing above is kept. A coach who joined with a link
+  before these rules applied is asked once, on their Payments screen. If
+  they say no, nothing counts for the coach who invited them.
 
 [Attorney: whether showing a coach's name to the coach who invited them, and
 letting that coach estimate their sales, needs more than notice at sign-up;

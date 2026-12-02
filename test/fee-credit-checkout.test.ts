@@ -41,8 +41,9 @@ import type { DbClient } from '../src/db/client.js';
  * authenticated charge route is asked for that checkout with a lower fee,
  * and the parent pays on the relay's page for it. In any doubt the parent
  * pays through the signed buy link at the standard fee, as before. The fee
- * of every payment is recorded, with the switch set or not. Nothing here
- * gives a coach fee credit: the tests give it by hand. */
+ * of every payment is recorded, with the switch set or not. The tests here
+ * give a coach fee credit by hand. What gives it in the app (a payment to a
+ * coach they invited, and the welcome) is in test/fee-credit-earn.test.ts. */
 
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
@@ -2834,6 +2835,13 @@ async function paymentsHtml(base: string, cookie: string): Promise<string> {
   return res.text();
 }
 
+/** The Payments page without its invite block. While the lower fee is
+ * switched on, the block says in general how an invite lowers Coachatron's
+ * fee. What is left is what the page says about this coach's own payments. */
+function outsideInviteBlock(page: string): string {
+  return page.replace(/<details id="invite"[\s\S]*?<\/details>/, '');
+}
+
 /** Puts the seeded session at the start of this week in the coach's zone,
  * so "This week" counts what was paid for it. A session counts whether it
  * is still to come or over, so this is called once the paying is done. */
@@ -2876,7 +2884,7 @@ test('Payments in a week with a lower fee: the figure includes what came off, on
     );
     assert.match(page, /<p class="muted">Coachatron keeps up to 5% of each payment, plus the card company's processing fee from your account\.<\/p>/);
     assert.doesNotMatch(page, /Coachatron keeps 5% of each payment/);
-    assert.equal(page.match(/off Coachatron's fee/g)?.length, 1, 'one line, once');
+    assert.equal(outsideInviteBlock(page).match(/off Coachatron's fee/g)?.length, 1, 'one line, once');
     for (const sentence of ["Includes $0.60 off Coachatron's fee.", "Coachatron keeps up to 5% of each payment, plus the card company's processing fee from your account."]) {
       assert.ok(page.includes(sentence), sentence);
       assert.doesNotMatch(sentence, NOT_SAID, sentence);
@@ -2894,7 +2902,7 @@ test('Payments in a week with a lower fee: the figure includes what came off, on
     page = readable(await paymentsHtml(base, cookie));
     assert.match(page, /<p class="money-figure">\$33\.25<\/p>\n {10}<div class="meta"><span>Paid by clients<\/span><span>\$35\.00<\/span><\/div>/);
     assert.match(page, /<p class="muted">Coachatron keeps 5% of each payment, plus the card company's processing fee from your account\.<\/p>/);
-    assert.doesNotMatch(page, /off Coachatron's fee|up to 5%/);
+    assert.doesNotMatch(outsideInviteBlock(page), /off Coachatron's fee|up to 5%/);
   });
 });
 
@@ -2920,7 +2928,7 @@ test('Payments counts what came off a payment once however many children it paid
     // The session is in another week: this week has nothing, and no line.
     await db.query("update session set starts_at_utc = now() + interval '8 days' where id = $1", [seed.sessionId]);
     assert.equal((await summarizeMoney(db, seed.coach.id, new Date())).feeReducedThisWeekCents, 0);
-    assert.doesNotMatch(readable(await paymentsHtml(base, cookie)), /off Coachatron's fee|up to 5%/);
+    assert.doesNotMatch(outsideInviteBlock(readable(await paymentsHtml(base, cookie))), /off Coachatron's fee|up to 5%/);
   });
 });
 
@@ -2960,7 +2968,7 @@ test('what came off a fee is on Payments only while its payment is counted in "P
     assert.deepEqual(await week(), [0, 0]);
     const page = readable(await paymentsHtml(base, cookie));
     assert.match(page, /<p class="money-figure">\$0\.00<\/p>\n {10}<div class="meta"><span>Paid by clients<\/span><span>\$0\.00<\/span><\/div>/);
-    assert.doesNotMatch(page, /off Coachatron's fee|up to 5%/);
+    assert.doesNotMatch(outsideInviteBlock(page), /off Coachatron's fee|up to 5%/);
     // The fee credit itself reads the refund, not the booking: spent again.
     assert.equal(await usable(db, seed.coach.id), 0);
 
@@ -2969,7 +2977,7 @@ test('what came off a fee is on Payments only while its payment is counted in "P
     await db.query("update booking set status = 'cancelled' where id = $1", [booking.id]);
     await db.query("insert into refund (coach_id, payment_ref, status) values ($1, 'ns_pay_counted', 'requested')", [seed.coach.id]);
     assert.deepEqual(await week(), [0, 0]);
-    assert.doesNotMatch(readable(await paymentsHtml(base, cookie)), /off Coachatron's fee|up to 5%/);
+    assert.doesNotMatch(outsideInviteBlock(readable(await paymentsHtml(base, cookie))), /off Coachatron's fee|up to 5%/);
     // A late cancel leaves the payment with the coach: it is back in the
     // week, and what came off its fee with it.
     await db.query('update booking set late_cancel = true where id = $1', [booking.id]);
@@ -3133,16 +3141,22 @@ test('the four fee alerts each have their own ten minutes, and carry no name, co
     // fee_checkout_unmatched: that checkout exists, and a paid event names none.
     const charge = relay.charges.at(-1)!;
     await postStorePaid(base, { userId: charge.userId, amountCents: 3500, paymentId: 'ns_pay_alerts', checkoutId: null, orderId: null });
-    // fee_settle_failed.
+    // fee_settle_failed. The fee record is written in a transaction while
+    // the lower fee is switched on, so the database refuses it there too.
     const next = await startBooking(base, seed);
     hostedRef(await tap(base, seed, next), relay);
     const query = db.query.bind(db);
-    db.query = (async (sql: string, params?: unknown[]) => {
-      if (/payment_fee/.test(sql)) throw new Error('database unavailable');
-      return query(sql, params);
-    }) as DbClient['query'];
+    const transaction = db.transaction!.bind(db);
+    const refusing = (run: DbClient['query']) =>
+      (async (sql: string, params?: unknown[]) => {
+        if (/payment_fee/.test(sql)) throw new Error('database unavailable');
+        return run(sql, params);
+      }) as DbClient['query'];
+    db.query = refusing(query);
+    db.transaction = <T>(fn: (tx: DbClient) => Promise<T>) => transaction((tx) => fn({ query: refusing(tx.query.bind(tx)) }));
     assert.equal((await payHosted(base, relay, 'ns_pay_alerts_2')).status, 200);
     db.query = query;
+    db.transaction = transaction;
     await alertsSettled();
     assert.deepEqual(alerts, [
       'Coachatron fee_checkout_refused · status=503 · code=UNAVAILABLE',

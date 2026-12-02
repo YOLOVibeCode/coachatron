@@ -2866,7 +2866,13 @@ test('the block and the sign-up line keep to plain words, and the block writes o
   });
 });
 
-test('for the invite link and its block, credit is the same as on', async () => {
+test('once an invite can lower a fee, the link works as it did, and the sign-up notice and the block say what changes', async () => {
+  const lowerFee =
+    "While you both take payments on Coachatron, 20% of Coachatron's fee on each payment their clients make comes off Coachatron's fee on your own client payments, starting a week after each payment. " +
+    'It only lowers your fee. It is never paid out, and you get nothing for a sign-up alone. A payment that is refunded stops counting. At most 25 coaches you invited count. ' +
+    'Coachatron may change or end this and will say so here first.';
+  const sameFee = 'Inviting a coach does not change your fee.';
+  const fifthRule = 'Tell them your fee goes down if they join. ';
   await withRelay(async (relay) => {
     const db = await freshDb();
     const dana = await payableCoach(db, relay, 'Dana Lopez');
@@ -2874,23 +2880,59 @@ test('for the invite link and its block, credit is the same as on', async () => 
     await withEnv({ COACH_INVITE_LINKS: 'credit', COACH_INVITES: LISTED, COACH_INVITE_LIMIT: undefined }, async () => {
       await withServer(async (base) => {
         const before = await blockOn(base, cookie);
-        await postForm(base, '/app/payments/invite', cookie, { action: 'get' });
+        // The form says it listed the five rules, and a browser sends that
+        // back with the button.
+        const rulesListed = /<input type="hidden" name="rules" value="([^"]*)" \/>/.exec(before)?.[1];
+        assert.ok(rulesListed, 'the form says which rules it listed');
+        await postForm(base, '/app/payments/invite', cookie, { action: 'get', rules: rulesListed });
         const code = await getInviteCode(db, dana.id);
         assert.ok(code);
         const withLink = await blockOn(base, cookie);
+
+        // The link is got, opened and used as with "on": it lets a coach
+        // who is not on the list sign up, and records who invited them.
         const opened = await fetch(`${base}/i/${code}`, { redirect: 'manual' });
         assert.equal(opened.status, 303);
-        assert.equal(noticeOn(await pageAt(base, '/signin', holding(code))), '<p class="muted invite-notice">Dana Lopez invited you to Coachatron.</p>');
+        assert.deepEqual(opened.headers.getSetCookie(), [`cx_invite=${code}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${30 * 24 * 60 * 60}`]);
+        // Sign-in says more than who invited them: what that coach gets,
+        // what that coach can tell from it, and what comes off their own fee.
+        const notice = noticeOn(await pageAt(base, '/signin', holding(code)));
+        assert.equal(
+          notice,
+          "<p class=\"muted invite-notice\">Dana Lopez invited you to Coachatron. If you sign up with this link, Dana Lopez's Coachatron fee goes down: " +
+            "20% of Coachatron's fee on each payment your clients make to you comes off Dana Lopez's own fee. It costs you nothing and your fee stays the same. " +
+            'From it, Dana Lopez can tell about how much you are paid in total, and nothing else about your clients or sessions. ' +
+            'Coachatron also takes $10 off its own fee on your first client payments.</p>',
+        );
+        // This helper sends the profile form by hand, without the field the
+        // page carried, so the sign-up is recorded as it was with "on": who
+        // invited them, and no notice (test/fee-credit-earn.test.ts sends
+        // the forms as a browser does).
         assert.equal((await signUpByEmail(base, relay, 'riley@example.com', 'Riley Park', holding(code))).status, 303);
         assert.deepEqual(await inviterRows(db), [letIn('Riley Park', dana.id, true)]);
-        // The same words as with "on": nothing about a fee going down.
+        assert.equal((await db.query('select 1 from fee_credit')).rows.length, 0);
+
+        // The block says how an invite lowers the fee, where it said it
+        // does not, and there are five rules above the button.
+        assert.ok(visible(before).includes(lowerFee));
+        assert.ok(visible(withLink).includes(lowerFee));
+        assert.doesNotMatch(visible(before) + visible(withLink), /Inviting a coach does not change your fee/);
+        assert.equal((before.match(/<li>/g) ?? []).length, 5);
+        assert.ok(visible(before).includes(`Invite only coaches you know. ${fifthRule}One account per coach.`));
+        const rules = await db.query<{ rules_version: string }>('select rules_version from coach_invite where coach_id = $1', [dana.id]);
+        assert.deepEqual(rules.rows, [{ rules_version: 'v1' }], 'the five rules are the ones recorded');
+
+        // Set back to "on", the same coach, who holds no fee credit, reads
+        // the block as "on" has it: the fee sentence and four rules. That
+        // paragraph and the fifth rule are all that differ.
         await withEnv({ COACH_INVITE_LINKS: 'on' }, async () => {
           await db.query('delete from coach_inviter');
-          assert.equal(visible(await blockOn(base, cookie)), visible(withLink));
+          assert.equal(visible(await blockOn(base, cookie)), visible(withLink).replace(lowerFee, sameFee));
           await turnOffInviteLink(db, dana.id);
-          assert.equal(visible(await blockOn(base, cookie)), visible(before));
+          assert.equal(visible(await blockOn(base, cookie)), visible(before).replace(lowerFee, sameFee).replace(fifthRule, ''));
+          assert.equal(noticeOn(await pageAt(base, '/signin', holding(code))), null, 'the link was turned off');
         });
-        assert.match(visible(before), /Inviting a coach does not change your fee\./);
+        assert.match(visible(before), /^Invite a coach to Coachatron Coachatron is invite-only for now\. Your link lets a coach you know sign up\. While you both take payments/);
       });
     });
   });

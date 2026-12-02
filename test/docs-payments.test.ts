@@ -1,7 +1,17 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
-import { APP_FEE_BPS, BOOKING_HOLD_MINUTES, OTP_MAX_ATTEMPTS, SELLER_AGREEMENT_VERSION } from '../src/config.js';
+import {
+  APP_FEE_BPS,
+  BOOKING_HOLD_MINUTES,
+  INVITE_COUNTED_MAX,
+  INVITE_CREDIT_BPS,
+  INVITE_CREDIT_WAIT_DAYS,
+  INVITE_RULES_VERSION,
+  INVITE_WELCOME_CENTS,
+  OTP_MAX_ATTEMPTS,
+  SELLER_AGREEMENT_VERSION,
+} from '../src/config.js';
 import { withServer } from './helpers/server.js';
 
 /** The docs say how payments really run: Stripe Connect behind the relay,
@@ -111,11 +121,11 @@ test('docs name the signed buy link as the default and the relay charge route fo
   assert.match(architecture, /`\/pay\/<checkout ref>`/);
   assert.doesNotMatch(architecture, /Coachatron never sends the fee/);
   const invites = section(read('SPEC.md'), '### 9.6 Coach invites');
-  assert.match(invites, /\*\*Not built yet\.\*\* How a coach gets fee credit/);
   assert.match(invites, /At least 1 cent of fee\s+stays on every payment/);
   assert.match(invites, /never paid out, moved or held for anyone/);
   assert.match(invites, /stops counting while\s+that payment is refunded/);
-  assert.match(invites, /nothing gives a coach fee credit/);
+  // What gives a coach fee credit is built now, and the section says so.
+  assert.doesNotMatch(invites, /Not built yet|nothing gives a coach fee credit/);
   const platform = read('docs/PLATFORM.md');
   assert.match(platform, /\| Pay at a lower fee \| `POST …\/recipients\/:seller\/charge`/);
   assert.match(platform, /`marketplace\.checkout\.expired`/);
@@ -126,7 +136,8 @@ test('docs name the signed buy link as the default and the relay charge route fo
   const readme = read('README.md');
   assert.match(readme, /^\| `STORE_BASE_URL` \|[^\n]*hosted page a checkout with a lower fee sends the parent to/m);
   assert.match(readme, /^\| `COACH_INVITE_LINKS` \|[^\n]*`credit`: the links as with `on`, and a checkout for a coach who holds fee credit takes a lower Coachatron fee/m);
-  assert.match(readme, /^\| `COACH_INVITE_LINKS` \|[^\n]*Nothing gives a coach fee credit yet/m);
+  assert.match(readme, /^\| `COACH_INVITE_LINKS` \|[^\n]*A coach comes to hold it from payments made to coaches they invited/m);
+  assert.doesNotMatch(readme, /Nothing gives a coach fee credit yet/);
   assert.doesNotMatch(readme, /`credit` is reserved/);
   assert.match(read('docs/legal/privacy-payments.md'), /asks the relay for the checkout directly instead\s+of creating a signed link\. The request carries the same details/);
 });
@@ -141,6 +152,104 @@ test('docs say a tap made while the first relay call is still running is counted
   for (const doc of ['SPEC.md', 'docs/PLATFORM.md']) {
     assert.doesNotMatch(read(doc), /left\s+to\s+use,\s+and\s+the\s+signed\s+buy\s+link\s+when\s+nothing\s+is/, `${doc} still says only what is left to use decides`);
   }
+});
+
+test('docs say how an invite lowers a fee, with the numbers the code works with, and that only one level exists', () => {
+  const share = `${INVITE_CREDIT_BPS / 100}%`;
+  const welcome = `\\$${INVITE_WELCOME_CENTS / 100}`;
+  assert.deepEqual([share, INVITE_CREDIT_WAIT_DAYS, INVITE_WELCOME_CENTS, INVITE_COUNTED_MAX], ['20%', 7, 1000, 25], 'the documents below are written for these');
+  const invites = section(read('SPEC.md'), '### 9.6 Coach invites');
+  assert.match(invites, /\*\*Fee credit from invited coaches\.\*\* \*\(Built 2026-11-30, behind the same\s+switch: `COACH_INVITE_LINKS=credit`\. Not switched on in production\.\)\*/);
+  assert.match(invites, new RegExp(`${share} of the fee Coachatron took from that payment`));
+  assert.match(invites, new RegExp(`usable ${INVITE_CREDIT_WAIT_DAYS} days after the payment`));
+  assert.match(invites, new RegExp(`${welcome} comes off Coachatron's own fee on their first\\s+client payments`));
+  assert.match(invites, new RegExp(`At most ${INVITE_COUNTED_MAX} invited coaches count for one inviting coach`));
+  assert.match(invites, /Nothing counts until the invited coach was told/);
+  assert.match(invites, /one card\s+on Payments, above "This week", with "OK" and "No thanks"/);
+  assert.match(invites, /Whether a payment gives fee credit is settled as its fee\s+record is first written, in the same transaction/);
+  assert.match(invites, /No payment gives\s+fee credit to a coach who has\s+not accepted them/);
+  assert.match(invites, new RegExp(`version \`${INVITE_RULES_VERSION}\`, the title of \`docs/legal/invite-rules\\.md\``));
+  assert.match(invites, /\*\*Set back to `on`\.\*\* New fee credit stops, and no checkout takes a lower\s+fee\. What was recorded stays/);
+  // One level, and a second is not one line away.
+  assert.match(invites, /a database check pins `coach_inviter\.level` to 1/);
+  assert.match(invites, /a second check pins\s+`fee_credit\.level` to 1/);
+  assert.match(invites, /A second level is not planned, and would need\s+legal review and the payment provider's review first/);
+  // The inviting coach is shown names and one weekly line, and no more.
+  assert.match(invites, /No running total, no count, no line per coach or per payment,\s+and nothing an invited coach was paid/);
+
+  const platform = section(read('docs/PLATFORM.md'), '### 2.2 From publish to a paid booking');
+  assert.match(platform, /\*\*Fee credit from invited coaches\*\* \*\(2026-11-30, SPEC\.md §9\.6;\s+`src\/domain\/inviteCredit\.ts`, migration 0048\)\*/);
+  assert.match(platform, /\*\*Decided once\.\*\* Only the call that first inserts the payment's\s+`payment_fee` row decides/);
+  assert.match(platform, /`amount_cents` `floor\(fee × 2000 \/ 10000\)`/);
+  assert.match(platform, /`POST \/app\/payments\/invite-notice`/);
+  assert.match(platform, /nobody else is looked up, and `level` is 1 on every row/);
+  assert.doesNotMatch(platform, /Nothing gives\s+a coach fee credit yet/);
+
+  const readme = read('README.md');
+  assert.match(readme, new RegExp(`^\\| \`COACH_INVITE_LINKS\` \\|[^\\n]*${share} of the fee Coachatron took from each, usable ${INVITE_CREDIT_WAIT_DAYS} days later`, 'm'));
+  assert.match(readme, /^\| `COACH_INVITE_LINKS` \|[^\n]*Nothing is paid out\. Not set in production\./m);
+  assert.match(readme, /^\| 7 \| Money[^\n]*`\/app\/payments\/invite`, `\/app\/payments\/invite-notice`/m);
+
+  // The legal drafts say what is built, and the parent terms no longer say every payment takes 5%.
+  const rules = read('docs/legal/invite-rules.md');
+  assert.match(rules, /They are built behind a switch\s+\(`COACH_INVITE_LINKS=credit`\) that is not set in production/);
+  assert.doesNotMatch(rules, /Nothing here is built or switched on yet/);
+  assert.match(rules, new RegExp(`\\*\\*${share} of the fee\\s+Coachatron took on that payment\\*\\*`));
+  assert.match(rules, new RegExp(`It starts ${INVITE_CREDIT_WAIT_DAYS} days after each payment`));
+  assert.match(rules, new RegExp(`At most ${INVITE_COUNTED_MAX} coaches you invited count at one time`));
+  assert.match(rules, new RegExp(`We take ${welcome} off our own fee on their first client payments`));
+  assert.match(rules, /You get nothing from coaches they\s+invite/);
+  const privacy = read('docs/legal/privacy-payments.md');
+  assert.match(privacy, /Built behind a\s+switch \(`COACH_INVITE_LINKS=credit`\) that is not set in production/);
+  assert.doesNotMatch(privacy, /\(`invite-rules\.md`\)\. Not built\./);
+  assert.match(privacy, /the version of the invite rules the inviting\s+coach accepted and when/);
+  const parents = read('docs/legal/parent-terms.md');
+  assert.match(parents, /Coachatron's fee \(up to 5%\)\s+comes out of the coach's side of the payment/);
+  assert.doesNotMatch(parents, /Coachatron's fee \(5%\)/);
+});
+
+test('docs say that a payment counts only when it was made after its coach was told and the rules were accepted, and that what a form showed is signed', () => {
+  const invites = section(read('SPEC.md'), '### 9.6 Coach invites').replace(/\s+/g, ' ');
+  const platform = section(read('docs/PLATFORM.md'), '### 2.2 From publish to a paid booking').replace(/\s+/g, ' ');
+
+  // Only a payment made after its coach was told, and after the inviting
+  // coach accepted the rules, counts.
+  assert.match(invites, /Only a payment made after its coach was told counts: one made before they said OK gives nothing, however late its event arrives\./);
+  assert.match(invites, /No payment gives fee credit to a coach who has not accepted them, and none that was made before they did\./);
+  assert.match(platform, /the payment was made \(`paid_at`\) no earlier than that `notice_at` and that row's `rules_at`/);
+
+  // What a form showed is said by a field the server signs, and the rules
+  // recorded are the ones the form listed.
+  assert.match(invites, /tied to the link it was shown for and signed by the server/);
+  assert.match(invites, /What is recorded is what the form listed, not what the switch says when the form is sent/);
+  assert.match(invites, /keeps when the coach first accepted them \(`coach_invite\.rules_at`\); a new link does not move that time/);
+  assert.match(platform, /the first 16 hex characters of an HMAC-SHA256 over that version and the link's code\. The key is derived from `SESSION_SECRET` for this use only/);
+  assert.doesNotMatch(platform, /SHA-256 over that version/);
+  assert.match(platform, /a hidden field, `rules`: the version and a signature over it and the coach's id/);
+  assert.match(platform, /`rules_at` is written only when the version on the row changes, so a new link does not move it/);
+  assert.match(read('README.md'), /^\| `SESSION_SECRET` \|[^\n]*the hidden fields that say which notice a sign-up form showed and which rules the invite block listed/m);
+});
+
+test('docs say that a payment is settled by the switch when its fee record is first written, and where the rate reading is described', () => {
+  const invites = section(read('SPEC.md'), '### 9.6 Coach invites').replace(/\s+/g, ' ');
+  const platform = section(read('docs/PLATFORM.md'), '### 2.2 From publish to a paid booking').replace(/\s+/g, ' ');
+
+  // Settled by when the fee record is first written, which is all that is kept.
+  assert.match(invites, /A payment whose fee record is first written while the switch is not `credit` gives nothing, also once it is\./);
+  assert.match(invites, /a payment whose record could not be written then is settled when the tick writes it, by the switch as it is at that moment/);
+  assert.match(invites, /A payment whose fee record was written in the meantime never gives fee credit later\./);
+  assert.doesNotMatch(invites, /A payment that arrives while the switch is not|A payment that arrived in the meantime/);
+  assert.match(platform, /The repair reads the switch when it writes the record, since no column keeps what the switch said when the event arrived/);
+
+  // The rate reading is described in PLATFORM §2.2, under the rate guard,
+  // and nowhere in SPEC.md. So each sentence there that leans on it says
+  // where to look, and does not point "above".
+  const leaning = invites.split(/(?<=\.) /).filter((sentence) => /rate reading/.test(sentence));
+  assert.equal(leaning.length, 2, 'the invited coach, and paused');
+  for (const sentence of leaning) assert.ok(sentence.includes('(`docs/PLATFORM.md` §2.2, the rate guard)'), sentence);
+  assert.doesNotMatch(invites, /(?:rate reading|standard rate) \(above\)/);
+  assert.equal(read('SPEC.md').match(/rate reading/g)?.length, 2, 'SPEC.md says nothing else about it');
+  assert.match(platform, /\*\*The rate guard\.\*\* The plan assumes the relay's default is still 500\. That is confirmed by a reading: a checkout of \$20 or more asked for without `feeBps`/);
 });
 
 test('docs describe refunds as built and name the relay refund route and events', () => {
@@ -287,6 +396,23 @@ test('the coach terms draft is the version the Money screen asks coaches to acce
     .find((line) => line.startsWith('# '));
   assert.ok(heading, 'marketplace terms draft has a title');
   assert.ok(heading.includes(`(${SELLER_AGREEMENT_VERSION})`), `title names ${SELLER_AGREEMENT_VERSION}: ${heading}`);
+});
+
+test('the invite rules draft is the version a coach accepts with the five rules on Payments', () => {
+  const heading = read('docs/legal/invite-rules.md')
+    .split('\n')
+    .find((line) => line.startsWith('# '));
+  assert.ok(heading, 'the invite rules draft has a title');
+  assert.ok(heading.includes(`(${INVITE_RULES_VERSION})`), `title names ${INVITE_RULES_VERSION}: ${heading}`);
+  // The five rules the block shows are the five the draft lists, in order.
+  const agreed = section(read('docs/legal/invite-rules.md'), '## 7. What you agree to');
+  const listed = [...agreed.matchAll(/^\d\. (.+)$/gm)].map((m) => m[1]);
+  assert.equal(listed.length, 5);
+  const shown = read('src/routes/coachInvite.ts');
+  for (const [i, start] of ['Invite only coaches you know.', 'Tell them your', 'One account per coach.', 'Do not post your link in public.', 'Do not say what anyone will make or save.'].entries()) {
+    assert.ok(listed[i].startsWith(start), `rule ${i + 1} of the draft: ${listed[i]}`);
+    assert.ok(shown.includes(`'${start}`), `the block shows rule ${i + 1}`);
+  }
 });
 
 test('the README points to the legal drafts', () => {

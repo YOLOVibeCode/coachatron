@@ -1,13 +1,14 @@
 import type { DbClient } from '../../src/db/client.js';
 
-/** Fee credit for tests (SPEC.md §9.6). Nothing in the app gives a coach fee
- * credit yet, so a test of the lower fee at checkout starts by giving some
- * the way a person would by hand: an `adjust` row in the ledger. */
+/** Fee credit for tests (SPEC.md §9.6). A test of the lower fee at checkout
+ * starts by giving a coach some the way a person would by hand: an `adjust`
+ * row in the ledger. What the app gives by itself (from a payment to an
+ * invited coach, and the welcome) is tested in test/fee-credit-earn.test.ts. */
 
 export interface GrantOptions {
   /** When it can first be used: an hour ago by default. */
   usableAt?: Date;
-  /** `adjust` by default. The other two are not written by the app yet. */
+  /** `adjust` by default. */
   source?: 'adjust' | 'invite' | 'welcome';
   /** The payment the credit came from, when it came from one. */
   paymentRef?: string;

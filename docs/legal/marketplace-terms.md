@@ -117,10 +117,12 @@ link to show coaches.]
 [Attorney: the relay can take a lower fee on a single payment, and
 Coachatron asks for one only to apply fee credit a coach holds: credit that
 lowers Coachatron's own fee on that coach's client payments, with at least 1
-cent of fee left on each, and is never paid out. Nothing gives a coach fee
-credit yet. A lower or waived rate for one coach as such is still not built:
-without fee credit the fee is one rate for every coach in an environment, set
-on the relay and applied at each charge.]
+cent of fee left on each, and is never paid out. A coach comes to hold it
+under the invite rules (`invite-rules.md`), which are built behind a switch
+that is not set in production.
+A lower or waived rate for one coach as such is still not built: without fee
+credit the fee is one rate for every coach in an environment, set on the
+relay and applied at each charge.]
 
 [Attorney: raising that rate raises it at once for every connected coach,
 including any who never accepted a new version. Accepting a version gates
