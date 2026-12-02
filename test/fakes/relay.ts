@@ -104,6 +104,10 @@ export interface FakeRelay {
   limited: { sms: boolean; email: boolean };
   /** Numbers whose text the fake refuses with a 502, as if the relay were down. Empty by default. */
   failSmsTo: Set<string>;
+  /** Numbers whose text the fake never answers, as a hung relay would. Empty by default. */
+  hangSmsTo: Set<string>;
+  /** When true, /email/send never answers. */
+  hangEmail: boolean;
   /** Numbers whose text the fake refuses the way Twilio does, with this
    * status, code and message. Empty by default. */
   refuseSmsTo: Map<string, { status: number; code: number; message: string }>;
@@ -176,6 +180,7 @@ export async function startFakeRelay(): Promise<FakeRelay> {
   const emails: FakeEmail[] = [];
   const buyLinks: FakeBuyLink[] = [];
   const failSmsTo = new Set<string>();
+  const hangSmsTo = new Set<string>();
   const refuseSmsTo = new Map<string, { status: number; code: number; message: string }>();
   const onboards: FakeOnboard[] = [];
   const sellers = new Map<string, FakeSeller>();
@@ -184,6 +189,7 @@ export async function startFakeRelay(): Promise<FakeRelay> {
   const relay = {
     agreementVersion: 'v1',
     limited: { sms: false, email: false },
+    hangEmail: false,
     strictOnboard: false,
     statusChecks: 0,
     statusDown: false,
@@ -456,6 +462,7 @@ export async function startFakeRelay(): Promise<FakeRelay> {
   app.post('/sms/send', (req, res) => {
     if (!requireApiKey(req, res)) return;
     const to = String(req.body.to);
+    if (hangSmsTo.has(to)) return;
     if (relay.limited.sms) {
       // The relay's sms-caps.js refusal.
       res.status(429).json({ error: true, code: 20429, message: `Too many texts to ${to} in the last hour. Try again later.` });
@@ -494,6 +501,7 @@ export async function startFakeRelay(): Promise<FakeRelay> {
   // The relay's native shape: to, subject, text or html, optional from / fromName.
   app.post('/email/send', (req, res) => {
     if (!requireApiKey(req, res)) return;
+    if (relay.hangEmail) return;
     if (relay.limited.email) {
       res.status(429).json({ error: true, message: 'Too many requests, please try again later.' });
       return;
@@ -523,6 +531,7 @@ export async function startFakeRelay(): Promise<FakeRelay> {
     sms,
     emails,
     failSmsTo,
+    hangSmsTo,
     refuseSmsTo,
     buyLinks,
     onboards,

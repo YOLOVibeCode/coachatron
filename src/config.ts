@@ -84,6 +84,15 @@ export function coachInviteStage(): CoachInviteStage {
   return raw === 'on' || raw === 'credit' ? raw : 'off';
 }
 
+/** One-tap invite by text (SPEC.md §9.6): a coach texts `refer` or
+ * `invite` and gets a link that opens their own Messages. Only while
+ * invite links are on, and only when COACH_INVITE_BY_TEXT is "on". Unset,
+ * those texts are handled as they are today and `/i/:code/send` is not
+ * found. Read at call time so tests can set it. I set no variable. */
+export function coachInviteByTextOn(): boolean {
+  return (process.env.COACH_INVITE_BY_TEXT ?? '').trim().toLowerCase() === 'on' && coachInviteStage() !== 'off';
+}
+
 /** How many sign-ups one coach's link lets in while sign-up is invite-only
  * (COACH_INVITES is set). COACH_INVITE_LIMIT changes it; with 0 no link
  * lets anyone in. Read at call time so tests can set it. */

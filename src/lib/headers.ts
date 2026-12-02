@@ -5,7 +5,7 @@ import { appBaseUrlIsHttps, isProductionSite } from '../config.js';
  * manage link, a start link, an offer, a payments link, a coach's invite
  * link, a sign-in code page, a checkout. Express matches routes whatever
  * the case, so these do too. */
-const PRIVATE_LINK = /^\/(?:booking|start|offer|p|i)\/|^\/signin\/verify(?:\/|$)|^\/c\/[^/]+\/checkout\//i;
+const PRIVATE_LINK = /^\/(?:booking|start|offer|p|i|go)\/|^\/signin\/verify(?:\/|$)|^\/c\/[^/]+\/checkout\//i;
 
 export function isPrivateLinkPath(path: string): boolean {
   return PRIVATE_LINK.test(path);
@@ -15,7 +15,7 @@ export function isPrivateLinkPath(path: string): boolean {
  * line: /booking/<token>/cancel is written as /booking/:token/cancel. */
 export function pathForLog(path: string): string {
   return path
-    .replace(/^(\/(?:booking|start|offer|p|cal|i)\/)[^/]+/i, '$1:token')
+    .replace(/^(\/(?:booking|start|offer|p|cal|i|go)\/)[^/]+/i, '$1:token')
     .replace(/^(\/c\/[^/]+\/checkout\/)[^/]+/i, '$1:token');
 }
 

@@ -162,9 +162,12 @@ A coach can send another coach an invite link. When someone signs up with it:
   in total. With one invited coach, that is about that coach's total. They see
   nothing else about an invited coach's clients, sessions, prices or payments.
 - **What the invited coach sees:** the name of the coach who invited them.
-- **Messages:** Coachatron does not text or email anyone because a coach
-  invited them, and no screen takes another person's phone number or email for
-  an invite.
+- **Messages:** Coachatron does not text or email the invited coach. Behind
+  `COACH_INVITE_BY_TEXT`, a coach can open their own Messages with a
+  pre-written invite; the other person's number is used once to address that
+  message, rides after `#` so the request never carries it to the server, and
+  is masked in logs. The Payments block still takes no other person's number
+  or email.
 - **Choice:** when sign-up is open to everyone, a coach can sign up without the
   invite, and then nothing above is kept.
 
