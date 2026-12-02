@@ -22,7 +22,7 @@ Source of truth: `~/Dev/Noctusoft/noctusoft-relay` (`AGENTS.md`,
 | **SMS out** | `POST /sms/send` (Twilio drop-in at `/2010-04-01/Accounts/:sid/Messages.json`) | Confirmations, reminders, cancels, overflow offers, coach alerts, and the coach's go-live and payments texts |
 | **Inbound SMS** | `inbound.js` `ROUTES`, keyed by phone number → product webhook | Offer replies, and the NL control channel (§4) |
 | **Inbound email** | `ROUTES.email`, keyed by domain, with auto-reply + forward | `reply.coachatron.com` support address |
-| **Connect Hub** | `/connect/:productKey/*`, buy links at `/buy/connect/:productKey/:seller` | Coach onboards a Stripe connected account; parents pay it; we take an app fee |
+| **Connect Hub** | `/connect/:productKey/*`, buy links at `/buy/connect/:productKey/:seller`, hosted checkout pages at `/pay/:checkoutRef` | Coach onboards a Stripe connected account; parents pay it; we take an app fee |
 | **Storage** | `/v1/storage/<bucket>/<key>` (R2) | Not needed in Slice 1 |
 | **Billing (one-store)** | `billing.js`, `POST /order` | Not needed — Coachatron sells on the *coach's* merchant, not ours |
 
@@ -78,10 +78,17 @@ environment's Connect row (`connect_apps`) on `ns`: `coachatron`,
 so changing the row changes the fee for every coach in that environment at
 once, with no deploy, and no connected coach keeps the earlier rate.
 Coachatron's buy links carry no fee, and the relay gives a public buy link the
-row's rate. It takes another rate (`feeBps`, up to `app_fee_bps_max`) only on
-an authenticated checkout call, which Coachatron does not make. So a per-coach
-rate (a zero-rated pilot coach, or holding connected coaches at their rate
-when the default rises) needs a relay change first. `coach.fee_bps` in
+row's rate. Its authenticated charge route takes another rate for one
+checkout (`feeBps`, from 0 up to the row's ceiling, `app_fee_bps_max`; above
+it the route answers 400 `FEE_EXCEEDS_CEILING`), and Coachatron calls that
+route to apply fee credit a coach holds (§2.2). So a lower fee on one payment
+needs no relay change. A per-coach rate as such (a zero-rated pilot coach,
+or holding connected coaches at their rate when the default rises) is not
+built: nothing in Coachatron sets one, and every checkout without fee credit
+takes the row's rate. The app works a lower fee out from the standard rate
+it has in code (`APP_FEE_BPS`, 500), so the two must be changed together:
+set `COACH_INVITE_LINKS` back to `on` before a row's `app_fee_bps` changes,
+and change `APP_FEE_BPS` in the same release. `coach.fee_bps` in
 Coachatron's schema is not sent to the relay, and `appFeeBps` in the manifest
 records the same number as the rows. The live manifest entry still carries a
 leftover `squareEnv` field; nothing reads it for payments.
@@ -105,7 +112,8 @@ What Coachatron calls today:
 | Onboard | `POST …/onboard` → signed relay link → Stripe's hosted form (identity, bank) → back to `/app/money?seller=connected\|pending\|failed` | "Connect payments"; once connected, "Update payout details" opens the same form. A coach who only texts reaches Money from the payments link in their go-live text (§2.2) |
 | Status | `GET /connect/:product/recipients/:seller` | Charges and payouts enabled, accepted agreement version; whether charges work is saved in `coach_payments` (§2.2) |
 | Pay | Signed buy link `GET /buy/connect/:product/:seller?…&sig=` → Stripe's hosted checkout, with the platform fee | Checkout (screen 10, reached by its token): drop-in, package, or one-time pack, each one charge, offered only while the coach's charges work |
-| Hear back | Event v1 `marketplace.purchase.paid` at `/webhooks/store`; `seller.updated` and `seller.disconnected` for the coach's account | Records the event once, checks it, then books the held spot and grants package or pack credits, or keeps the payment for the coach (§2.2) |
+| Pay at a lower fee | `POST …/recipients/:seller/charge` with `{ userId, email, returnUrl, idempotencyKey, amountCents, description, feeBps }` and `X-Store-Mode` → `{ checkoutRef, orderRef, mode, amountCents, feeCents, … }`; the buyer pays at `/pay/:checkoutRef`, which opens the same hosted checkout | The same checkout step, when the coach holds fee credit; in any doubt the signed buy link (§2.2) |
+| Hear back | Event v1 `marketplace.purchase.paid` at `/webhooks/store`; `seller.updated` and `seller.disconnected` for the coach's account; `marketplace.checkout.expired` for a hosted checkout nobody paid | Records the event once, checks it, then books the held spot and grants package or pack credits, or keeps the payment for the coach, and records the fee taken; an expired checkout frees the fee credit reserved for it (§2.2) |
 | Refund | `POST …/recipients/:seller/refunds` with `{ paymentRef, idempotencyKey }` (no amount: the whole payment); the platform fee is returned with it | **Refund** on Session detail and Money, after a confirmation; one key per payment and try (§2.2) |
 | Hear back on refunds and disputes | `marketplace.purchase.refunded`, `marketplace.purchase.refund_failed`, `marketplace.purchase.disputed`, `marketplace.purchase.dispute_won`, `marketplace.purchase.dispute_lost` | Each recorded once; a refund's effects applied once; failures and disputes shown on Money (§2.2) |
 
@@ -123,7 +131,9 @@ How the relay sets up each coach (`stripe/adapter.js`, `beginOnboarding`):
 - **Terms first.** The relay will not start onboarding (428
   `AGREEMENT_REQUIRED` / `AGREEMENT_STALE`) until the coach has accepted the
   Connect app's current agreement version.
-- **Fee from the Connect row:** 500 bps (§1.1). The app never sends it.
+- **Fee from the Connect row:** 500 bps (§1.1). A signed buy link carries no
+  fee. The app names one only to ask for a lower fee on a single checkout,
+  through the charge route (§2.2).
 
 Built in the relay, not used by Coachatron yet:
 
@@ -196,8 +206,9 @@ SPEC.md §8.1.
 - **Several children** *(2026-11-04, SPEC.md §9.5)*. One booking pass holds a
   spot per child (`booking.pass_id`), paid for through the first booking's
   checkout. The Connect buy link (`signConnectBuyLink`, the relay's
-  `sellerBuy`) carries one open amount and no quantity, so the drop-in link
-  is the price times the children, and the paid event must match that total.
+  `sellerBuy`) carries one open amount and no quantity, as the charge route
+  does, so the drop-in checkout is the price times the children, and the
+  paid event must match that total.
   A package or pack is offered only when it covers every child.
 - **Waitlist spots** *(2026-11-04, SPEC.md §7.3)*. A spot that opens goes to
   the waitlist in order: a held booking with its checkout link, sent by text
@@ -213,7 +224,11 @@ SPEC.md §8.1.
 - **Checkout** is reached by `booking.checkout_token`, never the booking's
   serial id. Session credits are used only once the booking's phone is
   proven (`booking.phone_verified_at`): a code texted to it at checkout, or
-  arriving from a manage link that was proven the same way.
+  arriving from a manage link that was proven the same way. A parent who
+  picks a way to pay is sent to the signed buy link, or, when the coach
+  holds fee credit, to the relay's page for a checkout with a lower fee
+  (below). Both carry the same buyer ref, email, description and return
+  address.
 - **Payment checks.** Every paid event is claimed in `store_event` before it
   is handled, so a redelivery or a restart never handles it twice; while
   another delivery is handling it, the app answers with an error so the relay
@@ -228,6 +243,210 @@ SPEC.md §8.1.
   while the parent was paying becomes credit with the coach instead, the
   parent is told by text or email, and Money lists it with whether they were
   told.
+- **A lower fee at checkout** *(2026-11-30, SPEC.md §9.6;
+  `src/domain/feeCredit.ts`, migration 0047)*. A coach can hold fee credit
+  (`fee_credit`, a ledger). It is not money and is never paid out: it only
+  lowers Coachatron's own fee on payments made to that coach. A coach comes
+  to hold it from payments made to coaches they invited, and an invited
+  coach gets some of their own (the next item). With no rows the app
+  behaves as before.
+  - **When.** Only while `COACH_INVITE_LINKS` is `credit`, only for a coach
+    who has something to use, and only for a coach whose payment account
+    the relay has reported as a test or a live one
+    (`coach_payments.test_mode`); in production only a live one. The call
+    names that mode in `X-Store-Mode`, so it repeats what the relay chooses
+    by itself for a signed buy link and never picks a mode of its own: a
+    public buy link is live unless the product's row is pinned to test, and
+    a ref the relay issued in one mode does not resolve in the other.
+    Everything else, and every case of doubt below, is the signed buy link
+    at the standard fee: the lower fee can never keep a parent from paying,
+    and the checkout step's error page is never shown because of it.
+    Operators: set `COACH_INVITE_LINKS` back to `on` (or unset it) before
+    rolling the service back to a build from before this change, because an
+    older build books a payment made through a lower-fee checkout but does
+    not mark its reservation spent, so that fee credit would count again
+    once the reservation lapses (a checkout already open when the switch is
+    set back can still be paid for up to 24 hours).
+  - **The plan**, in whole cents: the standard fee is
+    `floor(amount × 500 / 10000)`; the fee aimed at is that less what the
+    coach can use, and never under 1 cent; the rate asked for is the lowest
+    whole number of basis points whose fee, rounded down as the relay rounds
+    it, is at least that. On $35.00 with 60 cents to use: 329 basis points,
+    a fee of $1.15, 60 cents used. Above $100 one basis point is more than a
+    cent, so a small credit cannot lower some amounts, and then nothing is
+    asked for.
+  - **Reserve, then ask.** The cents are reserved in `fee_checkout` (status
+    `held`, for 30 hours: Stripe keeps a hosted checkout open for 24) in one
+    transaction under a per-coach advisory lock, so two parents at once
+    cannot both reserve the same cents. A checkout waits at most 3 seconds
+    for that lock, and for each lock its insert needs on the rows of the
+    coach and the booking it names. Then, outside any transaction, the
+    relay's charge route is called once, with a random idempotency key. The
+    waits for those locks and the relay call share one limit of 8 seconds:
+    the insert as a whole is cut off at what is left of it, however many
+    locks it waits for, the call gets what is left after that, and with
+    under 1.5 seconds left the relay is not asked (a row already reserved
+    is then `void`, since no checkout can exist for it). A database that is
+    slow for another reason, or has no free connection, is not cut short by
+    this, as it is not for a parent paying through the signed buy link
+    either.
+  - **Limits on new checkouts.** One booking gets at most 3 such rows,
+    whatever became of them. One client address starts at most 10 an hour
+    and 30 a day (`FEE_CHECKOUT_LIMITS`) and, counted first, 2 a UTC day
+    for one coach (`FEE_CHECKOUT_COACH_LIMITS`), a rate reading included.
+    So a booking gets its third only when it is paid for from more than
+    one address or on more than one UTC day. A second tap on the same
+    purchase goes back to its checkout and is counted by none of these.
+    Past any of them the parent pays through the signed buy link at the
+    standard fee, and the coach's fee credit stays for later payments.
+  - **What the rule for one address and one coach bounds.** Each booking
+    form is a new booking, so without the rule one address could reserve
+    all of a coach's fee credit with a few taps. With it one address makes
+    at most two new reservations a UTC day for one coach. A reservation
+    stands up to 30 hours and the count starts again at midnight UTC, so
+    four of one address's can stand at once, and six for up to six hours
+    after midnight UTC. A family's third purchase from one address for one
+    coach in a day pays the standard fee. It is a bound, not a wall.
+    Accepted, and unchanged by any rule of this kind: a visitor who starts
+    checkouts and does not pay can keep some of a coach's fee credit
+    reserved; one purchase whose standard fee is more than the coach has
+    takes all of it, to within the rounding of the plan above, for up to
+    30 hours; a visitor with many addresses is held back no more than by
+    any other per-address limit in the app; and a visitor can tell that a
+    coach has fee credit to use. Nothing is lost by any of it: a
+    reservation lapses, and fee credit has no end date.
+  - **The answer is checked** before the parent is sent on: the checkout
+    ref has the relay's shape (`ns_chk_` and 8 to 64 lower-case letters and
+    digits; the relay's are 31 characters in all), the amount is the one
+    asked for, test or live matches the coach's payment account, and the
+    fee is exactly the plan's. The parent is then sent to `STORE_BASE_URL`
+    (read without its trailing slashes, as for a signed buy link) +
+    `/pay/<checkoutRef>`, built from the ref; the `url` in the answer is
+    not used. A second tap on the same purchase within 23 hours goes back
+    to the same checkout with no relay call, once that checkout has been
+    answered and checked; another way to pay is another purchase. A tap
+    made while the first relay call is still running finds no checkout to
+    go back to and is a new checkout like any other, counted by the limits
+    above: it gets one of its own when something is left to use and none of
+    those limits is reached, and the signed buy link otherwise.
+  - **When it fails.** A 400 or 422 means no checkout exists, and the
+    reservation ends at once (`void`). After anything else (no answer in
+    time, a network error, any other status, an answer that fails a check) a
+    checkout may exist, so the reservation stays until it lapses and is
+    never offered to a parent. Either way the parent pays through the signed
+    buy link.
+  - **The rate guard.** The plan assumes the relay's default is still 500.
+    That is confirmed by a reading: a checkout of $20 or more asked for
+    without `feeBps`, whose answered fee is the row's rate at work. A lower
+    fee is asked for only while the newest reading, from any coach, is under
+    30 days old and equals `floor(amount × 500 / 10000)`. With none, the
+    next checkout of $20 or more for a coach with fee credit is the reading
+    and reserves nothing. A reading that disagrees pauses the lower fee and
+    raises an alert, and one checkout a day is a new reading until one
+    agrees.
+  - **What a coach can use** is one query, stored nowhere: `fee_credit`
+    rows usable by now whose payment is not `refunded`, less `use_cents` of
+    rows that are `held` and not lapsed, or `spent` on a payment that is not
+    `refunded`. A refund that is `requested`, `pending` or `failed` changes
+    nothing. In production an `invite` row counts only when it came from
+    live money.
+  - **Paid events.** Every paid event records the fee taken
+    (`payment_fee`), with the switch set or not, right after the booking is
+    looked up: the fee the relay answered when `refs.checkoutId` (or
+    `refs.orderId`) matches a `fee_checkout` row, which is then `spent`
+    whatever state it was in, and otherwise the standard rate's fee.
+    `money.feeCents` is never read: the relay sends none. An event that
+    names no checkout, for a booking that has one with a lower fee, is
+    recorded as `unknown` and alerted. Recording never throws and never
+    stops a booking; the event's refs are kept on `payment_receipt`, and
+    the tick writes a record that is missing, for up to 7 days.
+  - **Expired checkouts.** `marketplace.checkout.expired` ends the
+    reservation at once. A `spent` row is left alone.
+  - **Alerts**, each at most once in ten minutes, with no name, contact,
+    link or buyer ref: `fee_rate_mismatch` (the two fees and the amount),
+    `fee_checkout_refused` (the HTTP status and the relay's code when it
+    refused; nothing when it could not be reached or its answer could not
+    be used; a relay that was only slow raises none),
+    `fee_checkout_unmatched` and `fee_settle_failed`. A code is passed on,
+    to the alert and to the log, only when it is shaped as the relay writes
+    its codes: capital letters, digits and underscores, starting with a
+    letter. Any other text in its place is dropped whole. An answer that is
+    not JSON is not quoted either: its log line names the kind of error and
+    nothing of the answer.
+- **Fee credit from invited coaches** *(2026-11-30, SPEC.md §9.6;
+  `src/domain/inviteCredit.ts`, migration 0048)*. Only while
+  `COACH_INVITE_LINKS` is `credit`. With the switch unset or `on` none of
+  this runs: a paid event writes its fee record with the statement it used
+  before, and a sign-up writes what it wrote before.
+  - **How it is given.** `settlePaidFee` writes the payment's fee record
+    and, in the same transaction, one `fee_credit` row for the coach who
+    invited the coach who was paid: source `invite`, `source_coach_id` the
+    paid coach, the payment's ref, the fee taken, `rate_bps` 2000,
+    `amount_cents` `floor(fee × 2000 / 10000)`, `live` as the payment was,
+    and `usable_at` the payment's time plus 7 days. One statement finds the
+    inviting coach from the paid coach's own `coach_inviter` row and writes
+    the row; nobody else is looked up, and `level` is 1 on every row.
+  - **Decided once.** Only the call that first inserts the payment's
+    `payment_fee` row decides (the insert answers whether it was new). A
+    second event for the payment, a redelivery, the update that fills in an
+    `unknown` fee, and a later change of the switch decide nothing:
+    `credit_decided_at` is when it was settled. The transaction waits at
+    most 3 seconds for a lock. If it fails, neither row exists, the alert
+    `fee_settle_failed` is raised, the booking is unaffected, and the tick's
+    repair settles the payment later exactly as its event would have, once.
+    The repair reads the switch when it writes the record, since no column
+    keeps what the switch said when the event arrived: a record that could
+    not be written while the switch was not `credit` is settled by what the
+    switch says when the tick reaches it.
+  - **When a payment gives it.** All of: the switch is `credit`; the fee is
+    known (`fee_source` `checkout` or `rate`); the event named the payment
+    by a payment ref of its own (`from_payment_id`), which is how a refund
+    names it; the paid coach's `coach_inviter` row has `notice_at` set and
+    `ended_at` null; the inviting coach's `coach_invite.rules_version` is
+    `v1`, whether their link is on or off; the payment was made (`paid_at`)
+    no earlier than that `notice_at` and that row's `rules_at`, so one made
+    before the paid coach said OK, or before the inviting coach accepted
+    the rules, gives nothing however late its event arrives; and, in
+    production, the payment was live money. An amount that rounds down to 0
+    writes no row.
+  - **Refunds** write nothing: what a coach can use (above) leaves out a
+    row whose payment is `refunded`.
+  - **Telling the invited coach.** A link is read with how many coaches
+    count for its coach (`notice_at` set, `ended_at` null). The forms show
+    the long notice while fewer than 25 count, else a short one about the
+    $10 alone. Each form that can create the account carries a hidden
+    field, `invite_notice`: the notice's version and the first 16 hex
+    characters of an HMAC-SHA256 over that version and the link's code. The
+    key is derived from `SESSION_SECRET` for this use only; with the secret
+    unset or under 32 characters it is a key of the process's own, and a
+    form drawn before a restart then counts as having shown nothing. On the
+    post the server works the field out again from the `cx_invite` cookie,
+    so one made for another link, or by anyone but the server, counts as no
+    notice shown. `createCoach`
+    then writes, in the transaction and under the lock it already takes
+    for the inviting coach: `notice_version` `v1` and `notice_at` when the
+    long notice was shown and fewer than 25 count; `v1-nofee` and no
+    `notice_at` when 25 count or the short notice was shown; nothing when
+    the form showed no notice. In the first two cases it also writes one
+    `fee_credit` row for the new coach: source `welcome`, 1000 cents,
+    usable at once, `live` null. A unique index keeps it to one per coach.
+  - **The card.** `POST /app/payments/invite-notice` (`answer` `ok` or
+    `no`) acts on the signed-in coach's own row, only while it is
+    unanswered. `ok` does what a sign-up that showed the long notice does,
+    under the same lock. `no` sets `ended_at`.
+  - **The rules.** `coach_invite.rules_version` is `v1` once the coach has
+    accepted the five rules, and `rules_at` says when they first did. Each
+    form of the block that lists the five rules carries a hidden field,
+    `rules`: the version and a signature over it and the coach's id, made
+    as `invite_notice` is. "Get your invite link", "Get a new link" and
+    "Show my invite link" (`POST /app/payments/invite`, `action=rules`)
+    record `v1` only when the form that was sent carries that field and the
+    switch is `credit`. Otherwise they record `links-1`, so a form drawn
+    under the four rules and sent later records the four, and the block
+    then lists the five to read before the link shows. The card that asks
+    before a new link lists the five for a coach who has not accepted them.
+    `rules_at` is written only when the version on the row changes, so a
+    new link does not move it. No statement replaces `v1` with `links-1`.
 - **Confirmations.** A booked parent gets one confirmation with the manage
   link: a text when they ticked the texts box, an email when they gave an
   address. The page they return to after paying shows the link as well.
@@ -520,7 +739,7 @@ A busy month — eight sessions a week, six athletes, a confirmation and a
 reminder each, plus overflow and the coach texting — is on the order of
 **600–1,200 segments, about $8–$16.** At 5%, a coach covers $16 of texts once
 they book about $320. The $49 plan covers that same month with room left. A
-zero-rated pilot (which needs a per-coach rate in the relay first, §1.1) would
+zero-rated pilot (which needs a per-coach rate, not built, §1.1) would
 cost us the texts and nothing else, which at this volume is a few dollars.
 
 What can outrun the fee is a loop, a broadcast storm, or a number Twilio

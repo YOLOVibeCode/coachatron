@@ -1,4 +1,5 @@
 import express from 'express';
+import { randomBytes } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import { listenLoopback } from '../helpers/listen.js';
 
@@ -40,6 +41,11 @@ export interface FakeSeller {
   payoutsEnabled?: boolean;
   /** The account's mode as the relay reports it; defaults to the relay's sellerMode. */
   mode?: 'test' | 'live';
+  /** The modes the seller has a payment account in, when not both. The
+   * relay keeps a seller's account per mode, and refuses a charge asked for
+   * in a mode the seller has no account in as it refuses a seller who has
+   * not connected (connect/seller-row.js context). */
+  accountModes?: Array<'test' | 'live'>;
 }
 
 export interface FakeOnboard {
@@ -61,6 +67,34 @@ export interface FakeRefund {
   refundRef: string;
   status: string;
 }
+
+/** One call to the seller charge route, as the app made it. */
+export interface FakeCharge {
+  product: string;
+  sellerKey: string;
+  /** The X-Store-Mode header the app sent, if any. */
+  modeHeader: string | null;
+  userId: string;
+  email: string;
+  returnUrl: string;
+  idempotencyKey: string;
+  amountCents: number;
+  description: string | null;
+  /** Undefined when the app asked for no fee of its own. */
+  feeBps: number | undefined;
+  /** What the fake answered: the checkout it made, or the refusal. */
+  status: number;
+  code: string | null;
+  checkoutRef: string | null;
+  orderRef: string | null;
+  mode: 'test' | 'live' | null;
+  feeCents: number | null;
+  /** The same idempotency key and body as an earlier call: the same answer again. */
+  replay: boolean;
+}
+
+/** What the seller charge route answers on success (the relay's view). */
+export type FakeChargeView = Record<string, unknown>;
 
 export interface FakeRelay {
   url: string;
@@ -97,6 +131,27 @@ export interface FakeRelay {
   refundStatus: 'succeeded' | 'pending' | 'failed';
   /** When set, the refund route answers with this error instead. */
   refundError: { status: number; code: string } | null;
+  /** Every call to the seller charge route, in order, refused ones included. */
+  charges: FakeCharge[];
+  /** The fee the charge route takes when the app asks for none, in basis points: 500 by default. */
+  feeDefaultBps: number;
+  /** The highest feeBps the charge route takes: 500 by default. */
+  feeCeilingBps: number;
+  /** When true, the product's row is pinned to test mode: the charge route
+   * then makes a test checkout whatever X-Store-Mode header the call sent
+   * (store/provider/registry.js modeForRow). False by default: the header
+   * decides, and a call without one is live. */
+  testPinned: boolean;
+  /** The next call to the charge route only: answer this error, answer 200
+   * with this text as the whole body (`text`: not JSON, which the relay
+   * never sends, and no checkout is made), or never answer ('hang', until
+   * the app gives up or the fake closes). */
+  chargeNext: { status: number; code: string } | { text: string } | 'hang' | null;
+  /** The next successful call to the charge route only: change the answer
+   * before it is sent. The checkout the fake made is unchanged. */
+  chargeTamper: ((view: FakeChargeView) => FakeChargeView) | null;
+  /** Checkout refs opened at GET /pay/:ref, in order. */
+  payVisits: string[];
   seller(product: string, sellerKey: string): FakeSeller | undefined;
   /** What the provider's onboarding does once the coach finishes it. */
   enableCharges(product: string, sellerKey: string): void;
@@ -142,8 +197,19 @@ export async function startFakeRelay(): Promise<FakeRelay> {
     refundCalls: 0,
     refundStatus: 'succeeded' as 'succeeded' | 'pending' | 'failed',
     refundError: null as { status: number; code: string } | null,
+    feeDefaultBps: 500,
+    feeCeilingBps: 500,
+    testPinned: false,
+    chargeNext: null as { status: number; code: string } | { text: string } | 'hang' | null,
+    chargeTamper: null as ((view: FakeChargeView) => FakeChargeView) | null,
   };
   const refunds: FakeRefund[] = [];
+  const charges: FakeCharge[] = [];
+  const payVisits: string[] = [];
+  /** The checkouts the charge route made: by idempotency key, with the body
+   * it was made for, and by checkout ref, with where its page sends the buyer. */
+  const checkoutsByKey = new Map<string, { body: string; view: FakeChargeView }>();
+  const checkoutReturn = new Map<string, string>();
 
   const seller = '/connect/:product/recipients/:sellerKey';
 
@@ -245,6 +311,143 @@ export async function startFakeRelay(): Promise<FakeRelay> {
     res.json({ refundRef: refund.refundRef, paymentRef, status: refund.status, amountCents: refund.amountCents });
   });
 
+  // The relay's authenticated charge route for one seller (connect/v1-routes.js
+  // sellerCharge, store/routes.js orderCheckout, store/marketplace.js): a
+  // hosted checkout of one amount. The fee is the product's default unless
+  // the call asks for another, up to the ceiling, and is rounded down. The
+  // checkout is made in the mode of the call (the X-Store-Mode header, else
+  // live; always test on a row pinned to test), on the seller's account in
+  // that mode.
+  app.post(`${seller}/charge`, (req, res) => {
+    if (!requireApiKey(req, res)) return;
+    const { product, sellerKey } = req.params;
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const modeHeader = req.header('x-store-mode') ?? null;
+    const call: FakeCharge = {
+      product,
+      sellerKey,
+      modeHeader,
+      userId: String(body.userId ?? ''),
+      email: String(body.email ?? ''),
+      returnUrl: String(body.returnUrl ?? ''),
+      idempotencyKey: String(body.idempotencyKey ?? ''),
+      amountCents: typeof body.amountCents === 'number' ? body.amountCents : Number.NaN,
+      description: typeof body.description === 'string' ? body.description : null,
+      feeBps: typeof body.feeBps === 'number' ? body.feeBps : undefined,
+      status: 200,
+      code: null,
+      checkoutRef: null,
+      orderRef: null,
+      mode: null,
+      feeCents: null,
+      replay: false,
+    };
+    charges.push(call);
+    const refuse = (status: number, code: string, error: string) => {
+      call.status = status;
+      call.code = code;
+      res.status(status).json({ error, code });
+    };
+    const next = relay.chargeNext;
+    relay.chargeNext = null;
+    if (next === 'hang') {
+      // No answer: the app's own timeout ends the wait.
+      call.status = 0;
+      return;
+    }
+    if (next && 'text' in next) {
+      // A 200 whose body is not JSON. No checkout is made.
+      res.status(200).type('text/plain').send(next.text);
+      return;
+    }
+    if (next) {
+      refuse(next.status, next.code, 'refused by the fake relay');
+      return;
+    }
+    const s = sellers.get(id(product, sellerKey));
+    if (!s) {
+      refuse(404, 'RECIPIENT_NOT_FOUND', `no recipient: ${sellerKey}`);
+      return;
+    }
+    const normalized = (modeHeader ?? '').trim().toLowerCase();
+    if (normalized && normalized !== 'test' && normalized !== 'live') {
+      refuse(422, 'INVALID_REQUEST', 'X-Store-Mode must be test or live.');
+      return;
+    }
+    const missing = ['userId', 'email', 'returnUrl', 'idempotencyKey', 'amountCents'].filter((f) => body[f] == null || body[f] === '');
+    if (missing.length > 0) {
+      refuse(422, 'INVALID_REQUEST', `${missing.join(', ')} ${missing.length > 1 ? 'are' : 'is'} required.`);
+      return;
+    }
+    const amountCents = body.amountCents;
+    if (typeof amountCents !== 'number' || !Number.isInteger(amountCents) || amountCents < 50 || amountCents > 1000000) {
+      refuse(422, 'INVALID_REQUEST', 'amountCents must be a whole number from 50 to 1000000.');
+      return;
+    }
+    const feeBps = body.feeBps ?? null;
+    if (feeBps !== null && (typeof feeBps !== 'number' || !Number.isInteger(feeBps) || feeBps < 0 || feeBps > 10000)) {
+      refuse(422, 'INVALID_REQUEST', 'feeBps must be a whole number from 0 to 10000.');
+      return;
+    }
+    if (typeof feeBps === 'number' && feeBps > relay.feeCeilingBps) {
+      refuse(400, 'FEE_EXCEEDS_CEILING', `feeBps ${feeBps} is above this product's ceiling of ${relay.feeCeilingBps}.`);
+      return;
+    }
+    // A row pinned to test is always test; otherwise the header, else live.
+    const mode: 'test' | 'live' = relay.testPinned || normalized === 'test' ? 'test' : 'live';
+    if (!s.chargesEnabled || (s.accountModes && !s.accountModes.includes(mode))) {
+      refuse(409, 'SELLER_NOT_CONNECTED', 'This seller has not finished connecting a payment account.');
+      return;
+    }
+    const key = `${product}/${sellerKey}/${mode}/${String(body.idempotencyKey)}`;
+    const asked = JSON.stringify(body);
+    const before = checkoutsByKey.get(key);
+    if (before && before.body !== asked) {
+      refuse(409, 'IDEMPOTENCY_CONFLICT', 'This idempotency key was already used for a different request.');
+      return;
+    }
+    let view = before?.view;
+    if (!view) {
+      const checkoutRef = `ns_chk_${randomBytes(12).toString('hex')}`;
+      view = {
+        url: `${base}/pay/${checkoutRef}`,
+        checkoutRef,
+        orderRef: `ns_ord_${randomBytes(12).toString('hex')}`,
+        mode,
+        subtotalCents: amountCents,
+        discount: null,
+        amountCents,
+        currency: typeof body.currency === 'string' ? body.currency.toUpperCase() : 'USD',
+        tax: 'none',
+        lines: [{ key: 'charge', code: `NOCTU-${product.toUpperCase()}-CHARGE`, name: String(body.description ?? '').slice(0, 120), quantity: 1, priceCents: amountCents }],
+        feeCents: Math.floor((amountCents * (typeof feeBps === 'number' ? feeBps : relay.feeDefaultBps)) / 10000),
+      };
+      checkoutsByKey.set(key, { body: asked, view });
+      checkoutReturn.set(checkoutRef, String(body.returnUrl));
+    }
+    call.replay = Boolean(before);
+    call.checkoutRef = String(view.checkoutRef);
+    call.orderRef = String(view.orderRef);
+    call.mode = mode;
+    call.feeCents = Number(view.feeCents);
+    const tamper = relay.chargeTamper;
+    relay.chargeTamper = null;
+    res.json(tamper ? tamper({ ...view }) : view);
+  });
+
+  // The relay's own page for a checkout it made: it sends the buyer on to
+  // the provider's hosted page. Here that page is skipped, as for a buy
+  // link below, and the buyer lands back where the checkout returns them.
+  app.get('/pay/:ref', (req, res) => {
+    const back = checkoutReturn.get(String(req.params.ref));
+    if (!back) {
+      res.status(404).json({ error: 'This checkout link is not valid.', code: 'NOT_FOUND' });
+      return;
+    }
+    payVisits.push(String(req.params.ref));
+    res.redirect(303, back);
+  });
+
   app.get('/buy/connect/:product/:seller', (req, res) => {
     buyLinks.push({
       product: String(req.params.product),
@@ -333,6 +536,8 @@ export async function startFakeRelay(): Promise<FakeRelay> {
     buyLinks,
     onboards,
     refunds,
+    charges,
+    payVisits,
     seller: (product: string, sellerKey: string) => sellers.get(id(product, sellerKey)),
     enableCharges: (product: string, sellerKey: string) => {
       const s = sellers.get(id(product, sellerKey)) ?? { product, sellerKey, agreementVersion: relay.agreementVersion, chargesEnabled: false };

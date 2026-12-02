@@ -12,6 +12,7 @@ import {
   recordInviter,
   signupAllowed,
 } from './invites.js';
+import { tellAtSignUp, type NoticeShown } from './inviteCredit.js';
 
 export const OTP_TTL_MINUTES = 10;
 const SESSION_TTL_DAYS = 30;
@@ -379,8 +380,10 @@ export interface NewCoachInput {
   /** The coach whose invite link this person opened before signing up
    * (SPEC.md §9.6), if any. Who invited whom is recorded with the account,
    * and while sign-up is invite-only the link lets in a person who is not
-   * on the list, up to the link's limit. */
-  invite?: { inviterId: number } | null;
+   * on the list, up to the link's limit. `shown` is the notice the form
+   * that made the account showed for that link, if it showed one: only a
+   * person who was shown one is recorded as told (inviteCredit.ts). */
+  invite?: { inviterId: number; shown?: NoticeShown | null } | null;
 }
 
 /** Makes a coach's account. While sign-up is invite-only, a person whose
@@ -389,7 +392,7 @@ export interface NewCoachInput {
  * someone in. Only a phone or an email the person has proved puts them on
  * the list: every caller passes a phone that a code or a text has proved,
  * and the email counts only when it was proved too (`emailVerified`). */
-export async function createCoach(db: DbClient, input: NewCoachInput): Promise<CoachRow> {
+export async function createCoach(db: DbClient, input: NewCoachInput, now: Date = new Date()): Promise<CoachRow> {
   const email = normalizeEmail(input.email) ?? '';
   if (!input.phone && !email) throw new Error('a coach needs a phone or an email');
   // Saved with the account as email_verified, and what decides below
@@ -417,6 +420,12 @@ export async function createCoach(db: DbClient, input: NewCoachInput): Promise<C
     }
     const made = await insertCoach(tx, input, email, emailProved);
     await recordInviter(tx, made.id, invite.inviterId, openedGate);
+    // What the sign-up form told them, and the welcome, in this same
+    // transaction and under the same lock: two sign-ups at once cannot both
+    // take the last place that counts for the inviting coach. Nothing is
+    // written here while an invite changes no fee, or for a form that
+    // showed no notice: that coach is asked later, on Payments.
+    if (invite.shown) await tellAtSignUp(tx, made.id, invite.inviterId, invite.shown, now);
     return made;
   });
   // The inviting coach's id and a count: never a name, phone, email or link.

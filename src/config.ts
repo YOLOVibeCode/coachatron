@@ -69,10 +69,16 @@ function envCount(name: string, fallback: number): number {
   return raw !== '' && Number.isInteger(n) && n >= 0 ? n : fallback;
 }
 
-/** Coach invite links (SPEC.md §9.6), from COACH_INVITE_LINKS: unset, blank
- * or any other value is 'off' (no link works and no coach sees the block),
- * "on" turns the links on, and "credit" is reserved for a later change and
- * behaves like "on" for now. Read at call time so tests can set it. */
+/** Coach invite links and the lower fee (SPEC.md §9.6), from
+ * COACH_INVITE_LINKS: unset, blank or any other value is 'off' (no link
+ * works and no coach sees the block), "on" turns the links on, and "credit"
+ * also lets an invite lower a fee: a payment to an invited coach gives the
+ * coach who invited them fee credit, an invited coach gets some of their
+ * own (src/domain/inviteCredit.ts), and a checkout takes a lower fee for a
+ * coach who holds fee credit (src/domain/feeCredit.ts). With "on" an invite
+ * changes no fee. Only new fee credit and new reservations look at
+ * "credit": recording a payment's fee and reading what was recorded do
+ * not. Read at call time so tests can set it. */
 export type CoachInviteStage = 'off' | 'on' | 'credit';
 
 export function coachInviteStage(): CoachInviteStage {
@@ -97,8 +103,30 @@ export function coachInviteLimit(): number {
 }
 
 /** The version of the invite rules a coach reads above "Get your invite
- * link", recorded on their link when they get or replace it. */
+ * link" while an invite changes no fee (COACH_INVITE_LINKS is "on"): four
+ * rules. Recorded on their link when they get or replace it. */
 export const INVITE_LINK_RULES_VERSION = 'links-1';
+/** The version of the invite rules once an invite can lower a fee
+ * (COACH_INVITE_LINKS is "credit"): five rules, and the version in the
+ * title of docs/legal/invite-rules.md. No payment gives fee credit to a
+ * coach who has not accepted it. */
+export const INVITE_RULES_VERSION = 'v1';
+/** The notice that tells an invited coach, before anything counts, that
+ * their client payments lower the fee of the coach who invited them. */
+export const INVITE_NOTICE_VERSION = 'v1';
+/** The notice for an invited coach who was told only about their own fee,
+ * because the coach who invited them already had as many coaches counting
+ * as may count. A coach told this way never counts. */
+export const INVITE_NOTICE_OWN_FEE_VERSION = 'v1-nofee';
+/** The share of the fee Coachatron took from a payment to an invited coach
+ * that becomes fee credit for the coach who invited them, in basis points. */
+export const INVITE_CREDIT_BPS = 2000;
+/** How many days after the payment that fee credit can first be used. */
+export const INVITE_CREDIT_WAIT_DAYS = 7;
+/** What comes off Coachatron's own fee for a coach who was invited, in cents. */
+export const INVITE_WELCOME_CENTS = 1000;
+/** How many invited coaches count for one inviting coach at one time. */
+export const INVITE_COUNTED_MAX = 25;
 
 /** Sign-in codes per phone or email address in 24 hours. */
 export const OTP_DAILY_MAX_PER_CONTACT = 5;

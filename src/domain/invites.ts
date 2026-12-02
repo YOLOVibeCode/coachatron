@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import type { DbClient } from '../db/client.js';
-import { coachInviteLimit, coachInviteStage, INVITE_LINK_RULES_VERSION } from '../config.js';
+import { coachInviteLimit, coachInviteStage, INVITE_COUNTED_MAX, INVITE_LINK_RULES_VERSION, INVITE_RULES_VERSION } from '../config.js';
 import { parseCookies } from '../lib/cookies.js';
 import { contactValue, normalizeEmail, parseContact, type Contact } from './auth.js';
 import { normalizePhone } from './auth.js';
@@ -108,36 +108,85 @@ export async function getInviteCode(db: DbClient, coachId: number): Promise<stri
   return result.rows[0]?.code ?? null;
 }
 
+/** The coach's link as the block needs it once an invite can lower a fee:
+ * its code, or null while they have none, and whether the coach has
+ * accepted the five rules (INVITE_RULES_VERSION). */
+export async function getInviteLink(db: DbClient, coachId: number): Promise<{ code: string | null; rulesAccepted: boolean }> {
+  const result = await db.query<{ code: string | null; rules_version: string }>(
+    'select code, rules_version from coach_invite where coach_id = $1',
+    [coachId],
+  );
+  const row = result.rows[0];
+  return { code: row?.code ?? null, rulesAccepted: row?.rules_version === INVITE_RULES_VERSION };
+}
+
+/** The rules to record when a coach sends a form of the block: the five
+ * when that form showed them (`fiveRulesShown`) and an invite can lower a
+ * fee, else the four. It is what the form showed that counts, not what the
+ * switch says when the form is sent: a form drawn while an invite changed
+ * no fee showed four rules, and records four. */
+function rulesToRecord(fiveRulesShown: boolean): string {
+  return fiveRulesShown && coachInviteStage() === 'credit' ? INVITE_RULES_VERSION : INVITE_LINK_RULES_VERSION;
+}
+
+/** Whether the rules a coach accepts now go on their row, with the time:
+ * only when they are not the rules the row has already, and never in place
+ * of the five rules, which say more than the four. So the time on a row is
+ * when its coach first accepted the rules on it, and it stays through a
+ * new link. `$3` is the version accepted now, `$4` the time, and `$5` the
+ * five rules' version. */
+const RECORDS_RULES_SQL = '(coach_invite.rules_version <> $3::text and coach_invite.rules_version <> $5::text)';
+
 /** "Get your invite link": makes the coach's link and records the rules
- * they read. A coach who already has one keeps it, so sending the form
- * twice changes nothing; one whose link was off gets a new code on the same
- * row. Null when the coach may not have a link yet. One statement, so two
- * requests at once end with the same link. */
-export async function makeInviteLink(db: DbClient, coachId: number): Promise<string | null> {
+ * the form showed above the button, and when. A coach who already has one
+ * keeps it, so sending the form twice changes nothing; one whose link was
+ * off gets a new code on the same row. Null when the coach may not have a
+ * link yet. One statement, so two requests at once end with the same link. */
+export async function makeInviteLink(db: DbClient, coachId: number, fiveRulesShown = false, now: Date = new Date()): Promise<string | null> {
   const result = await db.query<{ code: string | null }>(
-    `insert into coach_invite (coach_id, code, rules_version)
-     select $1::int, $2::text, $3::text where ${CAN_INVITE_SQL}
+    `insert into coach_invite (coach_id, code, rules_version, rules_at)
+     select $1::int, $2::text, $3::text, $4::timestamptz where ${CAN_INVITE_SQL}
      on conflict (coach_id) do update set
-       rules_version = case when coach_invite.code is null then excluded.rules_version else coach_invite.rules_version end,
+       rules_version = case when coach_invite.code is null and ${RECORDS_RULES_SQL} then excluded.rules_version else coach_invite.rules_version end,
+       rules_at = case when coach_invite.code is null and ${RECORDS_RULES_SQL} then excluded.rules_at else coach_invite.rules_at end,
        off_at = case when coach_invite.code is null then null else coach_invite.off_at end,
        code = coalesce(coach_invite.code, excluded.code)
      returning code`,
-    [coachId, newInviteCode(), INVITE_LINK_RULES_VERSION],
+    [coachId, newInviteCode(), rulesToRecord(fiveRulesShown), now.toISOString(), INVITE_RULES_VERSION],
   );
   return result.rows[0]?.code ?? null;
 }
 
 /** "Get a new link": the address before stops working with this statement.
- * Only a link that exists is replaced; with none (turned off, or a form
- * left open from before) nothing is made and this answers null. */
-export async function replaceInviteLink(db: DbClient, coachId: number): Promise<string | null> {
+ * When the form listed the five rules for a coach who had not accepted
+ * them, they are recorded with the time. Otherwise the rules on the row
+ * and their time stay: that form lists none. Only a link that exists is
+ * replaced; with none (turned off, or a form left open from before)
+ * nothing is made and this answers null. */
+export async function replaceInviteLink(db: DbClient, coachId: number, fiveRulesShown = false, now: Date = new Date()): Promise<string | null> {
   const result = await db.query<{ code: string | null }>(
-    `update coach_invite set code = $2, rules_version = $3, off_at = null
+    `update coach_invite set code = $2,
+       rules_version = case when ${RECORDS_RULES_SQL} then $3::text else coach_invite.rules_version end,
+       rules_at = case when ${RECORDS_RULES_SQL} then $4::timestamptz else coach_invite.rules_at end,
+       off_at = null
      where coach_id = $1 and code is not null and ${CAN_INVITE_SQL}
      returning code`,
-    [coachId, newInviteCode(), INVITE_LINK_RULES_VERSION],
+    [coachId, newInviteCode(), rulesToRecord(fiveRulesShown), now.toISOString(), INVITE_RULES_VERSION],
   );
   return result.rows[0]?.code ?? null;
+}
+
+/** "Show my invite link": a coach whose link was made under the four rules
+ * has read the five, which is recorded with the time. The link keeps its
+ * code. Only for a form that showed the five, once an invite can lower a
+ * fee. */
+export async function acceptInviteRules(db: DbClient, coachId: number, fiveRulesShown: boolean, now: Date = new Date()): Promise<void> {
+  if (rulesToRecord(fiveRulesShown) !== INVITE_RULES_VERSION) return;
+  await db.query('update coach_invite set rules_version = $2, rules_at = $3 where coach_id = $1 and code is not null and rules_version <> $2', [
+    coachId,
+    INVITE_RULES_VERSION,
+    now.toISOString(),
+  ]);
 }
 
 /** "Turn off": the address stops working. The row stays, with who joined. */
@@ -164,9 +213,30 @@ export async function countAdmitted(db: DbClient, inviterId: number): Promise<nu
   return Number(result.rows[0]?.n ?? 0);
 }
 
+/** A coach who counts for the coach who invited them: they were told that
+ * their client payments lower that coach's fee, and it has not been ended.
+ * `r` is their coach_inviter row. Only a payment to a coach who counts
+ * gives the inviting coach fee credit (inviteCredit.ts). */
+export const COUNTS_SQL = 'r.notice_at is not null and r.ended_at is null';
+
+/** A coach who joined with a link while an invite changed no fee, and has
+ * not yet been told what it changes now: the card on their Payments screen
+ * asks. `r` is their coach_inviter row. */
+export const NOT_TOLD_YET_SQL = 'r.notice_version is null and r.notice_at is null and r.ended_at is null';
+
+/** How many coaches count for an inviting coach. To let one more count,
+ * read it inside a transaction under lockInviter. */
+export async function countCounted(db: DbClient, inviterId: number): Promise<number> {
+  const result = await db.query<{ n: number }>(`select count(*)::int as n from coach_inviter r where r.inviter_id = $1 and ${COUNTS_SQL}`, [
+    inviterId,
+  ]);
+  return Number(result.rows[0]?.n ?? 0);
+}
+
 /** The transaction lock that lets one sign-up at a time through a coach's
  * link check the count and write its row under it: this number with the
- * inviting coach's id. Any fixed number works; it only has to be the same
+ * inviting coach's id. The same lock is held to let one more coach count
+ * for the inviting coach. Any fixed number works; it only has to be the same
  * everywhere. Postgres keeps two-number locks apart from one-number ones
  * (VISITOR_TEXT_LOCK in outbound.ts). */
 const INVITE_LOCK_CLASS = 7_316_045;
@@ -195,16 +265,28 @@ export interface FoundInvite {
   limit: number;
   /** Sign-up is invite-only and the link has let in as many as it may. */
   full: boolean;
+  /** Only once an invite can lower a fee (COACH_INVITE_LINKS is "credit"):
+   * how many coaches count for the inviting coach. */
+  counted?: number;
+  /** Only then: another coach can still count for the inviting coach
+   * (fewer than INVITE_COUNTED_MAX do), so the sign-up forms tell this
+   * person about that coach's fee. */
+  canCount?: boolean;
 }
 
 /** The link a code belongs to; null while invite links are off, for text
  * not shaped like a code, and for a link that was never made, was replaced
  * or was turned off. */
 export async function findInvite(db: DbClient, code: string): Promise<FoundInvite | null> {
-  if (coachInviteStage() === 'off' || !isInviteCode(code)) return null;
-  const result = await db.query<{ id: number; name: string; admit_limit: number | null; admitted: number }>(
+  const stage = coachInviteStage();
+  if (stage === 'off' || !isInviteCode(code)) return null;
+  // How many coaches count for the inviting coach is read only once an
+  // invite can lower a fee, and then in this same statement.
+  const counted =
+    stage === 'credit' ? `,\n            (select count(*) from coach_inviter r where r.inviter_id = c.id and ${COUNTS_SQL})::int as counted` : '';
+  const result = await db.query<{ id: number; name: string; admit_limit: number | null; admitted: number; counted?: number }>(
     `select c.id, c.name, i.admit_limit,
-            (select count(*) from coach_inviter r where r.inviter_id = c.id and r.opened_gate)::int as admitted
+            (select count(*) from coach_inviter r where r.inviter_id = c.id and r.opened_gate)::int as admitted${counted}
      from coach_invite i join coach c on c.id = i.coach_id
      where i.code = $1`,
     [code],
@@ -213,7 +295,10 @@ export async function findInvite(db: DbClient, code: string): Promise<FoundInvit
   if (!row) return null;
   const admitted = Number(row.admitted);
   const limit = row.admit_limit ?? coachInviteLimit();
-  return { inviterId: row.id, inviterName: row.name, admitted, limit, full: coachInvitesOn() && admitted >= limit };
+  const found: FoundInvite = { inviterId: row.id, inviterName: row.name, admitted, limit, full: coachInvitesOn() && admitted >= limit };
+  if (stage !== 'credit') return found;
+  const nowCounted = Number(row.counted ?? 0);
+  return { ...found, counted: nowCounted, canCount: nowCounted < INVITE_COUNTED_MAX };
 }
 
 /** The invite a visitor's cookies hold, if it still works. No query when
@@ -248,6 +333,19 @@ export async function listJoinedNames(db: DbClient, inviterId: number): Promise<
     [inviterId],
   );
   return result.rows.map((row) => row.name);
+}
+
+/** The same coaches once an invite can lower a fee, each with whether they
+ * have yet to be told what it changes (NOT_TOLD_YET_SQL): the block lists
+ * those apart. Nothing here says who counts. */
+export async function listJoined(db: DbClient, inviterId: number): Promise<Array<{ name: string; notToldYet: boolean }>> {
+  const result = await db.query<{ name: string; not_told_yet: boolean }>(
+    `select c.name, (${NOT_TOLD_YET_SQL}) as not_told_yet
+     from coach_inviter r join coach c on c.id = r.coach_id
+     where r.inviter_id = $1 order by r.created_at, r.coach_id`,
+    [inviterId],
+  );
+  return result.rows.map((row) => ({ name: row.name, notToldYet: row.not_told_yet === true }));
 }
 
 const SHOWN_NAME_MAX = 40;
