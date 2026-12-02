@@ -359,7 +359,11 @@ All sends go through the relay. Rules from SPEC.md §10 stand (transactional onl
     ("please stop texting me") is recorded the same way.
   - Everything else that needs an answer (the assistant's replies, a start
     link, an offer link) is sent as a text through the send path, so it is
-    counted, capped and logged like any other text.
+    counted, capped and logged like any other text. When that send fails for
+    a question or for the result of a Y or N, the same words ride the TwiML
+    (logged in `message_log` with provider_id `twiml`) so the coach is not
+    left in silence after the work already ran. "I didn't catch that" has
+    no second path. Text and email sends to the relay time out at 8 seconds.
 - **Only texts and status callbacks Twilio signed are acted on.** The relay
   also sends `x-relay-twilio-verified`: `1` when Twilio's own signature
   checked out, `0` when not. With the relay's `TWILIO_SIGNATURE_MODE=log` it
@@ -459,7 +463,11 @@ These are the whole design. Without them this feature is a liability.
   out, or at the same moment as a session of the same type is answered with
   the reason and asks nothing; one that overlaps another session says so in
   the question. The time is checked again on `Y`. The model is told the
-  current date and time.)*
+  current date and time. Updated 2026-12-01: a bare Y or N with nothing
+  waiting answers so, with no model call. A Y whose change throws tells the
+  coach to check the schedule. A broadcast re-checks the session is still
+  on, keeps going when one send fails, and says how many of how many it
+  reached; asking the roster says so only when someone was asked.)*
 - **R4 — Coach-only.** NL control is authorized by the coach's verified phone
   number. Athlete and roster numbers reach only the keyword layer. An unknown
   number never reaches the model: a stranger gets one sign-up link a day, and a

@@ -11,11 +11,12 @@ import {
   normalizePhone,
   type CoachRow,
 } from '../domain/auth.js';
-import { coachInvitesOn, INVITE_ONLY_PAGE, INVITE_ONLY_SIGNIN, signupAllowed } from '../domain/invites.js';
+import { CoachInviteRequired, coachInvitesOn, INVITE_ONLY_PAGE, inviteRefusal, signupAllowed, usableInvite } from '../domain/invites.js';
 import { consumeStartLink, getOpenStartLink, reopenStartLink } from '../domain/startLink.js';
 import { clientKey, START_BOX_LIMITS, takeRequest } from '../domain/requestLimits.js';
 import { handleSetupMessage } from '../domain/setup.js';
-import { html, landingPage, landingSmsDisclosure, page, raw, smsConsentCheckbox } from '../lib/html.js';
+import { html, landingPage, landingSmsDisclosure, page, raw, smsConsentCheckbox, type SafeHtml } from '../lib/html.js';
+import { clearInviteCookie, inviteNotice, visitorInvite } from './coachInvite.js';
 import {
   COPY_SMS_NUMBER_SCRIPT,
   LANDING_PREVIEW_SCRIPT,
@@ -268,14 +269,18 @@ function gonePage(): string {
   );
 }
 
+/** `notice`: the line for a person who opened a coach's invite link that
+ * can let them in (inviteNotice), as on the sign-in page. */
 function renderStartForm(
   token: string,
   values: { name?: string; email?: string; tz?: string },
   error?: string,
+  notice: SafeHtml | null = null,
 ): string {
   return page(
     'Your name',
     html`<h1>Your name</h1>
+      ${notice ?? raw('')}
       <p class="muted">We already have your phone from the text. Then we'll show your week.</p>
       <form method="post" action="/start/${token}">
         <label for="name">Your name</label>
@@ -299,7 +304,7 @@ landingRouter.get('/start/:token', async (req, res) => {
     res.status(410).send(gonePage());
     return;
   }
-  res.status(200).send(renderStartForm(token, {}));
+  res.status(200).send(renderStartForm(token, {}, undefined, inviteNotice(await visitorInvite(req), { start: token })));
 });
 
 landingRouter.post('/start/:token', async (req, res) => {
@@ -314,21 +319,31 @@ landingRouter.post('/start/:token', async (req, res) => {
     return;
   }
   const existing = await findCoachByPhone(db, open.phone);
+  // A coach's invite link this person opened, if it still works. A coach
+  // who already has an account needs none.
+  const invite = existing ? null : await visitorInvite(req);
+  const notice = inviteNotice(invite, { start: token });
   if (!existing && !name) {
-    res.status(422).send(renderStartForm(token, { name, email, tz }, 'Enter your name.'));
+    res.status(422).send(renderStartForm(token, { name, email, tz }, 'Enter your name.', notice));
     return;
   }
   // The optional email stays unproved, and must not be on another account.
   // Checked before the link is used, so the coach can fix it and try again
   // with the same link.
   const extraEmail = existing ? null : normalizeEmail(email);
-  if (!existing && !signupAllowed(open.phone, extraEmail ?? '')) {
-    res.status(422).send(renderStartForm(token, { name, email, tz }, INVITE_ONLY_SIGNIN));
-    return;
+  // The list is asked about the phone alone, which the text proved. The
+  // email typed here is not proved, so it does not put them on the list.
+  if (!existing && !signupAllowed(open.phone, '')) {
+    // Not on the list: an invite link that can still let someone in does.
+    const refusal = inviteRefusal(invite);
+    if (refusal) {
+      res.status(422).send(renderStartForm(token, { name, email, tz }, refusal, notice));
+      return;
+    }
   }
   const holder = extraEmail ? await findCoachHoldingEmail(db, extraEmail) : null;
   if (holder) {
-    res.status(422).send(renderStartForm(token, { name, email, tz }, emailTakenNotice(holder)));
+    res.status(422).send(renderStartForm(token, { name, email, tz }, emailTakenNotice(holder), notice));
     return;
   }
   const consumed = await consumeStartLink(db, token);
@@ -355,15 +370,24 @@ landingRouter.post('/start/:token', async (req, res) => {
         email: extraEmail ?? '',
         emailVerified: false,
         tz: isValidTimeZone(tz) ? tz : DEFAULT_TZ,
+        // Recorded only when the form named the coach who invited them.
+        invite: usableInvite(invite),
       });
     } catch (err) {
+      if (err instanceof CoachInviteRequired) {
+        // The invite link let in its last coach between the check above and
+        // here. The start link was used a moment ago, so it is put back.
+        await reopenStartLink(db, token);
+        res.status(422).send(renderStartForm(token, { name, email, tz }, err.message));
+        return;
+      }
       const constraint = uniqueViolation(err);
       if (constraint === null) throw err;
       if (constraint === EMAIL_INDEX) {
         await reopenStartLink(db, token);
         // Said the same way as when the email was already taken above.
         const taken = extraEmail ? await findCoachHoldingEmail(db, extraEmail) : null;
-        res.status(422).send(renderStartForm(token, { name, email, tz }, emailTakenNotice(taken ?? { email_verified: false })));
+        res.status(422).send(renderStartForm(token, { name, email, tz }, emailTakenNotice(taken ?? { email_verified: false }), notice));
         return;
       }
       // The phone was proven by the text with this link, so the coach who
@@ -373,13 +397,15 @@ landingRouter.post('/start/:token', async (req, res) => {
   }
   if (!coach) {
     await reopenStartLink(db, token);
-    res.status(422).send(renderStartForm(token, { name, email, tz }, TRY_AGAIN));
+    res.status(422).send(renderStartForm(token, { name, email, tz }, TRY_AGAIN, notice));
     return;
   }
   const session = await createCoachSession(db, coach.id);
   const cookies = [serializeCookie(SESSION_COOKIE, session, 30 * 24 * 60 * 60)];
   const result = await handleSetupMessage(db, coach, consumed.text, 'web');
   cookies.push(serializeStartCookieAfterSetup(consumed.text, result.kind));
+  // Signed in: an invite link they opened has been used, or was not needed.
+  cookies.push(...clearInviteCookie(req));
   res.setHeader('Set-Cookie', cookies);
   const error = result.kind === 'cap' ? '&e=cap' : result.kind === 'error' ? '&e=read' : '';
   res.redirect(303, `/app/schedule?setup=1${error}`);

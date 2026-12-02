@@ -638,6 +638,11 @@ export const POSTCARD_TOKENS_CSS = `
     pointer-events: none;
   }
   .page-link label { margin-top: 0; }
+  details.invite-coach { margin: 18px 0 10px; }
+  details.invite-coach > summary { cursor: pointer; padding: 10px 0; }
+  details.invite-coach > summary h2 { display: inline; margin: 0; }
+  .invite-rules { margin: 8px 0 0; padding-left: 1.2rem; }
+  .invite-notice a { color: var(--teal); }
   button.ghost { background: transparent; color: var(--teal); border: 1px solid var(--teal); }
   a.card { display: block; color: inherit; text-decoration: none; }
   textarea { min-height: 9rem; resize: vertical; line-height: 1.4; }

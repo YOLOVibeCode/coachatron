@@ -717,3 +717,121 @@ test('the assistant counts spots as Schedule does; WHO and a broadcast still mea
     }
   });
 });
+
+test('a bare Y or N with nothing waiting does not call the model', async () => {
+  await withRelay(async () => {
+    const db = await freshDb();
+    const seed = await seedCoachWithSession(db);
+    const llm = fakeComplete(new Error('model must not run'));
+    setComplete(llm);
+    try {
+      const yes = await handleCoachMessage(db, seed.coach, 'Y', 'sms');
+      assert.equal(yes.kind, 'answer');
+      assert.match(yes.text, /Nothing is waiting for a yes or no/);
+      const no = await handleCoachMessage(db, seed.coach, 'n', 'sms');
+      assert.match(no.text, /Nothing is waiting for a yes or no/);
+      assert.equal(llm.calls.length, 0);
+    } finally {
+      resetComplete();
+    }
+  });
+});
+
+test('a broadcast keeps going when one send fails and says how many of how many', async () => {
+  await withRelay(async (relay) => {
+    const db = await freshDb();
+    const seed = await seedCoachWithSession(db, { capacity: 8 });
+    await pinSession(db, seed.sessionId, tomorrowAt(seed.coach.tz, 18, 0));
+    await seedBookedSession(db, seed.sessionId, 'Sam Reyes', '+15550000001');
+    await seedBookedSession(db, seed.sessionId, 'Mia Ortiz', '+15550000002');
+    setComplete(
+      fakeComplete({
+        intent: 'broadcast.send',
+        confidence: 0.95,
+        session_id: seed.sessionId,
+        session_type_id: seed.sessionTypeId,
+        session_type: null,
+        when: null,
+        new_when: null,
+        location: null,
+        reason: 'bring indoor shoes',
+        source: 'model',
+      }),
+    );
+    try {
+      const ask = await handleCoachMessage(db, seed.coach, 'tell the 6pm group to bring indoor shoes', 'sms');
+      assert.equal(ask.kind, 'confirm');
+      relay.failSmsTo.add('+15550000001');
+      const sent = await handleCoachMessage(db, seed.coach, 'Y', 'sms');
+      assert.equal(sent.kind, 'done');
+      assert.match(sent.text, /Sent to 1 of 2 athletes/);
+      assert.ok(relay.sms.some((m) => m.to === '+15550000002' && /bring indoor shoes/.test(m.body)));
+    } finally {
+      resetComplete();
+    }
+  });
+});
+
+test('a broadcast is refused when the session is no longer on', async () => {
+  await withRelay(async () => {
+    const db = await freshDb();
+    const seed = await seedCoachWithSession(db);
+    await pinSession(db, seed.sessionId, tomorrowAt(seed.coach.tz, 18, 0));
+    await seedBookedSession(db, seed.sessionId, 'Sam Reyes', '+15550000001');
+    setComplete(
+      fakeComplete({
+        intent: 'broadcast.send',
+        confidence: 0.95,
+        session_id: seed.sessionId,
+        session_type_id: seed.sessionTypeId,
+        session_type: null,
+        when: null,
+        new_when: null,
+        location: null,
+        reason: 'bring indoor shoes',
+        source: 'model',
+      }),
+    );
+    try {
+      const ask = await handleCoachMessage(db, seed.coach, 'tell the 6pm group to bring indoor shoes', 'sms');
+      assert.equal(ask.kind, 'confirm');
+      await db.query("update session set status = 'cancelled' where id = $1", [seed.sessionId]);
+      const sent = await handleCoachMessage(db, seed.coach, 'Y', 'sms');
+      assert.equal(sent.text, 'That session is gone.');
+    } finally {
+      resetComplete();
+    }
+  });
+});
+
+test('asking the roster says so only when someone was asked', async () => {
+  await withRelay(async () => {
+    const db = await freshDb();
+    const seed = await seedCoachWithSession(db);
+    await pinSession(db, seed.sessionId, tomorrowAt(seed.coach.tz, 18, 0));
+    await seedRosterMember(db, seed.coach.id, 'No Texts', 0, { consent: false });
+    setComplete(
+      fakeComplete({
+        intent: 'roster.offer',
+        confidence: 0.95,
+        session_id: seed.sessionId,
+        session_type_id: seed.sessionTypeId,
+        session_type: null,
+        when: null,
+        new_when: null,
+        location: null,
+        reason: null,
+        source: 'model',
+      }),
+    );
+    try {
+      const ask = await handleCoachMessage(db, seed.coach, 'ask my roster for a backup', 'sms');
+      assert.equal(ask.kind, 'confirm');
+      const done = await handleCoachMessage(db, seed.coach, 'Y', 'sms');
+      assert.equal(done.kind, 'done');
+      assert.match(done.text, /Nobody on your roster could be asked/);
+    } finally {
+      resetComplete();
+    }
+  });
+});
