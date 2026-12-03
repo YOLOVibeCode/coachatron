@@ -39,6 +39,7 @@ import { runMigrations } from '../src/db/migrate.js';
 import { resetComplete, setComplete } from '../src/llm/complete.js';
 import { setDb, type DbClient } from '../src/db/client.js';
 import type { LimitRule } from '../src/domain/requestLimits.js';
+import { BANNED, BANNED_WORD } from './helpers/invite-words.js';
 
 /** A coach's invite link (SPEC.md §9.6): the address /i/<code>, the "Invite
  * a coach to Coachatron" block on Payments, the line the sign-up forms show
@@ -54,30 +55,6 @@ const LISTED = 'tester@example.com';
 const INVITE_ONLY = { COACH_INVITE_LINKS: 'on', COACH_INVITES: LISTED, COACH_INVITE_LIMIT: undefined };
 const OPEN = { COACH_INVITE_LINKS: 'on', COACH_INVITES: undefined, COACH_INVITE_LIMIT: undefined };
 
-/** Words the block and the sign-up line never use, as whole words in any
- * letter case. An invite is one coach telling another about Coachatron: it
- * is not a scheme with tiers, and it pays nothing. On Payments "credit"
- * also already means session credits. */
-const BANNED = [
-  'balance',
-  'withdraw',
-  'earn',
-  'commission',
-  'bonus',
-  'reward',
-  'recruit',
-  'rank',
-  'level',
-  'income',
-  'referral',
-  'downline',
-  'upline',
-  'tier',
-  'payout',
-  'credit',
-  'credits',
-];
-const BANNED_WORD = new RegExp(`\\b(?:${BANNED.join('|')})\\b`, 'i');
 
 afterEach(() => {
   resetAlerts();
@@ -2867,7 +2844,10 @@ test('the block and the sign-up line keep to plain words, and the block writes o
 });
 
 test('once an invite can lower a fee, the link works as it did, and the sign-up notice and the block say what changes', async () => {
+  // The fee picture comes first: the fixed $100 example, only while an
+  // invite can lower a fee.
   const lowerFee =
+    "Coachatron's fee on a $100 payment A client pays the coach you invited $5 A week later, a client pays you $4 $1 off " +
     "While you both take payments on Coachatron, 20% of Coachatron's fee on each payment their clients make comes off Coachatron's fee on your own client payments, starting a week after each payment. " +
     'It only lowers your fee. It is never paid out, and you get nothing for a sign-up alone. A payment that is refunded stops counting. At most 25 coaches you invited count. ' +
     'Coachatron may change or end this and will say so here first.';
@@ -2932,7 +2912,10 @@ test('once an invite can lower a fee, the link works as it did, and the sign-up 
           assert.equal(visible(await blockOn(base, cookie)), visible(before).replace(lowerFee, sameFee).replace(fifthRule, ''));
           assert.equal(noticeOn(await pageAt(base, '/signin', holding(code))), null, 'the link was turned off');
         });
-        assert.match(visible(before), /^Invite a coach to Coachatron Coachatron is invite-only for now\. Your link lets a coach you know sign up\. While you both take payments/);
+        assert.match(
+          visible(before),
+          /^Invite a coach to Coachatron Coachatron is invite-only for now\. Your link lets a coach you know sign up\. Coachatron's fee on a \$100 payment .* While you both take payments/,
+        );
       });
     });
   });

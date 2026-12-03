@@ -1,11 +1,12 @@
 import { Router, type Request, type RequestHandler, type Response } from 'express';
 import { coachInviteStage, INVITE_COUNTED_MAX, INVITE_CREDIT_BPS, INVITE_CREDIT_WAIT_DAYS, INVITE_WELCOME_CENTS } from '../config.js';
 import { getDb, type DbClient } from '../db/client.js';
-import { feeReductionsPaused } from '../domain/feeCredit.js';
+import { feeReductionsPaused, planFeeCheckout, standardFeeCents } from '../domain/feeCredit.js';
 import {
   answerInviteNotice,
   fiveRulesShown,
   hasFeeCreditRow,
+  inviteCreditCents,
   inviterToAnswer,
   noticeField,
   noticeShown,
@@ -66,6 +67,45 @@ const SHARE = `${INVITE_CREDIT_BPS / 100}%`;
 const WAIT = INVITE_CREDIT_WAIT_DAYS === 7 ? 'a week' : `${INVITE_CREDIT_WAIT_DAYS} days`;
 /** "$10": what comes off Coachatron's own fee for an invited coach. */
 const WELCOME = formatCoachDollars(INVITE_WELCOME_CENTS);
+
+// ---- The fee picture ----
+
+/** The example payment the fee picture is drawn for: $100. */
+export const FEE_PICTURE_CENTS = 10_000;
+
+/**
+ * Coachatron's fee on one example payment, as two bars drawn to scale: the
+ * fee when a client pays the invited coach, and the fee on the inviting
+ * coach's own payment of the same amount a week later, with the part they
+ * no longer pay as a dashed outline. It shows how one payment works, not
+ * what anyone will save: no total, no count of coaches, no projection.
+ *
+ * Every figure comes from the arithmetic the checkout uses
+ * (standardFeeCents, inviteCreditCents, planFeeCheckout), so the picture
+ * cannot drift from what a coach is charged. `fee` is how the page names the
+ * fee: "Our fee" on the landing page, "Coachatron's fee" on Payments.
+ * Nothing when the example would lower no fee.
+ */
+export function feePicture(fee: 'Our fee' | "Coachatron's fee"): SafeHtml {
+  const full = standardFeeCents(FEE_PICTURE_CENTS);
+  const plan = planFeeCheckout(FEE_PICTURE_CENTS, inviteCreditCents(full));
+  if (!plan) return raw('');
+  const paidPart = Math.round((plan.feeCents * 100) / full);
+  const later = `${WAIT.charAt(0).toUpperCase()}${WAIT.slice(1)} later`;
+  return html`<figure class="fee-picture">
+      <figcaption>${fee} on a ${formatCoachDollars(FEE_PICTURE_CENTS)} payment</figcaption>
+      <p class="fee-picture-who">A client pays the coach you invited</p>
+      <div class="fee-picture-row">
+        <div class="fee-picture-bar" aria-hidden="true"><span class="fee-picture-fee" style="width:100%"></span></div>
+        <p class="fee-picture-figure">${formatCoachDollars(full)}</p>
+      </div>
+      <p class="fee-picture-who">${later}, a client pays you</p>
+      <div class="fee-picture-row">
+        <div class="fee-picture-bar" aria-hidden="true"><span class="fee-picture-fee" style="width:${paidPart}%"></span><span class="fee-picture-off" style="width:${100 - paidPart}%"></span></div>
+        <p class="fee-picture-figure">${formatCoachDollars(plan.feeCents)}<span class="fee-picture-off-label">${formatCoachDollars(plan.useCents)} off</span></p>
+      </div>
+    </figure>`;
+}
 
 // ---- The link, and the person who opened it ----
 
@@ -286,7 +326,8 @@ export interface InviteBlockView {
 function feeLines(view: InviteBlockView): SafeHtml {
   const paused = html`<p class="muted">${REDUCTIONS_PAUSED}</p>`;
   if (!view.lowerFee) return view.paused ? paused : html`<p class="muted">${SAME_FEE}</p>`;
-  const how = html`<p class="muted">${LOWER_FEE}</p>`;
+  const how = html`${feePicture("Coachatron's fee")}
+    <p class="muted">${LOWER_FEE}</p>`;
   return view.paused
     ? html`${how}
     ${paused}`

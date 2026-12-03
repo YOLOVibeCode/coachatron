@@ -24,32 +24,13 @@ import { INVITE_LOOKUP_LIMITS } from '../src/domain/invites.js';
 import type { LimitRule } from '../src/domain/requestLimits.js';
 import type { DbClient } from '../src/db/client.js';
 import type { CoachRow } from '../src/domain/auth.js';
+import { BANNED_WORD } from './helpers/invite-words.js';
 
 const OTHER = '+15551239876';
 const OTHER_NATIONAL = '5551239876';
 const TZ = 'America/Chicago';
 const LISTED = 'tester@example.com';
 
-const BANNED = [
-  'balance',
-  'withdraw',
-  'earn',
-  'commission',
-  'bonus',
-  'reward',
-  'recruit',
-  'rank',
-  'level',
-  'income',
-  'referral',
-  'downline',
-  'upline',
-  'tier',
-  'payout',
-  'credit',
-  'credits',
-];
-const BANNED_WORD = new RegExp(`\\b(?:${BANNED.join('|')})\\b`, 'i');
 
 async function withEnv(vars: Record<string, string | undefined>, fn: () => Promise<void>): Promise<void> {
   const saved = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]));
