@@ -22,6 +22,8 @@ import {
 import { standardFeeCents } from "../src/domain/feeCredit.js";
 import { inviteCreditCents } from "../src/domain/inviteCredit.js";
 import { BRING_A_COACH_EXAMPLE_CENTS } from "../src/routes/landing.js";
+import { feePicture } from "../src/routes/coachInvite.js";
+import { LANDING_CSS } from "../src/lib/html.js";
 import { BANNED_WORD } from "./helpers/invite-words.js";
 import { postSignedSms } from "./helpers/sms-webhook.js";
 
@@ -540,7 +542,11 @@ test("with COACH_INVITE_LINKS=credit the landing page shows Bring a coach, after
       assert.equal(res.status, 200);
       const body = await res.text();
       const section = visibleText(bringACoachSection(body));
-      assert.match(section, /^Bring a coach you know Your fee goes down while they coach here\./);
+      assert.match(
+        section,
+        /^Bring a coach you know Your fee goes down while they coach here\. Our fee on a \$100 payment A client pays the coach you invited \$5 A week later, a client pays you \$4 \$1 off Once clients can pay you/,
+        "the fee picture comes right under the lede",
+      );
       assert.match(section, /20% of our fee comes off our fee on your own client payments, a week later\. Their fee stays the same\./);
       assert.match(section, /a coach you invited is paid \$1,000 in a month\. We keep \$50 of it as our 5%, and \$10 comes off your fees\./);
       assert.match(section, /The coach you invite gets \$10 off our fee on their first client payments\./);
@@ -580,6 +586,20 @@ test("the Bring a coach figures are the ones the fee arithmetic gives", async ()
       assert.ok(section.includes(`gets ${dollars(INVITE_WELCOME_CENTS)} off our fee`));
       assert.ok(section.includes(`${INVITE_CREDIT_BPS / 100}% of our fee`));
       assert.ok(section.includes(`Up to ${INVITE_COUNTED_MAX} coaches count`));
+    });
+  });
+});
+
+test("the fee picture on the landing page is the one Payments shows, in the page's own words", async () => {
+  await withInviteLinks("credit", async () => {
+    await withServer(async (base) => {
+      const section = bringACoachSection(await (await fetch(`${base}/`)).text());
+      const picture = section.match(/<figure class="fee-picture">[\s\S]*?<\/figure>/);
+      assert.ok(picture, "the section holds the fee picture");
+      assert.equal(picture[0], feePicture("Our fee").value);
+      // The same bars and figures as on Payments: only the name of the fee differs.
+      assert.equal(picture[0].replace("Our fee", "X"), feePicture("Coachatron's fee").value.replace("Coachatron&#39;s fee", "X"));
+      assert.match(LANDING_CSS, /\.fee-picture-off \{/, "the landing page carries the picture's styles");
     });
   });
 });

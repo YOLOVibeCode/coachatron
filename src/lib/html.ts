@@ -37,6 +37,40 @@ export function html(strings: TemplateStringsArray, ...values: unknown[]): SafeH
   return new SafeHtml(out);
 }
 
+/** The fee picture (`feePicture`, src/routes/coachInvite.ts): Coachatron's
+ * fee on one example payment as two bars drawn to scale, the part no longer
+ * paid as a dashed outline. The same in the app and on the landing page, and
+ * placed after each sheet's own rules so it wins a tie with them. */
+const FEE_PICTURE_CSS = `
+  .fee-picture {
+    margin: 14px 0;
+    padding: 12px 14px;
+    background: var(--screen);
+    border: 1px solid var(--line);
+    border-left: 3px solid var(--teal);
+    border-radius: 10px;
+    font-family: ui-sans-serif, system-ui, sans-serif;
+  }
+  .fee-picture figcaption { margin: 0 0 10px; font-weight: 700; font-size: 0.95rem; color: var(--ink); }
+  .fee-picture .fee-picture-who { margin: 0; font-size: 0.85rem; color: var(--muted); }
+  .fee-picture-row { display: flex; align-items: center; gap: 12px; margin: 4px 0 12px; }
+  .fee-picture-row:last-child { margin-bottom: 0; }
+  .fee-picture-bar { flex: 1; display: flex; height: 18px; }
+  .fee-picture-fee { background: var(--clay); border-radius: 9px 0 0 9px; }
+  .fee-picture-fee:only-child { border-radius: 9px; }
+  .fee-picture-off { border: 2px dashed var(--teal); border-left: 0; border-radius: 0 9px 9px 0; }
+  .fee-picture .fee-picture-figure {
+    margin: 0;
+    min-width: 3.5rem;
+    text-align: right;
+    font-weight: 700;
+    font-size: 1.05rem;
+    line-height: 1.2;
+    color: var(--ink);
+  }
+  .fee-picture-off-label { display: block; font-size: 0.8rem; color: var(--teal); }
+`;
+
 /** Postcard design tokens, copied verbatim from design/index.html. Do not
  * invent new colors — see ROADMAP.md "Design tokens". */
 export const POSTCARD_TOKENS_CSS = `
@@ -642,6 +676,7 @@ export const POSTCARD_TOKENS_CSS = `
   details.invite-coach > summary { cursor: pointer; padding: 10px 0; }
   details.invite-coach > summary h2 { display: inline; margin: 0; }
   .invite-rules { margin: 8px 0 0; padding-left: 1.2rem; }
+${FEE_PICTURE_CSS}
   .invite-notice a { color: var(--teal); }
   button.ghost { background: transparent; color: var(--teal); border: 1px solid var(--teal); }
   a.card { display: block; color: inherit; text-decoration: none; }
@@ -1360,6 +1395,7 @@ export const LANDING_CSS = `
     color: var(--ink);
   }
   #bring-a-coach .fine { font-size: 0.9rem; }
+${FEE_PICTURE_CSS}
   .landing-close {
     margin-top: 36px;
     max-width: 36rem;

@@ -26,7 +26,7 @@ import { consumeStartLink, getOpenStartLink, reopenStartLink } from '../domain/s
 import { clientKey, START_BOX_LIMITS, takeRequest } from '../domain/requestLimits.js';
 import { handleSetupMessage } from '../domain/setup.js';
 import { html, landingPage, landingSmsDisclosure, page, raw, smsConsentCheckbox } from '../lib/html.js';
-import { clearInviteCookie, inviteOnForm, signUpInvite, visitorInvite, type InviteOnForm } from './coachInvite.js';
+import { clearInviteCookie, feePicture, inviteOnForm, signUpInvite, visitorInvite, type InviteOnForm } from './coachInvite.js';
 import {
   COPY_SMS_NUMBER_SCRIPT,
   LANDING_PREVIEW_SCRIPT,
@@ -156,6 +156,7 @@ function renderBringACoach() {
   return html`<section class="price" id="bring-a-coach">
         <h2>Bring a coach you know</h2>
         <p class="price-lede">Your fee goes down while they coach here.</p>
+        ${feePicture('Our fee')}
         <p>Once clients can pay you, you get an invite link to send yourself. On each payment their clients make, ${share} of our fee comes off our fee on your own client payments, ${wait} later. Their fee stays the same.</p>
         <p class="bring-example">For example: a coach you invited is paid ${landingDollars(BRING_A_COACH_EXAMPLE_CENTS)} in a month. We keep ${landingDollars(fee)} of it as our ${rate}, and ${landingDollars(off)} comes off your fees.</p>
         <p>The coach you invite gets ${landingDollars(INVITE_WELCOME_CENTS)} off our fee on their first client payments.</p>

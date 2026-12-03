@@ -17,11 +17,13 @@ import { createCoach, findCoachByContact, type CoachRow } from '../src/domain/au
 import {
   availableFeeCredit,
   feeReductionsPaused,
+  planFeeCheckout,
   repairPaymentFees,
   settlePaidFee,
   standardFeeCents,
   type PaidFeeFacts,
 } from '../src/domain/feeCredit.js';
+import { FEE_PICTURE_CENTS, feePicture } from '../src/routes/coachInvite.js';
 import {
   answerInviteNotice,
   fiveRulesShown,
@@ -520,6 +522,16 @@ function cardOn(page: string): string | null {
 /** What a person reads in a piece of a page: its text without the tags. */
 const visible = (markup: string) => markup.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
 
+/** `markup` with the fee picture taken out, after checking that each one in
+ * it is exactly the fixed example (feePicture), so it carries nothing about
+ * any coach. */
+function withoutFeePicture(markup: string): string {
+  // As the pages here are read (getPage decodes entities).
+  const shared = readable(feePicture("Coachatron's fee").value);
+  for (const shown of markup.match(/<figure class="fee-picture">[\s\S]*?<\/figure>/g) ?? []) assert.equal(shown, shared, 'the fee picture is the fixed example');
+  return markup.split(shared).join('');
+}
+
 function emailedCode(relay: FakeRelay, to: string): string {
   const mail = relay.emails.filter((m) => m.to === to).at(-1);
   assert.ok(mail, `a code was emailed to ${to}`);
@@ -615,7 +627,11 @@ const cardWords = (name: string) =>
 const TITLE = 'Invite a coach to Coachatron ';
 const INTRO_OPEN = 'Know a coach who could use Coachatron? Send them your link. ';
 const SAME_FEE = 'Inviting a coach does not change your fee. ';
+/** The fee picture, as the block reads: it comes before the words. */
+const PICTURE =
+  "Coachatron's fee on a $100 payment A client pays the coach you invited $5 A week later, a client pays you $4 $1 off ";
 const LOWER_FEE =
+  PICTURE +
   `While you both take payments on Coachatron, ${SHARE} of Coachatron's fee on each payment their clients make comes off Coachatron's fee on your own client payments, starting a week after each payment. ` +
   `It only lowers your fee. It is never paid out, and you get nothing for a sign-up alone. A payment that is refunded stops counting. At most ${INVITE_COUNTED_MAX} coaches you invited count. ` +
   'Coachatron may change or end this and will say so here first. ';
@@ -624,6 +640,24 @@ const FOUR_RULES = 'Invite only coaches you know. One account per coach. Do not 
 const FIVE_RULES =
   'Invite only coaches you know. Tell them your fee goes down if they join. One account per coach. Do not post your link in public. Do not say what anyone will make or save. ';
 const HELD = 'Your invite link Copy invite link Send it yourself. Coachatron does not text or email anyone because you invited them. ';
+
+test('the fee picture draws what the checkout arithmetic gives, to scale', () => {
+  const full = standardFeeCents(FEE_PICTURE_CENTS);
+  const plan = planFeeCheckout(FEE_PICTURE_CENTS, inviteCreditCents(full));
+  assert.ok(plan);
+  // $100: a $5 fee on the invited coach's payment, a fifth of it ($1) off
+  // the inviting coach's own $100 payment, which leaves $4.
+  assert.deepEqual([FEE_PICTURE_CENTS, full, plan.feeCents, plan.useCents], [10_000, 500, 400, 100]);
+  const picture = feePicture("Coachatron's fee").value;
+  assert.equal(readable(visible(picture)) + ' ', PICTURE);
+  // The bars are drawn against the full fee: theirs whole, yours the part
+  // still paid, and the part that came off as the dashed outline.
+  assert.match(picture, /<span class="fee-picture-fee" style="width:100%"><\/span><\/div>/);
+  assert.match(picture, /<span class="fee-picture-fee" style="width:80%"><\/span><span class="fee-picture-off" style="width:20%"><\/span>/);
+  assert.equal((picture.match(/aria-hidden="true"/g) ?? []).length, 2, 'the bars are drawing only: the figures beside them are the words');
+  assert.doesNotMatch(visible(picture), BANNED_WORD);
+  assert.match(visible(feePicture('Our fee').value), /^Our fee on a \$100 payment /);
+});
 
 test('the numbers the screens say are the ones the code works with', () => {
   assert.deepEqual(
@@ -2522,8 +2556,9 @@ test('what the notice says stays true when 1 cent of fee stays, and when the fir
     assert.doesNotMatch(outsideInviteBlock(danaPage), /off Coachatron's fee|Riley|\$60|\$120|\$0\.60|\$3\.00|60 cents/);
     const block = /<details id="invite"[\s\S]*?<\/details>/.exec(danaPage)?.[0] ?? '';
     assert.equal(visible(block), TITLE + INTRO_OPEN + LOWER_FEE + HELD + 'Joined with your link: Riley Park. Get a new link Turn off');
-    assert.deepEqual(visible(block).match(/\d+/g), ['20', '25'], 'the only numbers are the two in its paragraph');
-    assert.doesNotMatch(visible(block), /\$/, 'and no amount');
+    // Past the fixed $100 example, the same for every coach:
+    assert.deepEqual(visible(withoutFeePicture(block)).match(/\d+/g), ['20', '25'], 'the only numbers are the two in its paragraph');
+    assert.doesNotMatch(visible(withoutFeePicture(block)), /\$/, 'and no amount');
   });
 });
 
@@ -2696,9 +2731,14 @@ test('the block, both notices and the card keep to plain words, show no total an
   assert.equal([...pieces.keys()].filter((label) => label.startsWith('block:')).length, 13);
 
   for (const [label, { markup, numbers }] of pieces) {
+    // A block that says how an invite lowers a fee holds the fee picture:
+    // the one fixed $100 example, the same for every coach. It is checked to
+    // be exactly that and then left out, so the numbers below are still only
+    // the rules' own.
+    assert.equal((markup.match(/<figure class="fee-picture">/g) ?? []).length, numbers === BLOCK ? 1 : 0, `${label}: the fee picture`);
     // A link's own code and a start link's token are random letters: they
     // are left out of the reading.
-    const read = markup.replace(/\/i\/[A-Za-z0-9_-]{22}/g, '/i/').replace(/start=[0-9a-f]{32}/g, 'start=');
+    const read = withoutFeePicture(markup).replace(/\/i\/[A-Za-z0-9_-]{22}/g, '/i/').replace(/start=[0-9a-f]{32}/g, 'start=');
     assert.doesNotMatch(read, BANNED_WORD, label);
     // No running total, no count and no amount anyone was paid: the only
     // numbers are the ones the rules themselves name.

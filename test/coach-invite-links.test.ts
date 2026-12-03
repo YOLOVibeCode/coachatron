@@ -2844,7 +2844,10 @@ test('the block and the sign-up line keep to plain words, and the block writes o
 });
 
 test('once an invite can lower a fee, the link works as it did, and the sign-up notice and the block say what changes', async () => {
+  // The fee picture comes first: the fixed $100 example, only while an
+  // invite can lower a fee.
   const lowerFee =
+    "Coachatron's fee on a $100 payment A client pays the coach you invited $5 A week later, a client pays you $4 $1 off " +
     "While you both take payments on Coachatron, 20% of Coachatron's fee on each payment their clients make comes off Coachatron's fee on your own client payments, starting a week after each payment. " +
     'It only lowers your fee. It is never paid out, and you get nothing for a sign-up alone. A payment that is refunded stops counting. At most 25 coaches you invited count. ' +
     'Coachatron may change or end this and will say so here first.';
@@ -2909,7 +2912,10 @@ test('once an invite can lower a fee, the link works as it did, and the sign-up 
           assert.equal(visible(await blockOn(base, cookie)), visible(before).replace(lowerFee, sameFee).replace(fifthRule, ''));
           assert.equal(noticeOn(await pageAt(base, '/signin', holding(code))), null, 'the link was turned off');
         });
-        assert.match(visible(before), /^Invite a coach to Coachatron Coachatron is invite-only for now\. Your link lets a coach you know sign up\. While you both take payments/);
+        assert.match(
+          visible(before),
+          /^Invite a coach to Coachatron Coachatron is invite-only for now\. Your link lets a coach you know sign up\. Coachatron's fee on a \$100 payment .* While you both take payments/,
+        );
       });
     });
   });
