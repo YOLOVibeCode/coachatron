@@ -2,7 +2,7 @@
  * template that escapes interpolated values by default, plus a `raw()`
  * escape hatch for pre-built markup. */
 
-import { APP_FEE_BPS, SMS_BRAND, SMS_PURPOSE, SUPPORT_EMAIL } from '../config.js';
+import { platformFeePercent, SMS_BRAND, SMS_PURPOSE, SUPPORT_EMAIL } from '../config.js';
 import { canonicalUrl } from './siteHost.js';
 
 export function escapeHtml(value: unknown): string {
@@ -812,14 +812,17 @@ export function coachHeader(active: CoachNavKey, coach: CoachAccountInfo): SafeH
 export const SESSION_CREDITS_EXPLANATION =
   'Session credits are sessions clients paid for but have not used yet.';
 
-export const PLATFORM_FEE_DISCLOSURE =
-  `Coachatron keeps ${APP_FEE_BPS / 100}% of each payment, plus the card company's processing fee from your account.`;
+/** What Coachatron keeps, at the rate it takes now (platformFeeBps). */
+export function platformFeeDisclosure(): string {
+  return `Coachatron keeps ${platformFeePercent()} of each payment, plus the card company's processing fee from your account.`;
+}
 
 /** The same line for a week in which Coachatron took less than that from a
  * payment (SPEC.md §9.6): the rate is then the most it keeps, not what it
  * kept from each. */
-export const PLATFORM_FEE_DISCLOSURE_LOWERED =
-  `Coachatron keeps up to ${APP_FEE_BPS / 100}% of each payment, plus the card company's processing fee from your account.`;
+export function platformFeeDisclosureLowered(): string {
+  return `Coachatron keeps up to ${platformFeePercent()} of each payment, plus the card company's processing fee from your account.`;
+}
 
 export function smsConsentCheckbox(): SafeHtml {
   return html`<label class="sms-consent">

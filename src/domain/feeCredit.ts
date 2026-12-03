@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { inTransaction, type DbClient } from '../db/client.js';
-import { APP_FEE_BPS, appEnv, coachInviteStage } from '../config.js';
+import { appEnv, coachInviteStage, platformFeeBps } from '../config.js';
 import { postAlert } from '../lib/alerts.js';
 import { buyerRef, checkoutReturnUrl, storeBaseUrl, type CheckoutPurchase } from '../relay/buy-link.js';
 import { CHECKOUT_TIMEOUT_MS, createSellerCheckout, SellerError, type SellerCheckout } from '../relay/seller.js';
@@ -74,9 +74,10 @@ export function waitOf(ms: number): TimeLeft {
   return () => ms - (performance.now() - started);
 }
 
-/** The fee at the standard rate, rounded down, as the relay works it out. */
+/** The fee at the standard rate (platformFeeBps), rounded down, as the
+ * relay works it out. */
 export function standardFeeCents(amountCents: number): number {
-  return Math.floor((amountCents * APP_FEE_BPS) / 10000);
+  return Math.floor((amountCents * platformFeeBps()) / 10000);
 }
 
 // ---- What a coach can use ----
@@ -220,13 +221,15 @@ type RateStanding =
 /** What the newest rate reading says. A reading is a checkout asked for
  * without a fee, of RATE_READING_MIN_CENTS or more, that the relay answered:
  * its fee is the fee the relay takes by default. Any coach's reading counts
- * for every coach, since the rate is one number for the environment. */
+ * for every coach, since the rate is one number for the environment. Only
+ * readings taken at the rate in force now count (fee_checkout.rate_bps):
+ * one taken before the rate changed says nothing about the new one. */
 async function rateStanding(db: DbClient, now: Date): Promise<RateStanding> {
   const result = await db.query<{ amount_cents: number; fee_cents: number | null; answered_at: string | Date }>(
     `select amount_cents, fee_cents, answered_at from fee_checkout
-     where fee_bps is null and amount_cents >= $1 and answered_at is not null
+     where fee_bps is null and amount_cents >= $1 and answered_at is not null and rate_bps = $2
      order by answered_at desc, id desc limit 1`,
-    [RATE_READING_MIN_CENTS],
+    [RATE_READING_MIN_CENTS, platformFeeBps()],
   );
   const newest = result.rows[0];
   if (!newest) return 'unread';
@@ -294,8 +297,8 @@ async function reserve(
     await limitLockWait(tx, left);
     const inserted = await tx.query<{ id: number }>(
       `insert into fee_checkout
-         (coach_id, booking_id, buyer_ref, amount_cents, full_fee_cents, fee_bps, use_cents, status, idem_key, live, held_until, created_at)
-       values ($1, $2, $3, $4, $5, $6, $7, 'held', $8, $9, $10, $11)
+         (coach_id, booking_id, buyer_ref, amount_cents, full_fee_cents, fee_bps, use_cents, status, idem_key, live, held_until, created_at, rate_bps)
+       values ($1, $2, $3, $4, $5, $6, $7, 'held', $8, $9, $10, $11, $12)
        returning id`,
       [
         args.coachId,
@@ -309,6 +312,7 @@ async function reserve(
         row.live,
         new Date(now.getTime() + FEE_HOLD_MS).toISOString(),
         now.toISOString(),
+        platformFeeBps(),
       ],
     );
     return { id: inserted.rows[0].id, idemKey, plan };
@@ -799,7 +803,7 @@ export function feeWasReducedSql(k: string): string {
 }
 
 /** Whether this payment was charged less than the standard fee, so no
- * screen says "5%" about it. */
+ * screen names the standard rate (platformFeePercent) for it. */
 export async function paymentFeeWasReduced(db: DbClient, paymentRef: string): Promise<boolean> {
   const result = await db.query(`select 1 from fee_checkout k where k.payment_ref = $1 and ${feeWasReducedSql('k')} limit 1`, [paymentRef]);
   return result.rows.length > 0;

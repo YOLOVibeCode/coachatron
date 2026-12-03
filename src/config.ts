@@ -1,4 +1,27 @@
-export const APP_FEE_BPS = 500;
+/** Coachatron's fee on a payment when PLATFORM_FEE_BPS is unset: 2%
+ * (owner's decision, 2026-12-03; it was 5% before). */
+export const DEFAULT_PLATFORM_FEE_BPS = 200;
+
+/**
+ * Coachatron's fee on each payment, in basis points: the rate the relay's
+ * Connect row for this environment takes (`app_fee_bps`), which a signed
+ * buy link always charges. The two must agree, so they are changed
+ * together, environment by environment (docs/PLATFORM.md §1.1): the env
+ * var and the row within a minute of each other. Read at call time, so an
+ * environment moves without a deploy of code and tests can set it.
+ * Unset, blank, or not a whole number from 0 to 1000: the default.
+ */
+export function platformFeeBps(): number {
+  const raw = (process.env.PLATFORM_FEE_BPS ?? '').trim();
+  if (!/^\d{1,4}$/.test(raw)) return DEFAULT_PLATFORM_FEE_BPS;
+  const bps = Number(raw);
+  return bps <= 1000 ? bps : DEFAULT_PLATFORM_FEE_BPS;
+}
+
+/** The rate as a coach reads it: "2%", or "2.5%". */
+export function platformFeePercent(): string {
+  return `${platformFeeBps() / 100}%`;
+}
 /** The marketplace terms the Money screen shows; must equal the relay Connect app's agreement_version. */
 export const SELLER_AGREEMENT_VERSION = 'v1';
 /** What a coach sells, for the payment provider's business profile. */

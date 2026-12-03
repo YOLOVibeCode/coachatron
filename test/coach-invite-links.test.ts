@@ -41,6 +41,12 @@ import { setDb, type DbClient } from '../src/db/client.js';
 import type { LimitRule } from '../src/domain/requestLimits.js';
 import { BANNED, BANNED_WORD } from './helpers/invite-words.js';
 
+// The fees in this file were worked out by hand at 5%, before the rate became
+// 2% (2026-12-03). The logic does not depend on the rate, so the file keeps
+// working at 5%: each test file runs in its own process, and the rate is read
+// at call time.
+process.env.PLATFORM_FEE_BPS = '500';
+
 /** A coach's invite link (SPEC.md §9.6): the address /i/<code>, the "Invite
  * a coach to Coachatron" block on Payments, the line the sign-up forms show
  * a person who opened a link, and the sign-up gates the link opens while

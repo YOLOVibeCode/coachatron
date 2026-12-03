@@ -21,6 +21,12 @@ import { summarizeMoney } from '../../src/domain/money.js';
 import { runTick } from '../../src/jobs/tick.js';
 import type { DbClient } from '../../src/db/client.js';
 
+// The fees in this file were worked out by hand at 5%, before the rate became
+// 2% (2026-12-03). The logic does not depend on the rate, so the file keeps
+// working at 5%: each test file runs in its own process, and the rate is read
+// at call time.
+process.env.PLATFORM_FEE_BPS = '500';
+
 /** Parents paying one coach at the same moment while the coach holds fee
  * credit (SPEC.md §9.6), on real Postgres (TEST_DATABASE_URL; skipped
  * without it). Each checkout reads what the coach can use and reserves from
@@ -120,9 +126,9 @@ async function rateConfirmed(reader: FeeCheckoutRequest): Promise<void> {
   await db().query(
     `insert into fee_checkout
        (coach_id, booking_id, buyer_ref, amount_cents, full_fee_cents, fee_bps, fee_cents, use_cents, status, idem_key, live, checked,
-        held_until, created_at, answered_at)
+        held_until, created_at, answered_at, rate_bps)
      values ($1, $2, 'booking:0:dropin:amt2000', 2000, 100, null, 100, 0, 'spent', $3, false, true, now(), now() - interval '1 minute',
-             now() - interval '1 minute')`,
+             now() - interval '1 minute', 500)`,
     [reader.coachId, reader.bookingId, `reading-${reader.bookingId}`],
   );
 }

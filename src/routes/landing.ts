@@ -1,12 +1,12 @@
 import { Router } from 'express';
 import {
-  APP_FEE_BPS,
   coachatronSmsNumber,
   coachInviteStage,
   INVITE_COUNTED_MAX,
   INVITE_CREDIT_BPS,
   INVITE_CREDIT_WAIT_DAYS,
   INVITE_WELCOME_CENTS,
+  platformFeePercent,
 } from '../config.js';
 import { standardFeeCents } from '../domain/feeCredit.js';
 import { inviteCreditCents } from '../domain/inviteCredit.js';
@@ -149,7 +149,7 @@ export const BRING_A_COACH_EXAMPLE_CENTS = 100_000;
  * arithmetic, so the page cannot drift from what a coach gets. */
 function renderBringACoach() {
   const share = `${INVITE_CREDIT_BPS / 100}%`;
-  const rate = `${APP_FEE_BPS / 100}%`;
+  const rate = platformFeePercent();
   const wait = INVITE_CREDIT_WAIT_DAYS === 7 ? 'a week' : `${INVITE_CREDIT_WAIT_DAYS} days`;
   const fee = standardFeeCents(BRING_A_COACH_EXAMPLE_CENTS);
   const off = inviteCreditCents(fee);
@@ -241,7 +241,7 @@ function renderLanding(): string {
       </section>
       <section class="price" id="pricing">
         <h2>Pricing</h2>
-        <p class="price-lede">Free to start. 5% when they pay.</p>
+        <p class="price-lede">Free to start. ${platformFeePercent()} when they pay.</p>
         <p>Money goes straight to your own account. We never hold it. Card processing is extra, on top.</p>
       </section>
       ${bringACoach ? renderBringACoach() : raw('')}
