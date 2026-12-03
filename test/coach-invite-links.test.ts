@@ -39,6 +39,7 @@ import { runMigrations } from '../src/db/migrate.js';
 import { resetComplete, setComplete } from '../src/llm/complete.js';
 import { setDb, type DbClient } from '../src/db/client.js';
 import type { LimitRule } from '../src/domain/requestLimits.js';
+import { BANNED, BANNED_WORD } from './helpers/invite-words.js';
 
 /** A coach's invite link (SPEC.md §9.6): the address /i/<code>, the "Invite
  * a coach to Coachatron" block on Payments, the line the sign-up forms show
@@ -54,30 +55,6 @@ const LISTED = 'tester@example.com';
 const INVITE_ONLY = { COACH_INVITE_LINKS: 'on', COACH_INVITES: LISTED, COACH_INVITE_LIMIT: undefined };
 const OPEN = { COACH_INVITE_LINKS: 'on', COACH_INVITES: undefined, COACH_INVITE_LIMIT: undefined };
 
-/** Words the block and the sign-up line never use, as whole words in any
- * letter case. An invite is one coach telling another about Coachatron: it
- * is not a scheme with tiers, and it pays nothing. On Payments "credit"
- * also already means session credits. */
-const BANNED = [
-  'balance',
-  'withdraw',
-  'earn',
-  'commission',
-  'bonus',
-  'reward',
-  'recruit',
-  'rank',
-  'level',
-  'income',
-  'referral',
-  'downline',
-  'upline',
-  'tier',
-  'payout',
-  'credit',
-  'credits',
-];
-const BANNED_WORD = new RegExp(`\\b(?:${BANNED.join('|')})\\b`, 'i');
 
 afterEach(() => {
   resetAlerts();

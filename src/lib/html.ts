@@ -1350,6 +1350,16 @@ export const LANDING_CSS = `
   }
   .faq dd:last-child { border-bottom: 0; margin-bottom: 0; padding-bottom: 0; }
   .price p { color: var(--muted); margin: 0; }
+  #bring-a-coach p + p { margin-top: 12px; }
+  #bring-a-coach .bring-example {
+    background: var(--screen);
+    border: 1px solid var(--line);
+    border-left: 3px solid var(--teal);
+    border-radius: 10px;
+    padding: 12px 14px;
+    color: var(--ink);
+  }
+  #bring-a-coach .fine { font-size: 0.9rem; }
   .landing-close {
     margin-top: 36px;
     max-width: 36rem;

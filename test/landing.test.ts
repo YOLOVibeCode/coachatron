@@ -11,7 +11,18 @@ import {
   decodeStartCookie,
   START_TEXT_MAX_BYTES,
 } from "../src/lib/startCookie.js";
-import { APP_BASE_URL } from "../src/config.js";
+import {
+  APP_BASE_URL,
+  APP_FEE_BPS,
+  INVITE_COUNTED_MAX,
+  INVITE_CREDIT_BPS,
+  INVITE_CREDIT_WAIT_DAYS,
+  INVITE_WELCOME_CENTS,
+} from "../src/config.js";
+import { standardFeeCents } from "../src/domain/feeCredit.js";
+import { inviteCreditCents } from "../src/domain/inviteCredit.js";
+import { BRING_A_COACH_EXAMPLE_CENTS } from "../src/routes/landing.js";
+import { BANNED_WORD } from "./helpers/invite-words.js";
 import { postSignedSms } from "./helpers/sms-webhook.js";
 
 const WEEK = {
@@ -477,4 +488,112 @@ test("the landing page still has no sport-specific words when the SMS number is 
     if (prev === undefined) delete process.env.COACHATRON_SMS_NUMBER;
     else process.env.COACHATRON_SMS_NUMBER = prev;
   }
+});
+
+// ---- "Bring a coach": only while an invite can lower a fee ----
+
+/** Runs `fn` with COACH_INVITE_LINKS set to `value` (undefined unsets it). */
+async function withInviteLinks(value: string | undefined, fn: () => Promise<void>): Promise<void> {
+  const prev = process.env.COACH_INVITE_LINKS;
+  if (value === undefined) delete process.env.COACH_INVITE_LINKS;
+  else process.env.COACH_INVITE_LINKS = value;
+  try {
+    await fn();
+  } finally {
+    if (prev === undefined) delete process.env.COACH_INVITE_LINKS;
+    else process.env.COACH_INVITE_LINKS = prev;
+  }
+}
+
+function bringACoachSection(body: string): string {
+  const m = body.match(/<section class="price" id="bring-a-coach">[\s\S]*?<\/section>/);
+  assert.ok(m, "the Bring a coach section is on the page");
+  return m[0];
+}
+
+function bringACoachFaq(body: string): string {
+  const m = body.match(/<dt>Do I get paid for inviting coaches\?<\/dt>\s*<dd>[\s\S]*?<\/dd>/);
+  assert.ok(m, "the FAQ answer is on the page");
+  return m[0];
+}
+
+const visibleText = (fragment: string) => fragment.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+
+for (const value of [undefined, "on"]) {
+  test(`the landing page says nothing about a lower fee with COACH_INVITE_LINKS ${value ?? "unset"}`, async () => {
+    await withInviteLinks(value, async () => {
+      await withServer(async (base) => {
+        const body = await (await fetch(`${base}/`)).text();
+        assert.doesNotMatch(body, /id="bring-a-coach"/);
+        assert.doesNotMatch(body, /Bring a coach you know/);
+        assert.doesNotMatch(body, /Do I get paid for inviting coaches\?/);
+        assert.doesNotMatch(body, /fee goes down/i);
+      });
+    });
+  });
+}
+
+test("with COACH_INVITE_LINKS=credit the landing page shows Bring a coach, after Pricing, with no database", async () => {
+  await withInviteLinks("credit", async () => {
+    await withServer(async (base) => {
+      const res = await fetch(`${base}/`);
+      assert.equal(res.status, 200);
+      const body = await res.text();
+      const section = visibleText(bringACoachSection(body));
+      assert.match(section, /^Bring a coach you know Your fee goes down while they coach here\./);
+      assert.match(section, /20% of our fee comes off our fee on your own client payments, a week later\. Their fee stays the same\./);
+      assert.match(section, /a coach you invited is paid \$1,000 in a month\. We keep \$50 of it as our 5%, and \$10 comes off your fees\./);
+      assert.match(section, /The coach you invite gets \$10 off our fee on their first client payments\./);
+      assert.match(section, /Nothing is paid out, and a sign-up alone changes nothing\./);
+      assert.match(section, /Coaches they invite do not count for you\. Up to 25 coaches count\./);
+      assert.match(section, /A refunded payment stops counting\./);
+      assert.match(section, /will say so on your Payments screen first\./);
+      assert.match(
+        visibleText(bringACoachFaq(body)),
+        /No\. Nothing is paid out\. Your fee goes down while coaches you invited are paid here\./,
+      );
+      assert.ok(body.indexOf('id="pricing"') < body.indexOf('id="bring-a-coach"'), "after Pricing");
+      assert.ok(body.indexOf('id="bring-a-coach"') < body.indexOf('class="landing-close"'), "before the close");
+      assert.doesNotMatch(body, /keeper|goalie|soccer/i);
+    });
+  });
+});
+
+test("the Bring a coach figures are the ones the fee arithmetic gives", async () => {
+  const fee = standardFeeCents(BRING_A_COACH_EXAMPLE_CENTS);
+  const off = inviteCreditCents(fee);
+  const dollars = (cents: number) => `$${(cents / 100).toLocaleString("en-US")}`;
+  assert.equal(dollars(BRING_A_COACH_EXAMPLE_CENTS), "$1,000");
+  assert.equal(dollars(fee), "$50");
+  assert.equal(dollars(off), "$10");
+  assert.equal(dollars(INVITE_WELCOME_CENTS), "$10");
+  assert.equal(INVITE_CREDIT_BPS, 2000);
+  assert.equal(APP_FEE_BPS, 500);
+  assert.equal(INVITE_CREDIT_WAIT_DAYS, 7);
+  assert.equal(INVITE_COUNTED_MAX, 25);
+  await withInviteLinks("credit", async () => {
+    await withServer(async (base) => {
+      const section = visibleText(bringACoachSection(await (await fetch(`${base}/`)).text()));
+      assert.ok(section.includes(`paid ${dollars(BRING_A_COACH_EXAMPLE_CENTS)} in a month`));
+      assert.ok(section.includes(`We keep ${dollars(fee)} of it as our ${APP_FEE_BPS / 100}%`));
+      assert.ok(section.includes(`and ${dollars(off)} comes off your fees`));
+      assert.ok(section.includes(`gets ${dollars(INVITE_WELCOME_CENTS)} off our fee`));
+      assert.ok(section.includes(`${INVITE_CREDIT_BPS / 100}% of our fee`));
+      assert.ok(section.includes(`Up to ${INVITE_COUNTED_MAX} coaches count`));
+    });
+  });
+});
+
+test("the Bring a coach section and its FAQ answer use none of the invite program's banned words", async () => {
+  await withInviteLinks("credit", async () => {
+    await withServer(async (base) => {
+      const body = await (await fetch(`${base}/`)).text();
+      for (const [label, fragment] of [
+        ["section", bringACoachSection(body)],
+        ["faq", bringACoachFaq(body)],
+      ] as const) {
+        assert.doesNotMatch(visibleText(fragment), BANNED_WORD, label);
+      }
+    });
+  });
 });

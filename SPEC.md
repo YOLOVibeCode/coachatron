@@ -794,6 +794,15 @@ is how a coach comes to hold fee credit.
   The block shows four rules again, and says "Fee reductions are paused
   right now." to a coach who holds fee credit. A payment whose fee record
   was written in the meantime never gives fee credit later.
+- **On the landing page.** *(Added 2026-12-02 on the owner's decision.)*
+  Only while the switch is `credit`, the landing page (`/`) has a
+  "Bring a coach you know" section after Pricing, with one worked example
+  ($1,000 paid to an invited coach in a month: $50 fee, $10 off the
+  inviting coach's fees) and one FAQ answer ("Do I get paid for inviting
+  coaches?" No). Every figure is worked out from the constants and functions
+  that do the arithmetic. With the switch unset or `on` the page says
+  nothing about a lower fee, because none is given. It is a section of the
+  existing page, not a new screen.
 
 ---
 

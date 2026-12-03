@@ -1,5 +1,15 @@
 import { Router } from 'express';
-import { coachatronSmsNumber } from '../config.js';
+import {
+  APP_FEE_BPS,
+  coachatronSmsNumber,
+  coachInviteStage,
+  INVITE_COUNTED_MAX,
+  INVITE_CREDIT_BPS,
+  INVITE_CREDIT_WAIT_DAYS,
+  INVITE_WELCOME_CENTS,
+} from '../config.js';
+import { standardFeeCents } from '../domain/feeCredit.js';
+import { inviteCreditCents } from '../domain/inviteCredit.js';
 import { getDb } from '../db/client.js';
 import {
   createCoach,
@@ -121,8 +131,44 @@ refreshKeyboard();
 update();
 })();</script>`);
 
+/** Whole dollars with a thousands comma, cents only when there are some. */
+function landingDollars(cents: number): string {
+  return new Intl.NumberFormat('en-US', {
+    style: 'currency',
+    currency: 'USD',
+    minimumFractionDigits: cents % 100 === 0 ? 0 : 2,
+  }).format(cents / 100);
+}
+
+/** The example payment total the "Bring a coach" section works through. */
+export const BRING_A_COACH_EXAMPLE_CENTS = 100_000;
+
+/** Only while an invite can lower a fee (COACH_INVITE_LINKS=credit): with
+ * the switch unset or "on" no fee changes, so the page says nothing about
+ * it. Every figure comes from the constants and functions that do the
+ * arithmetic, so the page cannot drift from what a coach gets. */
+function renderBringACoach() {
+  const share = `${INVITE_CREDIT_BPS / 100}%`;
+  const rate = `${APP_FEE_BPS / 100}%`;
+  const wait = INVITE_CREDIT_WAIT_DAYS === 7 ? 'a week' : `${INVITE_CREDIT_WAIT_DAYS} days`;
+  const fee = standardFeeCents(BRING_A_COACH_EXAMPLE_CENTS);
+  const off = inviteCreditCents(fee);
+  return html`<section class="price" id="bring-a-coach">
+        <h2>Bring a coach you know</h2>
+        <p class="price-lede">Your fee goes down while they coach here.</p>
+        <p>Once clients can pay you, you get an invite link to send yourself. On each payment their clients make, ${share} of our fee comes off our fee on your own client payments, ${wait} later. Their fee stays the same.</p>
+        <p class="bring-example">For example: a coach you invited is paid ${landingDollars(BRING_A_COACH_EXAMPLE_CENTS)} in a month. We keep ${landingDollars(fee)} of it as our ${rate}, and ${landingDollars(off)} comes off your fees.</p>
+        <p>The coach you invite gets ${landingDollars(INVITE_WELCOME_CENTS)} off our fee on their first client payments.</p>
+        <p class="fine">Nothing is paid out, and a sign-up alone changes nothing. Coaches they invite do not count for you. Up to ${INVITE_COUNTED_MAX} coaches count. A refunded payment stops counting. We may change or end this and will say so on your Payments screen first.</p>
+      </section>`;
+}
+
+const BRING_A_COACH_FAQ = `<dt>Do I get paid for inviting coaches?</dt>
+          <dd>No. Nothing is paid out. Your fee goes down while coaches you invited are paid here.</dd>`;
+
 function renderLanding(): string {
   const sms = displaySmsNumber(coachatronSmsNumber());
+  const bringACoach = coachInviteStage() === 'credit';
   return landingPage(
     `${TITLE} — Coachatron`,
     DESCRIPTION,
@@ -189,6 +235,7 @@ function renderLanding(): string {
           <dd>No. Your email or phone is the sign-in.</dd>
           <dt>Do clients need an app?</dt>
           <dd>No. They pick a time and pay on your link.</dd>
+          ${bringACoach ? raw(BRING_A_COACH_FAQ) : raw('')}
         </dl>
       </section>
       <section class="price" id="pricing">
@@ -196,6 +243,7 @@ function renderLanding(): string {
         <p class="price-lede">Free to start. 5% when they pay.</p>
         <p>Money goes straight to your own account. We never hold it. Card processing is extra, on top.</p>
       </section>
+      ${bringACoach ? renderBringACoach() : raw('')}
       <section class="landing-close" aria-label="Get started">
         <p>Ready? Say your week.${coachInvitesOn() ? ` ${INVITE_ONLY_PAGE}.` : ''}</p>
         <a class="action" href="#week">Set it up</a>

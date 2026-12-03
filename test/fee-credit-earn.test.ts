@@ -66,6 +66,7 @@ import {
   INVITE_WELCOME_CENTS,
 } from '../src/config.js';
 import { inTransaction, setDb, type DbClient } from '../src/db/client.js';
+import { BANNED, BANNED_WORD } from './helpers/invite-words.js';
 
 /** Fee credit from invited coaches, and the welcome (SPEC.md §9.6). While
  * COACH_INVITE_LINKS is "credit", a payment made to a coach who was invited
@@ -102,30 +103,6 @@ const CREDIT_IN_PRODUCTION = { ...CREDIT, APP_ENV: 'production' };
  * scene(), which catches every alert before it is sent. */
 const SLACK = { SLACK_ALERT_TOKEN: 'x', SLACK_ALERT_CHANNEL: 'C123' };
 
-/** Words the block, the notices and the card never use, as whole words in
- * any letter case. Nothing here is money a coach is owed, and an invite is
- * one coach telling another about Coachatron. On Payments "credit" also
- * already means session credits. */
-const BANNED = [
-  'balance',
-  'withdraw',
-  'earn',
-  'commission',
-  'bonus',
-  'reward',
-  'recruit',
-  'rank',
-  'level',
-  'income',
-  'referral',
-  'downline',
-  'upline',
-  'tier',
-  'payout',
-  'credit',
-  'credits',
-];
-const BANNED_WORD = new RegExp(`\\b(?:${BANNED.join('|')})\\b`, 'i');
 
 afterEach(() => {
   resetAlerts();
