@@ -8,7 +8,7 @@ import { seedBookedSession, seedCoachWithSession, seedPackage, seedPlan, type Se
 import { bookOnline, postCheckout } from './helpers/booking.js';
 import { buyerFromLocation, postCheckoutExpired, postPaymentEvent, postStorePaid } from './helpers/store-event.js';
 import { coachCookie, getPage, postForm, readable } from './helpers/refunds.js';
-import { feeCheckouts, grantFeeCredit, paymentFee } from './helpers/fee-credit.js';
+import { feeCheckouts, feeThisMonth, grantFeeCredit, paymentFee } from './helpers/fee-credit.js';
 import type { FakeRelay } from './fakes/relay.js';
 import {
   availableFeeCredit,
@@ -17,6 +17,8 @@ import {
   FEE_HOLD_MS,
   feeCreditCheckoutUrl,
   feeReductionsPaused,
+  monthCapStanding,
+  paymentFeeWasReduced,
   planFeeCheckout,
   RELAY_CALL_MIN_MS,
   repairPaymentFees,
@@ -55,11 +57,13 @@ process.env.PLATFORM_FEE_BPS = '500';
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
 
-/** The lower fee switched on, outside production, with no Slack channel:
- * an alert then goes nowhere. The app is behind one proxy hop, as deployed,
- * so a test can send a request from another visitor address (`from`). */
+/** The lower fee switched on, outside production, with no monthly cap and
+ * no Slack channel: an alert then goes nowhere. The app is behind one proxy
+ * hop, as deployed, so a test can send a request from another visitor
+ * address (`from`). */
 const CREDIT: Record<string, string | undefined> = {
   COACH_INVITE_LINKS: 'credit',
+  PLATFORM_FEE_CAP_CENTS: undefined,
   COACH_INVITES: undefined,
   APP_ENV: undefined,
   RAILWAY_ENVIRONMENT_NAME: undefined,
@@ -308,14 +312,14 @@ function mostThatCanComeOff(amount: number, available: number): number {
 
 test('the plan: $35.00 with 60 cents to use asks for 329 basis points, a fee of $1.15, and uses the 60 cents', () => {
   assert.equal(platformFeeBps(), 500, 'the examples below are worked at 5%');
-  assert.deepEqual(planFeeCheckout(3500, 60), { fullFeeCents: 175, feeBps: 329, feeCents: 115, useCents: 60 });
+  assert.deepEqual(planFeeCheckout(3500, 60), { fullFeeCents: 175, feeBps: 329, feeCents: 115, useCents: 60, capOffCents: 0 });
   // More than the whole fee to use: 1 cent of fee stays.
-  assert.deepEqual(planFeeCheckout(3500, 100000), { fullFeeCents: 175, feeBps: 3, feeCents: 1, useCents: 174 });
-  assert.deepEqual(planFeeCheckout(3500, 175), { fullFeeCents: 175, feeBps: 3, feeCents: 1, useCents: 174 });
-  assert.deepEqual(planFeeCheckout(3500, 174), { fullFeeCents: 175, feeBps: 3, feeCents: 1, useCents: 174 });
-  assert.deepEqual(planFeeCheckout(3500, 1), { fullFeeCents: 175, feeBps: 498, feeCents: 174, useCents: 1 });
+  assert.deepEqual(planFeeCheckout(3500, 100000), { fullFeeCents: 175, feeBps: 3, feeCents: 1, useCents: 174, capOffCents: 0 });
+  assert.deepEqual(planFeeCheckout(3500, 175), { fullFeeCents: 175, feeBps: 3, feeCents: 1, useCents: 174, capOffCents: 0 });
+  assert.deepEqual(planFeeCheckout(3500, 174), { fullFeeCents: 175, feeBps: 3, feeCents: 1, useCents: 174, capOffCents: 0 });
+  assert.deepEqual(planFeeCheckout(3500, 1), { fullFeeCents: 175, feeBps: 498, feeCents: 174, useCents: 1, capOffCents: 0 });
   // $60.00: the standard fee is $3.00.
-  assert.deepEqual(planFeeCheckout(6000, 60), { fullFeeCents: 300, feeBps: 400, feeCents: 240, useCents: 60 });
+  assert.deepEqual(planFeeCheckout(6000, 60), { fullFeeCents: 300, feeBps: 400, feeCents: 240, useCents: 60, capOffCents: 0 });
   // Nothing to use, or nothing that makes sense: no plan.
   for (const [amount, available] of [[3500, 0], [3500, -5], [0, 60], [-3500, 60], [3500.5, 60], [3500, 0.5], [Number.NaN, 60]]) {
     assert.equal(planFeeCheckout(amount, available), null, `${amount} with ${available}`);
@@ -324,9 +328,9 @@ test('the plan: $35.00 with 60 cents to use asks for 329 basis points, a fee of 
   // use cannot be lowered by 1 cent, and the next rate down takes 3.
   assert.equal(planFeeCheckout(30000, 1), null);
   assert.equal(planFeeCheckout(30000, 2), null);
-  assert.deepEqual(planFeeCheckout(30000, 3), { fullFeeCents: 1500, feeBps: 499, feeCents: 1497, useCents: 3 });
+  assert.deepEqual(planFeeCheckout(30000, 3), { fullFeeCents: 1500, feeBps: 499, feeCents: 1497, useCents: 3, capOffCents: 0 });
   // The smallest amount the relay takes: a fee of 2 cents, 1 of which stays.
-  assert.deepEqual(planFeeCheckout(50, 60), { fullFeeCents: 2, feeBps: 200, feeCents: 1, useCents: 1 });
+  assert.deepEqual(planFeeCheckout(50, 60), { fullFeeCents: 2, feeBps: 200, feeCents: 1, useCents: 1, capOffCents: 0 });
 });
 
 test('the plan over amounts from 50 cents to $10,000: at least 1 cent of fee stays, never more is used than there is, and the fee is the one the relay will take', () => {
@@ -593,7 +597,7 @@ test('a checkout under $20 with no reading on file goes to the signed buy link, 
     hostedRef(await tap(base, seed, key), relay);
     assert.equal(relay.charges.length, 1);
     // $19.99: the standard fee is 99 cents, and 60 come off.
-    assert.deepEqual(planFeeCheckout(1999, 60), { fullFeeCents: 99, feeBps: 196, feeCents: 39, useCents: 60 });
+    assert.deepEqual(planFeeCheckout(1999, 60), { fullFeeCents: 99, feeBps: 196, feeCents: 39, useCents: 60, capOffCents: 0 });
     assert.equal(relay.charges[0].feeBps, 196);
     assert.equal(relay.charges[0].feeCents, 39);
   });
@@ -718,7 +722,7 @@ test('fee credit too small to lower an amount leaves the signed buy link: nothin
     assert.equal(await usable(db, seed.coach.id), 2);
 
     // The same 2 cents do come off the coach's $35.00 session.
-    assert.deepEqual(planFeeCheckout(3500, 2), { fullFeeCents: 175, feeBps: 495, feeCents: 173, useCents: 2 });
+    assert.deepEqual(planFeeCheckout(3500, 2), { fullFeeCents: 175, feeBps: 495, feeCents: 173, useCents: 2, capOffCents: 0 });
     hostedRef(await tap(base, seed, key, { mode: 'dropin' }), relay);
     assert.deepEqual([relay.charges[0].feeBps, relay.charges[0].feeCents], [495, 173]);
     assert.equal(await usable(db, seed.coach.id), 0);
@@ -746,7 +750,7 @@ test('a drop-in tap followed by a package tap opens the package\'s own checkout,
         [buyerRef(booking.id, 'package', packageId, 30000), 30000, 1, '10-pack — Jamie Coach'],
       ],
     );
-    assert.deepEqual(planFeeCheckout(30000, 5000 - 174), { fullFeeCents: 1500, feeBps: 1, feeCents: 3, useCents: 1497 });
+    assert.deepEqual(planFeeCheckout(30000, 5000 - 174), { fullFeeCents: 1500, feeBps: 1, feeCents: 3, useCents: 1497, capOffCents: 0 });
 
     // Each way to pay goes back to its own checkout.
     assert.equal(hostedRef(await tap(base, seed, key, { mode: 'dropin' }), relay), dropIn);
@@ -2949,7 +2953,7 @@ test('Payments counts what came off a payment once however many children it paid
     hostedRef(await tap(base, seed, key), relay);
     assert.equal(relay.charges[0].amountCents, 10500);
     // $105.00: the standard fee is $5.25, the rate asked for takes $4.25, and $1.00 comes off.
-    assert.deepEqual(planFeeCheckout(10500, 100), { fullFeeCents: 525, feeBps: 405, feeCents: 425, useCents: 100 });
+    assert.deepEqual(planFeeCheckout(10500, 100), { fullFeeCents: 525, feeBps: 405, feeCents: 425, useCents: 100, capOffCents: 0 });
     assert.equal(relay.charges[0].feeBps, 405);
     assert.equal((await payHosted(base, relay, 'ns_pay_three')).status, 200);
     assert.equal((await db.query("select 1 from booking where charge_id = 'ns_pay_three' and status = 'booked'")).rows.length, 3);
@@ -3272,9 +3276,12 @@ test('migration 0047 can run again on a database that has it, every statement is
       'fee_checkout_order_ref',
       'fee_checkout_pkey',
       'fee_credit_coach',
+      // Migration 0050's, for the monthly cap.
+      'fee_credit_one_cap_a_month',
       'fee_credit_one_welcome',
       'fee_credit_payment_level',
       'fee_credit_pkey',
+      'payment_fee_cap_due',
       'payment_fee_coach',
       'payment_fee_pkey',
     ],
@@ -3306,5 +3313,178 @@ test('a signed buy link and a checkout the app asks for carry the same return ad
     assert.equal(String(charge.amountCents), link.searchParams.get('amount'));
     assert.equal(charge.description, link.searchParams.get('desc'));
     assert.match(charge.returnUrl, /\/c\/[^/]+\/checkout\/[^/?]+\?paid=1$/);
+  });
+});
+
+// ---- The monthly cap (SPEC.md §9.3) ----
+
+/** A monthly cap of $79 with the lower fee from invites switched on only as
+ * links (the stage production is in), and with it switched on. */
+const CAPPED: Record<string, string | undefined> = { ...CREDIT, COACH_INVITE_LINKS: 'on', PLATFORM_FEE_CAP_CENTS: '7900' };
+const CAPPED_CREDIT: Record<string, string | undefined> = { ...CREDIT, PLATFORM_FEE_CAP_CENTS: '7900' };
+
+/** The coach's own checkouts, oldest first: what each asked for and what came off. */
+async function coachCheckouts(db: DbClient, coachId: number): Promise<Array<{ fee_bps: number | null; use_cents: number; cap_off_cents: number }>> {
+  const rows = await db.query<{ fee_bps: number | null; use_cents: number; cap_off_cents: number }>(
+    'select fee_bps, use_cents, cap_off_cents from fee_checkout where coach_id = $1 order by id',
+    [coachId],
+  );
+  return rows.rows;
+}
+
+test('the plan with a cap: the fee is held to what is left under it, and credit comes off what remains', () => {
+  assert.equal(platformFeeBps(), 500, 'the examples below are worked at 5%');
+  // $35.00 with $1.00 left under the cap: the cap takes 75 cents off.
+  assert.deepEqual(planFeeCheckout(3500, 0, 100), { fullFeeCents: 175, feeBps: 286, feeCents: 100, useCents: 0, capOffCents: 75 });
+  // With 60 cents of credit too: the fee aimed at is 40, and the 60 cents are used on top.
+  assert.deepEqual(planFeeCheckout(3500, 60, 100), { fullFeeCents: 175, feeBps: 115, feeCents: 40, useCents: 60, capOffCents: 75 });
+  // At the cap: 1 cent of fee stays and no credit is used.
+  assert.deepEqual(planFeeCheckout(3500, 0, 0), { fullFeeCents: 175, feeBps: 3, feeCents: 1, useCents: 0, capOffCents: 174 });
+  assert.deepEqual(planFeeCheckout(3500, 60, -500), { fullFeeCents: 175, feeBps: 3, feeCents: 1, useCents: 0, capOffCents: 174 });
+  // Room under the cap for the whole fee: only credit lowers it, as with no cap.
+  assert.deepEqual(planFeeCheckout(3500, 60, 175), planFeeCheckout(3500, 60));
+  assert.deepEqual(planFeeCheckout(3500, 60, 100_000), planFeeCheckout(3500, 60));
+  assert.equal(planFeeCheckout(3500, 0, 175), null, 'nothing comes off');
+  assert.equal(planFeeCheckout(3500, 0, null), null);
+  assert.equal(planFeeCheckout(3500, 0, 100.5), null, 'not a whole number of cents');
+});
+
+test('with a monthly cap, a checkout that stays under it goes to the signed buy link and the relay is asked nothing', async () => {
+  await scene(CAPPED, async ({ relay, db, base }) => {
+    const seed = await payableCoach(db, relay);
+    await rateReading(db);
+    await feeThisMonth(db, seed.coach.id, 7000);
+    // $70.00 so far and $1.75 more is $71.75: under $79.
+    assertBuyLink(await tap(base, seed, await startBooking(base, seed)), 'under the cap');
+    assert.equal(relay.charges.length, 0);
+    assert.deepEqual(await coachCheckouts(db, seed.coach.id), []);
+  });
+});
+
+test('a checkout that would pass the cap asks the relay for the fee left under it, and once the cap is reached 1 cent a payment', async () => {
+  await scene(CAPPED, async ({ relay, db, base }) => {
+    const seed = await payableCoach(db, relay, { capacity: 6 });
+    await rateReading(db);
+    await feeThisMonth(db, seed.coach.id, 7800);
+    assert.deepEqual(await monthCapStanding(db, seed.coach.id, new Date()), { capCents: 7900, countedCents: 7800 });
+
+    hostedRef(await tap(base, seed, await startBooking(base, seed)), relay);
+    assert.equal(relay.charges[0].feeBps, 286);
+    assert.equal(relay.charges[0].feeCents, 100);
+    assert.deepEqual(await coachCheckouts(db, seed.coach.id), [{ fee_bps: 286, use_cents: 0, cap_off_cents: 75 }]);
+    assert.equal((await payHosted(base, relay, 'ns_pay_to_the_cap')).status, 200);
+    const fee = await paymentFee(db, 'ns_pay_to_the_cap');
+    assert.equal(fee?.fee_cents, 100);
+    assert.equal((await db.query<{ cap: number }>("select month_cap_cents as cap from payment_fee where payment_ref = 'ns_pay_to_the_cap'")).rows[0].cap, 7900);
+    assert.equal(await paymentFeeWasReduced(db, 'ns_pay_to_the_cap'), true, 'a refund of it names no rate');
+    assert.deepEqual(await monthCapStanding(db, seed.coach.id, new Date()), { capCents: 7900, countedCents: 7900 });
+
+    // At the cap: the next payment takes 1 cent.
+    hostedRef(await tap(base, seed, await startBooking(base, seed)), relay);
+    assert.equal(relay.charges[1].feeBps, 3);
+    assert.equal(relay.charges[1].feeCents, 1);
+    assert.deepEqual((await coachCheckouts(db, seed.coach.id))[1], { fee_bps: 3, use_cents: 0, cap_off_cents: 174 });
+  });
+});
+
+test('a coach near the cap with fee credit: the cap comes off first and the credit is used on what is left; at the cap the credit is kept', async () => {
+  await scene(CAPPED_CREDIT, async ({ relay, db, base }) => {
+    const seed = await payableCoach(db, relay, { creditCents: 60, capacity: 6 });
+    await rateReading(db);
+    await feeThisMonth(db, seed.coach.id, 7800);
+    hostedRef(await tap(base, seed, await startBooking(base, seed)), relay);
+    assert.equal(relay.charges[0].feeBps, 115);
+    assert.deepEqual(await coachCheckouts(db, seed.coach.id), [{ fee_bps: 115, use_cents: 60, cap_off_cents: 75 }]);
+    assert.equal(await usable(db, seed.coach.id), 0);
+    assert.equal((await payHosted(base, relay, 'ns_pay_cap_and_credit')).status, 200);
+    // The credit used counts toward the cap as the fee it paid: $78 + 40 cents + 60 cents.
+    assert.deepEqual(await monthCapStanding(db, seed.coach.id, new Date()), { capCents: 7900, countedCents: 7900 });
+
+    // At the cap, credit is not spent on a payment the cap already lowers to 1 cent.
+    await grantFeeCredit(db, seed.coach.id, 60);
+    hostedRef(await tap(base, seed, await startBooking(base, seed)), relay);
+    assert.deepEqual((await coachCheckouts(db, seed.coach.id))[1], { fee_bps: 3, use_cents: 0, cap_off_cents: 174 });
+    assert.equal(await usable(db, seed.coach.id), 60);
+  });
+});
+
+test('while invites do not lower fees, a cap still does, and only credit the cap or a person gave can be used', async () => {
+  await scene(CAPPED, async ({ relay, db, base }) => {
+    const seed = await payableCoach(db, relay, { capacity: 6 });
+    await rateReading(db);
+    await grantFeeCredit(db, seed.coach.id, 60, { source: 'invite', paymentRef: 'ns_pay_some_invited_coach', live: false });
+    assert.equal(await usable(db, seed.coach.id), 60, 'all sources, as the screens read it');
+    assert.equal(await availableFeeCredit(db, seed.coach.id, new Date(), { inviteSources: false }), 0);
+    assertBuyLink(await tap(base, seed, await startBooking(base, seed)), 'invite credit waits for the switch');
+    assert.equal(relay.charges.length, 0);
+
+    await grantFeeCredit(db, seed.coach.id, 60, { source: 'cap' });
+    assert.equal(await availableFeeCredit(db, seed.coach.id, new Date(), { inviteSources: false }), 60);
+    hostedRef(await tap(base, seed, await startBooking(base, seed)), relay);
+    assert.equal(relay.charges[0].feeBps, 329, 'the 60 cents the cap gave back come off');
+  });
+});
+
+test('a checkout still open counts toward the cap: two parents in a row do not both get the room left under it', async () => {
+  await scene(CAPPED, async ({ relay, db, base }) => {
+    const seed = await payableCoach(db, relay, { capacity: 6 });
+    await rateReading(db);
+    await feeThisMonth(db, seed.coach.id, 7800);
+    hostedRef(await tap(base, seed, await startBooking(base, seed)), relay);
+    hostedRef(await tap(base, seed, await startBooking(base, seed)), relay);
+    assert.deepEqual(
+      (await coachCheckouts(db, seed.coach.id)).map((k) => k.cap_off_cents),
+      [75, 174],
+      'the second sees the first holding $1.00 of the room',
+    );
+    // The Payments line counts payments only.
+    assert.deepEqual(await monthCapStanding(db, seed.coach.id, new Date()), { capCents: 7900, countedCents: 7800 });
+  });
+});
+
+test('without a cap, a coach with nothing to use goes to the signed buy link however much they were paid this month', async () => {
+  await scene({ ...CAPPED, PLATFORM_FEE_CAP_CENTS: undefined }, async ({ relay, db, base }) => {
+    const seed = await payableCoach(db, relay);
+    await rateReading(db);
+    await feeThisMonth(db, seed.coach.id, 20_000, { capCents: null });
+    assertBuyLink(await tap(base, seed, await startBooking(base, seed)), 'no cap');
+    assert.equal(relay.charges.length, 0);
+    assert.equal(await monthCapStanding(db, seed.coach.id, new Date()), null);
+  });
+});
+
+test('Payments with a cap: the month so far, the cap in the fee line, and what the cap took off in the week', async () => {
+  await scene(CAPPED, async ({ relay, db, base }) => {
+    const seed = await payableCoach(db, relay, { capacity: 6 });
+    await rateReading(db);
+    const cookie = await coachCookie(db, seed.coach.id);
+    await feeThisMonth(db, seed.coach.id, 4210);
+    let page = readable(await paymentsHtml(base, cookie));
+    assert.match(page, /<p class="muted">Coachatron keeps 5% of each payment, never more than \$79 a month, plus the card company's processing fee from your account\.<\/p>/);
+    assert.match(page, /<p class="muted fee-cap-line">Coachatron's fee this month: \$42\.10\. It never goes over \$79\.<\/p>/);
+
+    await feeThisMonth(db, seed.coach.id, 3590);
+    hostedRef(await tap(base, seed, await startBooking(base, seed)), relay);
+    assert.equal((await payHosted(base, relay, 'ns_pay_week_capped')).status, 200);
+    await intoThisWeek(db, seed);
+    assert.equal((await summarizeMoney(db, seed.coach.id, new Date())).feeReducedThisWeekCents, 75);
+    page = readable(await paymentsHtml(base, cookie));
+    // $35.00 less 5% is $33.25, and the 75 cents the cap took off stayed with the coach.
+    assert.match(page, /<p class="money-figure">\$34\.00<\/p>\n {10}<p class="muted">Includes \$0\.75 off Coachatron's fee\.<\/p>/);
+    assert.match(page, /Coachatron keeps up to 5% of each payment, never more than \$79 a month,/);
+    assert.match(
+      page,
+      /<p class="muted fee-cap-line">You reached \$79 this month\. Coachatron takes 1 cent a payment until next month\. If we ever take more, the difference comes off your next fees\.<\/p>/,
+    );
+    for (const line of page.match(/<p class="muted fee-cap-line">[^<]*<\/p>/g) ?? []) assert.doesNotMatch(line, NOT_SAID, line);
+  });
+});
+
+test('Payments without a cap has no month line and names no cap', async () => {
+  await scene(CREDIT, async ({ relay, db, base }) => {
+    const seed = await payableCoach(db, relay);
+    const page = readable(await paymentsHtml(base, await coachCookie(db, seed.coach.id)));
+    assert.doesNotMatch(page, /fee-cap-line|never more than/);
+    assert.match(page, /Coachatron keeps 5% of each payment, plus the card company's processing fee from your account\./);
   });
 });

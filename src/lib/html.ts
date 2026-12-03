@@ -2,8 +2,9 @@
  * template that escapes interpolated values by default, plus a `raw()`
  * escape hatch for pre-built markup. */
 
-import { platformFeePercent, SMS_BRAND, SMS_PURPOSE, SUPPORT_EMAIL } from '../config.js';
+import { platformFeeCapCents, platformFeePercent, SMS_BRAND, SMS_PURPOSE, SUPPORT_EMAIL } from '../config.js';
 import { canonicalUrl } from './siteHost.js';
+import { formatCoachDollars } from './time.js';
 
 export function escapeHtml(value: unknown): string {
   return String(value)
@@ -812,16 +813,24 @@ export function coachHeader(active: CoachNavKey, coach: CoachAccountInfo): SafeH
 export const SESSION_CREDITS_EXPLANATION =
   'Session credits are sessions clients paid for but have not used yet.';
 
-/** What Coachatron keeps, at the rate it takes now (platformFeeBps). */
+/** ", never more than $79 a month" while a monthly cap is set
+ * (platformFeeCapCents), else nothing. */
+export function platformFeeCapWords(): string {
+  const cap = platformFeeCapCents();
+  return cap === null ? '' : `, never more than ${formatCoachDollars(cap)} a month`;
+}
+
+/** What Coachatron keeps, at the rate it takes now (platformFeeBps), and
+ * the monthly cap when one is set. */
 export function platformFeeDisclosure(): string {
-  return `Coachatron keeps ${platformFeePercent()} of each payment, plus the card company's processing fee from your account.`;
+  return `Coachatron keeps ${platformFeePercent()} of each payment${platformFeeCapWords()}, plus the card company's processing fee from your account.`;
 }
 
 /** The same line for a week in which Coachatron took less than that from a
  * payment (SPEC.md §9.6): the rate is then the most it keeps, not what it
  * kept from each. */
 export function platformFeeDisclosureLowered(): string {
-  return `Coachatron keeps up to ${platformFeePercent()} of each payment, plus the card company's processing fee from your account.`;
+  return `Coachatron keeps up to ${platformFeePercent()} of each payment${platformFeeCapWords()}, plus the card company's processing fee from your account.`;
 }
 
 export function smsConsentCheckbox(): SafeHtml {

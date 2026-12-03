@@ -1,12 +1,13 @@
 import { randomBytes } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { inTransaction, type DbClient } from '../db/client.js';
-import { appEnv, coachInviteStage, platformFeeBps } from '../config.js';
+import { appEnv, coachInviteStage, platformFeeBps, platformFeeCapCents } from '../config.js';
 import { postAlert } from '../lib/alerts.js';
 import { buyerRef, checkoutReturnUrl, storeBaseUrl, type CheckoutPurchase } from '../relay/buy-link.js';
 import { CHECKOUT_TIMEOUT_MS, createSellerCheckout, SellerError, type SellerCheckout } from '../relay/seller.js';
 import { giveInviteCredit } from './inviteCredit.js';
 import { FEE_CHECKOUT_COACH_LIMITS, FEE_CHECKOUT_LIMITS, feeCheckoutCoachKey, takeRequest } from './requestLimits.js';
+import { zonedParts, zonedTimeToUtc } from './scheduling.js';
 
 /** A lower Coachatron fee at checkout (SPEC.md §9.6).
  *
@@ -16,6 +17,13 @@ import { FEE_CHECKOUT_COACH_LIMITS, FEE_CHECKOUT_LIMITS, feeCheckoutCoachKey, ta
  * application fee, and sends the parent to the relay's page for it. In any
  * doubt the parent pays through the signed buy link at the standard fee, as
  * every parent did before, so paying is never held up by this.
+ *
+ * The same checkout keeps a coach's month at or under the monthly cap
+ * (PLATFORM_FEE_CAP_CENTS): once a payment would take the month past it,
+ * the fee is lowered to what is left under it. Every way that gives up
+ * sends the parent to the signed buy link at the standard fee, so a week
+ * after each month ends, whatever the month took above the cap becomes fee
+ * credit (settleMonthlyCaps).
  *
  * Nothing here is money. Fee credit only lowers the fee Coachatron takes
  * from a payment made to the coach's own payment account: it is never paid
@@ -100,8 +108,17 @@ function inProduction(): boolean {
  *
  * A refund that is asked for, on its way or failed changes nothing: only a
  * refund that went through does, for as long as it stands. Never below 0.
+ *
+ * With `inviteSources` false only `cap` and `adjust` rows count: while the
+ * lower fee from invites is not switched on (COACH_INVITE_LINKS is not
+ * "credit"), what a month took above the cap still comes off.
  */
-export async function availableFeeCredit(db: DbClient, coachId: number, now: Date): Promise<number> {
+export async function availableFeeCredit(
+  db: DbClient,
+  coachId: number,
+  now: Date,
+  opts: { inviteSources?: boolean } = {},
+): Promise<number> {
   const result = await db.query<{ cents: number }>(
     `select greatest(
        coalesce((
@@ -110,6 +127,7 @@ export async function availableFeeCredit(db: DbClient, coachId: number, now: Dat
            and (c.payment_ref is null
                 or not exists (select 1 from refund r where r.payment_ref = c.payment_ref and r.status = 'refunded'))
            and (not $3::boolean or c.source <> 'invite' or c.live is true)
+           and ($4::boolean or c.source in ('cap', 'adjust'))
        ), 0)
        - coalesce((
          select sum(k.use_cents) from fee_checkout k
@@ -119,9 +137,99 @@ export async function availableFeeCredit(db: DbClient, coachId: number, now: Dat
                  and not exists (select 1 from refund r where r.payment_ref = k.payment_ref and r.status = 'refunded')))
        ), 0),
        0)::int as cents`,
-    [coachId, now.toISOString(), inProduction()],
+    [coachId, now.toISOString(), inProduction(), opts.inviteSources !== false],
   );
   return Number(result.rows[0]?.cents ?? 0);
+}
+
+// ---- The monthly cap ----
+
+/** A calendar month in a time zone: its first moment, the first moment of
+ * the next, and its name (YYYY-MM). */
+export interface CalendarMonth {
+  from: Date;
+  until: Date;
+  period: string;
+}
+
+/** The calendar month `at` falls in, as the calendar reads in `tz`. Each
+ * edge is that zone's own midnight, so a month with a clock change in it is
+ * still whole. */
+export function calendarMonth(at: Date, tz: string): CalendarMonth {
+  const { year, month } = zonedParts(at, tz);
+  const next = month === 12 ? { year: year + 1, month: 1 } : { year, month: month + 1 };
+  return {
+    from: zonedTimeToUtc(year, month, 1, 0, 0, tz, 'earlier'),
+    until: zonedTimeToUtc(next.year, next.month, 1, 0, 0, tz, 'earlier'),
+    period: `${year}-${String(month).padStart(2, '0')}`,
+  };
+}
+
+/**
+ * What counts toward a coach's monthly cap in `month`, in cents: for each
+ * payment recorded while a cap was in force (`month_cap_cents`) and paid in
+ * the month, the fee Coachatron took plus the fee credit used on it, so
+ * credit lowers what a coach at the cap pays too. A refunded payment does
+ * not count, and in production a test one does not. A fee nobody could
+ * name counts at the standard rate.
+ *
+ * With `held`, checkouts still reserved count as well, at the fee they ask
+ * for plus the credit they use: two checkouts at once cannot both use the
+ * room left under the cap.
+ */
+async function countedTowardCap(db: DbClient, coachId: number, month: CalendarMonth, now: Date, held: boolean): Promise<number> {
+  const result = await db.query<{ cents: number }>(
+    `select (
+       coalesce((
+         select sum(coalesce(f.fee_cents, (f.amount_cents * $5::int) / 10000) + coalesce(k.use_cents, 0))
+         from payment_fee f
+         left join fee_checkout k on k.id = f.fee_checkout_id and k.status = 'spent'
+         where f.coach_id = $1 and f.paid_at >= $2 and f.paid_at < $3 and f.month_cap_cents is not null
+           and not exists (select 1 from refund r where r.payment_ref = f.payment_ref and r.status = 'refunded')
+           and (not $6::boolean or f.live)
+       ), 0)
+       + case when $7::boolean then coalesce((
+         select sum(k.full_fee_cents - k.cap_off_cents) from fee_checkout k
+         where k.coach_id = $1 and k.status = 'held' and k.held_until > $4
+           and k.created_at >= $2 and k.created_at < $3
+           and (not $6::boolean or k.live)
+       ), 0) else 0 end
+     )::int as cents`,
+    [coachId, month.from.toISOString(), month.until.toISOString(), now.toISOString(), platformFeeBps(), inProduction(), held],
+  );
+  return Number(result.rows[0]?.cents ?? 0);
+}
+
+async function coachTz(db: DbClient, coachId: number): Promise<string | null> {
+  const result = await db.query<{ tz: string }>('select tz from coach where id = $1', [coachId]);
+  return result.rows[0]?.tz ?? null;
+}
+
+/** How much more Coachatron may take from this coach this month before the
+ * cap, in cents (0 or less once it is reached), counting checkouts still
+ * reserved. Null when no cap is set. */
+async function capLeftCents(db: DbClient, coachId: number, now: Date): Promise<number | null> {
+  const cap = platformFeeCapCents();
+  if (cap === null) return null;
+  const tz = await coachTz(db, coachId);
+  if (!tz) return null;
+  return cap - (await countedTowardCap(db, coachId, calendarMonth(now, tz), now, true));
+}
+
+/** The cap and what counts toward it so far this month, for the Payments
+ * screen: payments only, not checkouts still open. Null when no cap is set. */
+export async function monthCapStanding(db: DbClient, coachId: number, now: Date): Promise<{ capCents: number; countedCents: number } | null> {
+  const cap = platformFeeCapCents();
+  if (cap === null) return null;
+  const tz = await coachTz(db, coachId);
+  if (!tz) return null;
+  return { capCents: cap, countedCents: await countedTowardCap(db, coachId, calendarMonth(now, tz), now, false) };
+}
+
+/** Whether a checkout has anything to lower its fee with: fee credit to
+ * use, or a cap it would pass. */
+function somethingComesOff(amountCents: number, availableCents: number, capLeft: number | null): boolean {
+  return availableCents > 0 || (capLeft !== null && capLeft < standardFeeCents(amountCents));
 }
 
 // ---- The plan for one checkout ----
@@ -135,6 +243,8 @@ export interface FeePlan {
   feeCents: number;
   /** How much of the coach's fee credit the checkout uses. */
   useCents: number;
+  /** How much the monthly cap takes off, apart from fee credit. */
+  capOffCents: number;
 }
 
 /**
@@ -144,22 +254,39 @@ export interface FeePlan {
  * is still at least the fee aimed at: the checkout never uses more than the
  * coach has, and at least 1 cent of fee always stays.
  *
+ * With `capLeftCents` (what the coach's month may still take before the
+ * monthly cap; null when no cap is set) the fee is first held to that, and
+ * credit comes off what is left. The cap's part (`capOffCents`) is kept
+ * apart from the credit used, and credit is never used for what the cap
+ * already took off.
+ *
  * Null when nothing would come off. Above $100 one basis point is more than
  * a cent, so a small credit cannot lower some amounts.
  *
  * $35.00 with 60 cents to use: the standard fee is 175, the fee aimed at
- * 115, the rate 329 basis points, the fee 115, and 60 cents are used.
+ * 115, the rate 329 basis points, the fee 115, and 60 cents are used. With
+ * 100 cents left under the cap as well: the fee is held to 100, the fee
+ * aimed at is 40, the rate 115 basis points, the fee 40, 60 cents are used
+ * and the cap takes 75 off.
  */
-export function planFeeCheckout(amountCents: number, availableCents: number): FeePlan | null {
+export function planFeeCheckout(amountCents: number, availableCents: number, capLeftCents: number | null = null): FeePlan | null {
   if (!Number.isInteger(amountCents) || amountCents <= 0) return null;
-  if (!Number.isInteger(availableCents) || availableCents <= 0) return null;
+  if (!Number.isInteger(availableCents) || availableCents < 0) return null;
+  if (capLeftCents !== null && !Number.isInteger(capLeftCents)) return null;
   const full = standardFeeCents(amountCents);
-  const target = Math.max(full - Math.min(availableCents, full), 1);
+  const capped = capLeftCents === null ? full : Math.min(full, Math.max(capLeftCents, 0));
+  const use = Math.min(availableCents, capped);
+  const target = Math.max(capped - use, 1);
+  if (target >= full) return null;
   const bps = Math.ceil((target * 10000) / amountCents);
   const fee = Math.floor((amountCents * bps) / 10000);
-  const use = full - fee;
-  if (use <= 0) return null;
-  return { fullFeeCents: full, feeBps: bps, feeCents: fee, useCents: use };
+  // The relay rounds the fee down from a whole rate, so the fee can be a
+  // little above the one aimed at: what credit pays shrinks by that, and
+  // never grows.
+  const useCents = Math.max(0, Math.min(use, capped - fee));
+  const capOffCents = full - fee - useCents;
+  if (useCents + capOffCents <= 0) return null;
+  return { fullFeeCents: full, feeBps: bps, feeCents: fee, useCents, capOffCents };
 }
 
 // ---- The checkout ----
@@ -262,10 +389,11 @@ interface Reserved {
   plan: FeePlan | null;
 }
 
-/** Reads what the coach can use and reserves from it, one checkout at a
- * time for the coach. Null when the booking has had its checkouts, nothing
- * is left to use, or the wait for the coach's lock left too little of the
- * parent's wait (`left`) for the relay to answer in. */
+/** Reads what the coach can use and what is left under the monthly cap,
+ * and reserves from them, one checkout at a time for the coach. Null when
+ * the booking has had its checkouts, nothing would come off, or the wait
+ * for the coach's lock left too little of the parent's wait (`left`) for
+ * the relay to answer in. */
 async function reserve(
   db: DbClient,
   args: FeeCheckoutRequest,
@@ -283,9 +411,10 @@ async function reserve(
     if (!enoughToAsk(left())) return null;
     const made = await tx.query<{ n: number }>('select count(*)::int as n from fee_checkout where booking_id = $1', [args.bookingId]);
     if (Number(made.rows[0]?.n ?? 0) >= FEE_CHECKOUTS_PER_BOOKING) return null;
-    const available = await availableFeeCredit(tx, args.coachId, now);
-    if (available <= 0) return null;
-    const plan = row.reading ? null : planFeeCheckout(args.amountCents, available);
+    const available = await availableFeeCredit(tx, args.coachId, now, { inviteSources: coachInviteStage() === 'credit' });
+    const capLeft = await capLeftCents(tx, args.coachId, now);
+    if (!somethingComesOff(args.amountCents, available, capLeft)) return null;
+    const plan = row.reading ? null : planFeeCheckout(args.amountCents, available, capLeft);
     if (!row.reading && !plan) return null;
     const idemKey = randomBytes(16).toString('hex');
     // The insert takes locks of its own, on the rows of the coach and the
@@ -297,8 +426,9 @@ async function reserve(
     await limitLockWait(tx, left);
     const inserted = await tx.query<{ id: number }>(
       `insert into fee_checkout
-         (coach_id, booking_id, buyer_ref, amount_cents, full_fee_cents, fee_bps, use_cents, status, idem_key, live, held_until, created_at, rate_bps)
-       values ($1, $2, $3, $4, $5, $6, $7, 'held', $8, $9, $10, $11, $12)
+         (coach_id, booking_id, buyer_ref, amount_cents, full_fee_cents, fee_bps, use_cents, status, idem_key, live, held_until, created_at, rate_bps,
+          cap_off_cents)
+       values ($1, $2, $3, $4, $5, $6, $7, 'held', $8, $9, $10, $11, $12, $13)
        returning id`,
       [
         args.coachId,
@@ -313,6 +443,7 @@ async function reserve(
         new Date(now.getTime() + FEE_HOLD_MS).toISOString(),
         now.toISOString(),
         platformFeeBps(),
+        plan?.capOffCents ?? 0,
       ],
     );
     return { id: inserted.rows[0].id, idemKey, plan };
@@ -418,14 +549,14 @@ async function keepAnswer(
 }
 
 async function tryFeeCheckout(db: DbClient, args: FeeCheckoutRequest, now: Date, left: TimeLeft): Promise<string | null> {
-  // 1. Only while the lower fee is switched on, and only for a coach whose
-  // payment account the relay has reported as a test or a live one. The
-  // call below names that mode, so it only repeats what the relay chooses
-  // by itself, as it does for a signed buy link. A mode nobody has reported
-  // is never guessed: naming the wrong one would ask the relay for a
-  // checkout in a mode the coach's other payments are not in. In production
-  // the account must be a live one.
-  if (coachInviteStage() !== 'credit') return null;
+  // 1. Only while the lower fee is switched on or a monthly cap is set,
+  // and only for a coach whose payment account the relay has reported as a
+  // test or a live one. The call below names that mode, so it only repeats
+  // what the relay chooses by itself, as it does for a signed buy link. A
+  // mode nobody has reported is never guessed: naming the wrong one would
+  // ask the relay for a checkout in a mode the coach's other payments are
+  // not in. In production the account must be a live one.
+  if (coachInviteStage() !== 'credit' && platformFeeCapCents() === null) return null;
   const account = await db.query<{ test_mode: boolean | null }>('select test_mode from coach_payments where coach_id = $1', [args.coachId]);
   const testMode = account.rows[0]?.test_mode ?? null;
   if (testMode === null) return null;
@@ -445,10 +576,12 @@ async function tryFeeCheckout(db: DbClient, args: FeeCheckoutRequest, now: Date,
   );
   if (again.rows[0]) return hostedCheckoutUrl(again.rows[0].checkout_ref);
 
-  // 3. Only a checkout for a coach who has something to use leaves the
-  // signed buy link.
-  const available = await availableFeeCredit(db, args.coachId, now);
-  if (available <= 0) return null;
+  // 3. Only a checkout that something would lower leaves the signed buy
+  // link: fee credit the coach can use (an invite's only while the lower fee
+  // is switched on), or a monthly cap the payment would pass.
+  const available = await availableFeeCredit(db, args.coachId, now, { inviteSources: coachInviteStage() === 'credit' });
+  const capLeft = await capLeftCents(db, args.coachId, now);
+  if (!somethingComesOff(args.amountCents, available, capLeft)) return null;
 
   // 4. The rate guard. A lower fee is worked out from the standard rate, so
   // it is asked for only while a recent reading shows the relay still takes
@@ -461,7 +594,7 @@ async function tryFeeCheckout(db: DbClient, args: FeeCheckoutRequest, now: Date,
   if (reading && args.amountCents < RATE_READING_MIN_CENTS) return null;
 
   // 5. Nothing would come off this amount: nothing is reserved or asked.
-  if (!reading && !planFeeCheckout(args.amountCents, available)) return null;
+  if (!reading && !planFeeCheckout(args.amountCents, available, capLeft)) return null;
 
   // 6. Reserve, then ask the relay once, outside any transaction. The
   // parent has been waiting since the tap, and the waits for locks while
@@ -511,11 +644,13 @@ async function tryFeeCheckout(db: DbClient, args: FeeCheckoutRequest, now: Date,
  * Where to send a parent to pay for this purchase when the coach's fee
  * credit lowers the fee: the relay's page for a checkout the app asked for.
  * Null means "use the signed buy link", which is the answer in every case of
- * doubt: the lower fee is off, the coach has nothing to use, the mode of
- * the coach's payment account is not known, the rate is unconfirmed, the
- * visitor's address has started as many checkouts as it may, the relay
- * refused or was slow, or its answer did not check out. It never throws, so
- * it cannot keep a parent from paying.
+ * doubt: the lower fee is off and no cap is set, nothing would come off,
+ * the mode of the coach's payment account is not known, the rate is
+ * unconfirmed, the visitor's address has started as many checkouts as it
+ * may, the relay refused or was slow, or its answer did not check out. It
+ * never throws, so it cannot keep a parent from paying. What the buy link
+ * takes above the monthly cap comes back with the month's settling
+ * (settleMonthlyCaps).
  *
  * `left` is what remains of the parent's wait: FEE_CHECKOUT_WAIT_MS from
  * this call on, unless the caller counts it. The waits for the locks the
@@ -602,8 +737,8 @@ async function insertPaymentFee(db: DbClient, facts: PaidFeeFacts, record: FeeRe
   const written = await db.query<{ inserted: boolean }>(
     `insert into payment_fee
        (payment_ref, coach_id, amount_cents, fee_cents, fee_source, live, from_payment_id, fee_checkout_id, paid_at,
-        credit_decided_at, recorded_at)
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10)
+        credit_decided_at, recorded_at, month_cap_cents)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10, $11)
      on conflict (payment_ref) do update set
        fee_cents = excluded.fee_cents, fee_source = excluded.fee_source, fee_checkout_id = excluded.fee_checkout_id
      where payment_fee.fee_source = 'unknown' and excluded.fee_source = 'checkout'${saysIfNew ? WROTE_NEW_ROW_SQL : ''}`,
@@ -618,6 +753,7 @@ async function insertPaymentFee(db: DbClient, facts: PaidFeeFacts, record: FeeRe
       record.feeCheckoutId,
       facts.paidAt.toISOString(),
       now.toISOString(),
+      platformFeeCapCents(),
     ],
   );
   return written.rows[0]?.inserted === true;
@@ -794,12 +930,94 @@ export async function repairPaymentFees(db: DbClient, now: Date): Promise<number
   return due.rows.length;
 }
 
+// ---- Settling each month against the cap ----
+
+/** How long after a month ends it is settled against the cap: by then the
+ * refunds asked for in it have mostly gone through, and the relay has
+ * delivered any paid event it was retrying. */
+export const CAP_SETTLE_WAIT_MS = 7 * DAY_MS;
+/** Payments looked at in one tick. */
+const CAP_SETTLE_BATCH = 500;
+
+/**
+ * The tick's month-end step for the monthly cap. A week after a coach's
+ * month ends (in the coach's time zone), whatever counted toward the cap in
+ * it (countedTowardCap: payments, not checkouts) above the lowest cap in
+ * force on any of its payments becomes one fee credit row, source `cap`,
+ * usable at once, in test and live alike. That is what the signed buy link
+ * took above the cap whenever the lower checkout gave up. It comes off the
+ * coach's next fees and is never paid out.
+ *
+ * Each month is settled once (`fee_cap_month`), whether or not it went
+ * over, and its payments are marked. A payment recorded after its month was
+ * settled, or a refund that goes through after it, changes nothing. Returns
+ * how many months were settled.
+ */
+export async function settleMonthlyCaps(db: DbClient, now: Date): Promise<number> {
+  const due = await db.query<{ coach_id: number; tz: string; paid_at: string | Date }>(
+    `select f.coach_id, c.tz, f.paid_at
+     from payment_fee f
+     join coach c on c.id = f.coach_id
+     where f.month_cap_cents is not null and f.cap_settled_at is null and f.paid_at < $1
+     order by f.paid_at, f.payment_ref
+     limit ${CAP_SETTLE_BATCH}`,
+    [new Date(now.getTime() - CAP_SETTLE_WAIT_MS).toISOString()],
+  );
+  const months = new Map<string, { coachId: number; month: CalendarMonth }>();
+  for (const row of due.rows) {
+    const month = calendarMonth(new Date(row.paid_at), row.tz);
+    if (month.until.getTime() + CAP_SETTLE_WAIT_MS > now.getTime()) continue;
+    months.set(`${row.coach_id} ${month.period}`, { coachId: row.coach_id, month });
+  }
+  for (const { coachId, month } of months.values()) await settleCapMonth(db, coachId, month, now);
+  return months.size;
+}
+
+/** Settles one coach's month, under the coach's fee credit lock. */
+async function settleCapMonth(db: DbClient, coachId: number, month: CalendarMonth, now: Date): Promise<void> {
+  await inTransaction(db, async (tx) => {
+    await lockCoachFeeCredit(tx, coachId);
+    const range = [coachId, month.from.toISOString(), month.until.toISOString()];
+    const caps = await tx.query<{ cap_cents: number | null }>(
+      `select min(month_cap_cents)::int as cap_cents from payment_fee
+       where coach_id = $1 and paid_at >= $2 and paid_at < $3 and month_cap_cents is not null`,
+      range,
+    );
+    const cap = caps.rows[0]?.cap_cents ?? null;
+    if (cap !== null) {
+      const counted = await countedTowardCap(tx, coachId, month, now, false);
+      const over = Math.max(counted - cap, 0);
+      const settled = await tx.query(
+        `insert into fee_cap_month (coach_id, period, counted_cents, cap_cents, over_cents, settled_at)
+         values ($1, $2, $3, $4, $5, $6)
+         on conflict do nothing
+         returning coach_id`,
+        [coachId, month.period, counted, cap, over, now.toISOString()],
+      );
+      if (settled.rows.length > 0 && over > 0) {
+        await tx.query(
+          `insert into fee_credit (coach_id, source, amount_cents, usable_at, note, period, created_at)
+           values ($1, 'cap', $2, $3, $4, $5, $3)
+           on conflict do nothing`,
+          [coachId, over, now.toISOString(), `Above the monthly cap of ${cap} cents in ${month.period}`, month.period],
+        );
+      }
+    }
+    await tx.query(
+      `update payment_fee set cap_settled_at = $4
+       where coach_id = $1 and paid_at >= $2 and paid_at < $3 and month_cap_cents is not null and cap_settled_at is null`,
+      [...range, now.toISOString()],
+    );
+  });
+}
+
 // ---- What the coach's screens say ----
 
 /** A payment that was charged less than the standard fee: the checkout it
- * was made through used some fee credit. `k` is the fee_checkout alias. */
+ * was made through used some fee credit, or the monthly cap took some off.
+ * `k` is the fee_checkout alias. */
 export function feeWasReducedSql(k: string): string {
-  return `(${k}.status = 'spent' and ${k}.use_cents > 0)`;
+  return `(${k}.status = 'spent' and (${k}.use_cents > 0 or ${k}.cap_off_cents > 0))`;
 }
 
 /** Whether this payment was charged less than the standard fee, so no

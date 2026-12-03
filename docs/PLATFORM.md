@@ -258,8 +258,9 @@ SPEC.md §8.1.
   to hold it from payments made to coaches they invited, and an invited
   coach gets some of their own (the next item). With no rows the app
   behaves as before.
-  - **When.** Only while `COACH_INVITE_LINKS` is `credit`, only for a coach
-    who has something to use, and only for a coach whose payment account
+  - **When.** Only while `COACH_INVITE_LINKS` is `credit` or a monthly cap
+    is set (the next item), only for a checkout something would lower (fee
+    credit to use, or a cap it would pass), and only for a coach whose payment account
     the relay has reported as a test or a live one
     (`coach_payments.test_mode`); in production only a live one. The call
     names that mode in `X-Store-Mode`, so it repeats what the relay chooses
@@ -382,6 +383,33 @@ SPEC.md §8.1.
     letter. Any other text in its place is dropped whole. An answer that is
     not JSON is not quoted either: its log line names the kind of error and
     nothing of the answer.
+- **The monthly cap** *(2026-12-03, SPEC.md §9.3; `src/domain/feeCredit.ts`,
+  migration 0050)*. `PLATFORM_FEE_CAP_CENTS` (unset: no cap) is the most
+  Coachatron takes from one coach in a calendar month in `coach.tz`.
+  - **What counts.** For each payment in the month recorded while a cap was
+    set (`payment_fee.month_cap_cents`), not `refunded`, and in production
+    live: its fee plus the `use_cents` of the checkout it was paid through.
+    At checkout, `held` rows that have not lapsed count too, at
+    `full_fee_cents - cap_off_cents`.
+  - **At checkout.** The same path as fee credit, under the same lock. The
+    plan first holds the fee to what is left under the cap (at least 1 cent),
+    then takes fee credit off what remains; `cap_off_cents` records the
+    cap's part apart from `use_cents`, so the cap never uses credit. While
+    `COACH_INVITE_LINKS` is not `credit`, only `cap` and `adjust` credit is
+    used. The rate guard applies as for credit.
+  - **The month's settling.** Every fallback above charges the full rate,
+    so a tick step (`settleMonthlyCaps`) settles each coach's month from 7
+    days after it ends: what counted above the lowest cap on its payments
+    becomes one `fee_credit` row, source `cap`, `period` `YYYY-MM`, usable
+    at once, `live` null. `fee_cap_month` records each settled month (over
+    or not), the month's payments get `cap_settled_at`, and a month is never
+    settled twice. A month whose payments were capped is settled even after
+    the variable is unset.
+  - **Screens.** The Payments fee line and the connect banner add "never
+    more than $79 a month"; Payments shows "Coachatron's fee this month"
+    (payments only) or that the cap is reached; the week's "off
+    Coachatron's fee" counts `use_cents + cap_off_cents`; the landing page's
+    Pricing names the cap.
 - **Fee credit from invited coaches** *(2026-11-30, SPEC.md §9.6;
   `src/domain/inviteCredit.ts`, migration 0048)*. Only while
   `COACH_INVITE_LINKS` is `credit`. With the switch unset or `on` none of

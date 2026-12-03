@@ -476,8 +476,8 @@ for two children with one phone draws from one pool.
 transaction, never more than $79 a month**, on top of Stripe's processing (its
 standard US online card rate, 2.9% + 30¢, when this was written), which Stripe
 takes from the coach's account. 2% is the standard fee and the most a payment
-takes; a payment to a coach who holds fee credit can take less (§9.6). The
-monthly cap is built separately from the rate. *(Locked 2026-09-22 at 5%. A
+takes; a payment to a coach who holds fee credit, or whose month reaches
+the cap, takes less (§9.6, below). *(Locked 2026-09-22 at 5%. A
 competitor scan on 2026-12-03 found 5% cost a coach more than the flat-fee
 tools they compare it with once they book a few hundred dollars a month.)*
 
@@ -501,6 +501,28 @@ coaches who connect later. Updated 2026-12-03: the rate was 500 in code.)*
 *(Updated 2026-12-03: a $49/mo, 0% fee plan was offered here for coaches past
 about $1,000/mo at 5%. The monthly cap replaces it: no coach pays more than
 $79 a month.)*
+
+**The monthly cap.** `PLATFORM_FEE_CAP_CENTS` (7900; unset is no cap) is the
+most Coachatron takes from one coach in a calendar month, in the coach's own
+time zone. What counts toward it is each payment's fee plus the fee credit
+used on it (§9.6), so a coach's savings from invites still lower what they
+pay once they reach it: a month costs `min(2% of payments, $79)` less the
+savings used. Refunded payments do not count, nor, in production, test ones.
+Only payments recorded while a cap was set count (`payment_fee.month_cap_cents`).
+
+It is kept in two layers. At checkout, once a payment would take the month
+past the cap, Coachatron asks the relay's charge route for the fee left
+under it (1 cent once the cap is reached), counting checkouts still open,
+under the same per-coach lock as fee credit. The relay charges every signed
+buy link the full rate and never totals a month, so every way that gives
+up (the relay slow or refusing, the rate guard, request limits) takes the
+full rate. So a week after each month ends, the tick settles the month: what
+it took above the cap becomes one `fee_credit` row, source `cap`, usable at
+once, that comes off the coach's next fees. Nothing is paid out. Each month
+is settled once (`fee_cap_month`); a refund or a paid event that arrives
+after that changes nothing. The Payments screen shows the month so far, or
+that the cap is reached, and the fee line and the landing page name the cap
+while it is set. Detail in `docs/PLATFORM.md` §2.2.
 
 A lower fee on one payment needs no relay change. Coachatron's buy links
 carry no fee, and the relay gives a public buy link the Connect row's rate;
@@ -954,7 +976,7 @@ hide-from-public, 0045 the text assistant's review link. 0046 is coach
 invite links, 0047 the lower fee at checkout, and 0048 when a coach accepted
 the invite rules, §9.6.)*
 
-Added since the sketch (migrations 0013–0049): `request_limit` (fixed-window
+Added since the sketch (migrations 0013–0050): `request_limit` (fixed-window
 counts per client address, phone, or email) and `otp_code.attempts`;
 `coach.email_verified_at`; `coach_payments` (whether the coach can take
 charges, and the payment texts owed) and `payments_link`;
@@ -1006,6 +1028,11 @@ the invite rules on their link). From it on, `fee_credit` rows with source
 Migration 0049 adds `fee_checkout.rate_bps` (the rate in force when the
 checkout was asked for, so the rate guard reads only readings taken at the
 rate in force now; null on older rows) (§9.3, PLATFORM §2.2).
+Migration 0050 adds the monthly cap (§9.3): `fee_checkout.cap_off_cents`
+(what the cap took off a checkout, apart from fee credit),
+`payment_fee.month_cap_cents` and `cap_settled_at`, `fee_credit` source
+`cap` with its `period` (one a month at most), and `fee_cap_month` (each
+coach's month as it was settled).
 
 Two column names predate the move to Stripe and were kept: `square_merchant_id`
 is unused (a coach reaches their Stripe account through

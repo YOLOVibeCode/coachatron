@@ -74,6 +74,7 @@ import {
   type CoachAccountInfo,
   CONTACT_HINT_SCRIPT,
   VERIFY_CODE_SCRIPT,
+  platformFeeCapWords,
   platformFeeDisclosure,
   platformFeeDisclosureLowered,
   SESSION_CREDITS_EXPLANATION,
@@ -104,7 +105,7 @@ import { clockTime, dollarsToCents, LIMITS, rowId, wholeNumber } from '../lib/in
 import { canWaive, CREDIT_WITHDRAWN_SQL, waiveBooking } from '../domain/policy.js';
 import { registerPricingRoutes } from './pricingPage.js';
 import { summarizeMoney } from '../domain/money.js';
-import { paymentFeeWasReduced } from '../domain/feeCredit.js';
+import { monthCapStanding, paymentFeeWasReduced } from '../domain/feeCredit.js';
 import { moneyDownloadRouter, renderDownloadBlock } from './moneyExport.js';
 import { namesList } from '../domain/bookingMessages.js';
 import { describeAttention, listPaymentAttention, type AttentionItem } from '../domain/paymentAttention.js';
@@ -3540,6 +3541,19 @@ const RETURN_NOTICES: Record<string, string> = {
 
 const PAYMENTS_CONNECT_PATH = '/app/money/payments';
 
+/** While a monthly cap is set (SPEC.md §9.3): what counts toward it so far
+ * this month, or that it is reached. */
+function renderFeeCapLine(standing: { capCents: number; countedCents: number } | null): SafeHtml {
+  if (!standing) return raw('');
+  const cap = formatCoachDollars(standing.capCents);
+  if (standing.countedCents >= standing.capCents) {
+    return html`
+          <p class="muted fee-cap-line">You reached ${cap} this month. Coachatron takes 1 cent a payment until next month. If we ever take more, the difference comes off your next fees.</p>`;
+  }
+  return html`
+          <p class="muted fee-cap-line">Coachatron's fee this month: ${formatCoachDollars(standing.countedCents)}. It never goes over ${cap}.</p>`;
+}
+
 function netAfterPlatformFee(grossCents: number): number {
   return Math.round((grossCents * (10000 - platformFeeBps())) / 10000);
 }
@@ -3564,7 +3578,7 @@ function renderPaymentsPageTopBanner(state: PaymentsState, notice: string | null
   }
   return html`<div class="payments-banner" role="status">
       <p><strong>Clients can't book yet</strong></p>
-      <p class="payments-banner-lead">Connect a payment account so clients can pay you when they book. Coachatron keeps ${feePercent} of each payment.</p>
+      <p class="payments-banner-lead">Connect a payment account so clients can pay you when they book. Coachatron keeps ${feePercent} of each payment${platformFeeCapWords()}.</p>
       ${notice ? html`<p>${notice}</p>` : raw('')}
       <form method="post" action="${PAYMENTS_CONNECT_PATH}">
         <label><input type="checkbox" name="agree" value="1" /> I accept the Coachatron marketplace terms (${SELLER_AGREEMENT_VERSION}).</label>
@@ -3728,6 +3742,7 @@ async function renderPaymentsPage(
   const weekDates = formatWeekRangeLabel(weekFrom, weekTo, coach.tz);
   const notice = opts.notice ?? null;
   const error = opts.error ?? null;
+  const capLine = renderFeeCapLine(await monthCapStanding(db, coach.id, now));
 
   res.status(opts.status ?? 200).send(
     page(
@@ -3746,7 +3761,7 @@ async function renderPaymentsPage(
           ${summary.refundedThisWeekCount > 0
             ? html`<p class="muted">Refunded: ${formatDollars(summary.refundedThisWeekCents)} (${summary.refundedThisWeekCount} ${summary.refundedThisWeekCount === 1 ? 'payment' : 'payments'}). Refunded bookings are not counted above.</p>`
             : raw('')}
-          <p class="muted">${feeOffCents > 0 ? platformFeeDisclosureLowered() : platformFeeDisclosure()}</p>
+          <p class="muted">${feeOffCents > 0 ? platformFeeDisclosureLowered() : platformFeeDisclosure()}</p>${capLine}
         </div>
         <h2>Session credits held by clients</h2>
         <div class="card">

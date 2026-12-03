@@ -25,7 +25,7 @@ import { CoachInviteRequired, coachInvitesOn, INVITE_ONLY_PAGE, inviteRefusal, s
 import { consumeStartLink, getOpenStartLink, reopenStartLink } from '../domain/startLink.js';
 import { clientKey, START_BOX_LIMITS, takeRequest } from '../domain/requestLimits.js';
 import { handleSetupMessage } from '../domain/setup.js';
-import { html, landingPage, landingSmsDisclosure, page, raw, smsConsentCheckbox } from '../lib/html.js';
+import { html, landingPage, landingSmsDisclosure, page, platformFeeCapWords, raw, smsConsentCheckbox } from '../lib/html.js';
 import { clearInviteCookie, feePicture, inviteOnForm, signUpInvite, visitorInvite, type InviteOnForm } from './coachInvite.js';
 import {
   COPY_SMS_NUMBER_SCRIPT,
@@ -241,7 +241,7 @@ function renderLanding(): string {
       </section>
       <section class="price" id="pricing">
         <h2>Pricing</h2>
-        <p class="price-lede">Free to start. ${platformFeePercent()} when they pay.</p>
+        <p class="price-lede">Free to start. ${platformFeePercent()} when they pay${platformFeeCapWords()}.</p>
         <p>Money goes straight to your own account. We never hold it. Card processing is extra, on top.</p>
       </section>
       ${bringACoach ? renderBringACoach() : raw('')}

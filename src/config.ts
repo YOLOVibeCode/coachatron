@@ -22,6 +22,23 @@ export function platformFeeBps(): number {
 export function platformFeePercent(): string {
   return `${platformFeeBps() / 100}%`;
 }
+
+/**
+ * The most Coachatron takes from one coach in a calendar month (in the
+ * coach's own time zone), in cents, from PLATFORM_FEE_CAP_CENTS: 7900 is
+ * $79 (owner's decision, 2026-12-03). Unset, blank, 0 or not a whole number
+ * of cents: no cap. Read at call time so tests can set it.
+ *
+ * A checkout that would pass it asks the relay for a lower fee
+ * (src/domain/feeCredit.ts), and a week after each month ends anything
+ * taken above it comes off the coach's next fees (settleMonthlyCaps).
+ */
+export function platformFeeCapCents(): number | null {
+  const raw = (process.env.PLATFORM_FEE_CAP_CENTS ?? '').trim();
+  if (!/^\d{1,7}$/.test(raw)) return null;
+  const cents = Number(raw);
+  return cents > 0 ? cents : null;
+}
 /** The marketplace terms the Money screen shows; must equal the relay Connect app's agreement_version. */
 export const SELLER_AGREEMENT_VERSION = 'v1';
 /** What a coach sells, for the payment provider's business profile. */

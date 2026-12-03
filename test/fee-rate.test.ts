@@ -10,6 +10,10 @@ import { DEFAULT_PLATFORM_FEE_BPS, platformFeeBps, platformFeePercent } from '..
 // Coachatron's fee comes from PLATFORM_FEE_BPS, read at call time, so each
 // environment moves together with its relay Connect row (docs/PLATFORM.md §1.1).
 
+// These pages are read with no monthly cap; test/fee-cap.test.ts reads them
+// with one. Each test file runs in its own process.
+delete process.env.PLATFORM_FEE_CAP_CENTS;
+
 const saved = process.env.PLATFORM_FEE_BPS;
 afterEach(() => {
   if (saved === undefined) delete process.env.PLATFORM_FEE_BPS;

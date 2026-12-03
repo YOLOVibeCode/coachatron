@@ -14,8 +14,9 @@ export interface MoneySummary {
   refundedThisWeekCount: number;
   refundedThisWeekCents: number;
   /** How much less than the standard fee Coachatron took from the payments
-   * counted in collected, because the coach's fee credit lowered it
-   * (SPEC.md §9.6). Each payment once; 0 when none was lowered. */
+   * counted in collected, because the coach's fee credit (SPEC.md §9.6) or
+   * the monthly cap (§9.3) lowered it. Each payment once; 0 when none was
+   * lowered. */
   feeReducedThisWeekCents: number;
 }
 
@@ -125,11 +126,12 @@ export async function summarizeMoney(db: DbClient, coachId: number, now: Date): 
        where coach_id = $1 and status = 'refunded' and refunded_at >= $2 and refunded_at < $3`,
       [coachId, thisWeekStart.toISOString(), nextWeekStart.toISOString()],
     ),
-    // What came off Coachatron's fee on the payments counted in collected:
-    // one row per payment, so a payment for several children counts once,
-    // and a refunded payment not at all.
+    // What came off Coachatron's fee on the payments counted in collected,
+    // by fee credit or by the monthly cap: one row per payment, so a
+    // payment for several children counts once, and a refunded payment not
+    // at all.
     db.query<{ total_cents: string }>(
-      `select coalesce(sum(k.use_cents), 0)::text as total_cents
+      `select coalesce(sum(k.use_cents + k.cap_off_cents), 0)::text as total_cents
        from fee_checkout k
        where k.coach_id = $1 and ${feeWasReducedSql('k')}
          and not exists (select 1 from refund r where r.payment_ref = k.payment_ref and r.status = 'refunded')
