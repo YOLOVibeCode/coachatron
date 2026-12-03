@@ -43,7 +43,6 @@ import {
   inviteRefusal,
   isInvited,
   signupAllowed,
-  usableInvite,
   type FoundInvite,
 } from '../domain/invites.js';
 import {
@@ -75,6 +74,7 @@ import {
   CONTACT_HINT_SCRIPT,
   VERIFY_CODE_SCRIPT,
   PLATFORM_FEE_DISCLOSURE,
+  PLATFORM_FEE_DISCLOSURE_LOWERED,
   SESSION_CREDITS_EXPLANATION,
   html,
   oneTimeCodeNote,
@@ -103,6 +103,7 @@ import { clockTime, dollarsToCents, LIMITS, rowId, wholeNumber } from '../lib/in
 import { canWaive, CREDIT_WITHDRAWN_SQL, waiveBooking } from '../domain/policy.js';
 import { registerPricingRoutes } from './pricingPage.js';
 import { summarizeMoney } from '../domain/money.js';
+import { paymentFeeWasReduced } from '../domain/feeCredit.js';
 import { moneyDownloadRouter, renderDownloadBlock } from './moneyExport.js';
 import { namesList } from '../domain/bookingMessages.js';
 import { describeAttention, listPaymentAttention, type AttentionItem } from '../domain/paymentAttention.js';
@@ -133,7 +134,17 @@ import { handleCoachMessage, loadScheduleAssistant, resolvePendingForCoach } fro
 import { getPendingByReviewToken } from '../domain/assistantPending.js';
 import { clearCookie, parseCookies, serializeCookie } from '../lib/cookies.js';
 import { calendarBlock, calendarRoutes } from './calendar.js';
-import { clearInviteCookie, coachInviteRoutes, inviteBlock, inviteNotice, visitorInvite } from './coachInvite.js';
+import {
+  clearInviteCookie,
+  coachInviteRoutes,
+  inviteBlock,
+  inviteNotice,
+  inviteNoticeCard,
+  inviteOnForm,
+  signUpInvite,
+  visitorInvite,
+  type InviteOnForm,
+} from './coachInvite.js';
 import {
   answerAsk,
   pendingAskForCoach,
@@ -360,6 +371,8 @@ function renderContactForm(value = '', error?: string, saved = false, notice: Sa
 }
 
 const NOT_TEXTABLE = 'We text only US and Canadian mobile numbers. Use your email instead.';
+/** A second mobile typed where a mobile sign-up asks for an email. */
+const SECOND_MOBILE_NOT_TAKEN = 'You signed in with a mobile already. Enter an email here, or skip for now.';
 /** Code checks: the longest of their windows is an hour. */
 const TOO_MANY_TRIES = 'Too many tries. Try again in an hour.';
 /** Code requests from one address: the longest window is a day. */
@@ -631,12 +644,13 @@ function renderVerifyForm(
   );
 }
 
-/** `notice`: the invite line (inviteNotice), as on the sign-in page. */
+/** `notice`: the invite notice as on the sign-in page, with the field that
+ * says which notice this form showed (inviteOnForm). */
 function renderProfileForm(
   pending: SigninPending,
   values: { name?: string; extra?: string; tz?: string },
   error?: string,
-  notice: SafeHtml | null = null,
+  notice: InviteOnForm | null = null,
 ) {
   const wantsEmail = pending.primary.kind === 'phone';
   const hint = wantsEmail ? 'Adding your email lets you sign in with either one.' : 'Adding your mobile lets you sign in with either one.';
@@ -646,7 +660,7 @@ function renderProfileForm(
   return signInPage(
     'Finish signing up',
     html`<h1>Almost done</h1>
-      ${notice ?? raw('')}
+      ${notice?.line ?? raw('')}
       <p class="muted">${hint}</p>
       <form method="post" action="/signin/profile">
         <label for="name">Your name</label>
@@ -654,7 +668,7 @@ function renderProfileForm(
         <label for="${extraName}">${extraLabel}</label>
         <input id="${extraName}" name="${extraName}" type="${extraType}" autocomplete="${wantsEmail ? 'email' : 'tel'}" value="${values.extra ?? ''}" />
         ${wantsEmail ? raw('') : smsConsentCheckbox()}
-        <input id="tz" name="tz" type="hidden" value="${values.tz ?? ''}" />
+        <input id="tz" name="tz" type="hidden" value="${values.tz ?? ''}" />${notice?.field ?? raw('')}
         <button type="submit">Continue</button>
         ${wantsEmail ? html`<button type="submit" class="ghost" name="skip" value="1">Skip for now</button>` : raw('')}
       </form>
@@ -742,15 +756,16 @@ coachRouter.post('/signin/verify', async (req, res) => {
   res.redirect(303, '/signin/profile');
 });
 
-/** `notice`: the invite line (inviteNotice), as on the sign-in page. */
-function renderConfirmPhoneForm(pending: SigninPending, values: { code?: string }, error?: string, notice: SafeHtml | null = null) {
+/** `notice`: the invite notice as on the sign-in page, with the field that
+ * says which notice this form showed (inviteOnForm). */
+function renderConfirmPhoneForm(pending: SigninPending, values: { code?: string }, error?: string, notice: InviteOnForm | null = null) {
   const phone = pending.confirmPhone!;
   return signInPage(
     'Confirm your mobile',
     html`<h1>Confirm your mobile</h1>
-      ${notice ?? raw('')}
+      ${notice?.line ?? raw('')}
       <p class="muted">Enter the 6-digit code we texted to ${phone}.</p>
-      <form method="post" action="/signin/confirm-phone">
+      <form method="post" action="/signin/confirm-phone">${notice?.field ?? raw('')}
         <label for="code">Code</label>
         <input id="code" name="code" inputmode="numeric" autocomplete="one-time-code" value="${values.code ?? ''}" required />
         <button type="submit">Continue</button>
@@ -769,7 +784,7 @@ coachRouter.get('/signin/confirm-phone', async (req, res) => {
     res.redirect(303, '/signin/profile');
     return;
   }
-  res.status(200).send(renderConfirmPhoneForm(pending, {}, undefined, inviteNotice(await visitorInvite(req), 'confirm')));
+  res.status(200).send(renderConfirmPhoneForm(pending, {}, undefined, inviteOnForm(req, await visitorInvite(req), 'confirm')));
 });
 
 coachRouter.post('/signin/confirm-phone', async (req, res) => {
@@ -781,7 +796,7 @@ coachRouter.post('/signin/confirm-phone', async (req, res) => {
   const code = field(req.body, 'code');
   const db = getDb();
   const invite = await visitorInvite(req);
-  const notice = inviteNotice(invite, 'confirm');
+  const notice = inviteOnForm(req, invite, 'confirm');
   const phoneContact: Contact = { kind: 'phone', phone: pending.confirmPhone };
   if (!(await takeCodeCheck(db, req, phoneContact))) {
     res.status(429).send(renderConfirmPhoneForm(pending, { code }, TOO_MANY_TRIES, notice));
@@ -809,6 +824,10 @@ coachRouter.post('/signin/confirm-phone', async (req, res) => {
       return;
     }
   }
+  // The email this person proved may sit unproved on another account, typed
+  // there and never confirmed. It comes off that account first, as it does
+  // when the sign-up ends on the profile form, so the account can be made.
+  if (pending.primary.kind === 'email') await releaseUnprovedEmail(db, pending.primary.email);
   let coach: CoachRow;
   try {
     coach = await createCoach(db, {
@@ -817,8 +836,9 @@ coachRouter.post('/signin/confirm-phone', async (req, res) => {
       emailVerified: pending.primary.kind === 'email',
       name: pending.name,
       tz: isValidTimeZone(pending.tz ?? '') ? pending.tz! : DEFAULT_TZ,
-      // Recorded only when the form named the coach who invited them.
-      invite: usableInvite(invite),
+      // Recorded only when the form named the coach who invited them, with
+      // the notice that form showed.
+      invite: signUpInvite(req, invite),
     });
   } catch (err) {
     // The link let in its last coach between the check above and here.
@@ -836,7 +856,7 @@ coachRouter.get('/signin/profile', async (req, res) => {
     res.redirect(303, '/signin');
     return;
   }
-  res.status(200).send(renderProfileForm(pending, {}, undefined, inviteNotice(await visitorInvite(req), 'profile')));
+  res.status(200).send(renderProfileForm(pending, {}, undefined, inviteOnForm(req, await visitorInvite(req), 'profile')));
 });
 
 async function attachPrimaryToExisting(
@@ -862,7 +882,7 @@ coachRouter.post('/signin/profile', async (req, res) => {
   // A coach's invite link this person opened, if it still works.
   const invite = await visitorInvite(req);
   const again = (status: number, error: string) => {
-    res.status(status).send(renderProfileForm(pending, values, error, inviteNotice(invite, 'profile')));
+    res.status(status).send(renderProfileForm(pending, values, error, inviteOnForm(req, invite, 'profile')));
   };
 
   if (!name) {
@@ -961,6 +981,12 @@ coachRouter.post('/signin/profile', async (req, res) => {
       res.redirect(303, '/signin/confirm-phone');
       return;
     }
+    // They signed in with a mobile, and this second one has no account to
+    // link to. The form asks for an email here: a second number is not
+    // kept, and nothing has shown it is theirs, so it is not taken and no
+    // consent to texts is recorded for it.
+    res.status(422).send(renderProfileForm(pending, values, SECOND_MOBILE_NOT_TAKEN));
+    return;
   }
 
   const unproved =
@@ -989,8 +1015,9 @@ coachRouter.post('/signin/profile', async (req, res) => {
       emailVerified: pending.primary.kind === 'email',
       name,
       tz: isValidTimeZone(tz) ? tz : DEFAULT_TZ,
-      // Recorded only when the form named the coach who invited them.
-      invite: usableInvite(invite),
+      // Recorded only when the form named the coach who invited them, with
+      // the notice that form showed.
+      invite: signUpInvite(req, invite),
     });
   } catch (err) {
     // The link let in its last coach between the check above and here.
@@ -999,11 +1026,10 @@ coachRouter.post('/signin/profile', async (req, res) => {
     return;
   }
 
+  // Consent to texts is recorded only for the number a code proved.
+  // A mobile typed here and not yet confirmed by text does not get consent.
   if (pending.primary.kind === 'phone' && pending.smsConsent) {
     await recordCodeConsent(db, req, pending.primary.phone, '/signin/otp');
-  }
-  if (extraPhone && smsConsentChecked(req.body)) {
-    await recordCodeConsent(db, req, extraPhone, '/signin/profile');
   }
 
   await finishSignIn(req, res, coach);
@@ -2912,6 +2938,7 @@ coachRouter.get('/app/sessions/:id', requireAuth, async (req, res) => {
     Number.isInteger(confirmId) && confirmId > 0 && bookings.rows.some((b) => b.id === confirmId)
       ? await checkRefund(db, coachId, { bookingId: confirmId })
       : null;
+  const confirmFeeLowered = await refundFeeLowered(db, confirm);
   const notice = refundNotice(req.query.notice);
 
   res.status(200).send(
@@ -2925,6 +2952,7 @@ coachRouter.get('/app/sessions/:id', requireAuth, async (req, res) => {
           ? renderRefundConfirm(confirm, {
               action: `/app/sessions/${sessionId}/bookings/${confirmId}/refund`,
               keepHref: `/app/sessions/${sessionId}`,
+              feeLowered: confirmFeeLowered,
             })
           : raw('')}
         ${reach ? renderCancelReach(reach) : raw('')}
@@ -3120,6 +3148,13 @@ function creditPurchaseLink(block: Extract<RefundBlock, { kind: 'paid_with_credi
     : html`<a class="action ghost" href="${PAYMENTS_SCREEN}?refund=b${block.purchaseBookingId}#refund">See the payment the credit came from</a>`;
 }
 
+/** Whether the payment a refund confirmation is about was charged less than
+ * the standard fee. A payment that cannot be refunded here shows no fee
+ * sentence, so nothing is read for it. */
+async function refundFeeLowered(db: DbClient, check: Refundability | null): Promise<boolean> {
+  return check !== null && check.ok && (await paymentFeeWasReduced(db, check.plan.paymentRef));
+}
+
 const PLAN_KIND: Record<string, string> = {
   'drop-in': 'drop-in',
   package: 'package',
@@ -3129,7 +3164,12 @@ const PLAN_KIND: Record<string, string> = {
 
 /** The step before a refund is sent (screens 3 and 7): what it refunds and
  * what else it changes, or why this payment cannot be refunded here. */
-function renderRefundConfirm(check: Refundability, opts: { action: string; keepHref: string; hidden?: Record<string, string> }) {
+function renderRefundConfirm(
+  check: Refundability,
+  /** `feeLowered`: Coachatron took less than its standard fee from this
+   * payment (SPEC.md §9.6), so the confirmation does not name the rate. */
+  opts: { action: string; keepHref: string; hidden?: Record<string, string>; feeLowered?: boolean },
+) {
   if (!check.ok) {
     return html`<div class="card" id="refund">
       <p><strong>Refund</strong></p>
@@ -3163,7 +3203,8 @@ function renderRefundConfirm(check: Refundability, opts: { action: string; keepH
     effects.push(`The ${plan.creditsWithdrawn} unused session ${plan.creditsWithdrawn === 1 ? 'credit' : 'credits'} it bought ${plan.creditsWithdrawn === 1 ? 'is' : 'are'} withdrawn.`);
   }
   if (plan.kind === 'kept-payment') effects.push('This payment booked nothing, so nothing else changes.');
-  effects.push(`The whole ${amount} goes back to the card it came from. Coachatron's ${APP_FEE_BPS / 100}% fee is returned with it; Stripe keeps its card processing fee.`);
+  const feeReturned = opts.feeLowered ? "Coachatron's fee on this payment is returned with it" : `Coachatron's ${APP_FEE_BPS / 100}% fee is returned with it`;
+  effects.push(`The whole ${amount} goes back to the card it came from. ${feeReturned}; Stripe keeps its card processing fee.`);
   effects.push(
     plan.reachable
       ? 'The client is told by text if they chose texts, and by email if they gave one.'
@@ -3656,6 +3697,9 @@ async function renderPaymentsPage(
   // clients can pay this coach: the block reads that saved answer. Nothing,
   // and no query, while invite links are off.
   const invite = await inviteBlock(db, coach.id, opts.invite);
+  // For a coach who joined with a link before an invite could lower a fee:
+  // the card that asks them. Nothing, and no query, for everyone else.
+  const inviteAsk = await inviteNoticeCard(db, coach.id);
   const attention = await listPaymentAttention(db, coach.id);
   const refundList = await listRefunds(db, coach.id);
   const disputes = await listDisputes(db, coach.id);
@@ -3669,10 +3713,13 @@ async function renderPaymentsPage(
   const attentionRefs = new Set(attention.flatMap((a) => (a.payment_ref ? [a.payment_ref] : [])));
   const needing = refundList.filter((r) => needsAttention(r) && !attentionRefs.has(r.payment_ref));
   const confirm = opts.refund ? await checkRefund(db, coach.id, opts.refund) : null;
+  const confirmFeeLowered = await refundFeeLowered(db, confirm);
   const confirmTarget = opts.refund ? ('bookingId' in opts.refund ? `b${opts.refund.bookingId}` : `a${opts.refund.attentionId}`) : '';
 
   const formatDollars = (cents: number) => `$${(cents / 100).toFixed(2)}`;
-  const receiveCents = netAfterPlatformFee(summary.collectedThisWeekCents);
+  // What came off Coachatron's fee this week reached the coach as well.
+  const feeOffCents = summary.feeReducedThisWeekCents;
+  const receiveCents = netAfterPlatformFee(summary.collectedThisWeekCents) + feeOffCents;
   const now = new Date();
   const nextWeekNetCents = netAfterPlatformFee(summary.nextWeekCents);
   const nextWeekDates = formatCoachWeekHeading(now, coach.tz, 1);
@@ -3686,18 +3733,19 @@ async function renderPaymentsPage(
       'Payments',
       html`${coachAppHeader(coach, 'payments')}
         <h1>Payments</h1>
-        ${confirm ? renderRefundConfirm(confirm, { action: '/app/payments/refund', keepHref: PAYMENTS_SCREEN, hidden: { target: confirmTarget } }) : raw('')}
-        ${renderPaymentsPageTopBanner(payments, notice, error)}
+        ${confirm ? renderRefundConfirm(confirm, { action: '/app/payments/refund', keepHref: PAYMENTS_SCREEN, hidden: { target: confirmTarget }, feeLowered: confirmFeeLowered }) : raw('')}
+        ${renderPaymentsPageTopBanner(payments, notice, error)}${inviteAsk}
         <h2>This week <span class="muted">· ${weekDates}</span></h2>
         <div class="card">
           <p class="muted money-card-hero-label">You receive, after fees</p>
-          <p class="money-figure">${formatDollars(receiveCents)}</p>
+          <p class="money-figure">${formatDollars(receiveCents)}</p>${feeOffCents > 0 ? html`
+          <p class="muted">Includes ${formatDollars(feeOffCents)} off Coachatron's fee.</p>` : raw('')}
           <div class="meta"><span>Paid by clients</span><span>${formatDollars(summary.collectedThisWeekCents)}</span></div>
           <div class="meta"><span>Sessions booked</span><span>${summary.bookedThisWeekCount} · ${formatDollars(summary.bookedThisWeekCents)}</span></div>
           ${summary.refundedThisWeekCount > 0
             ? html`<p class="muted">Refunded: ${formatDollars(summary.refundedThisWeekCents)} (${summary.refundedThisWeekCount} ${summary.refundedThisWeekCount === 1 ? 'payment' : 'payments'}). Refunded bookings are not counted above.</p>`
             : raw('')}
-          <p class="muted">${PLATFORM_FEE_DISCLOSURE}</p>
+          <p class="muted">${feeOffCents > 0 ? PLATFORM_FEE_DISCLOSURE_LOWERED : PLATFORM_FEE_DISCLOSURE}</p>
         </div>
         <h2>Session credits held by clients</h2>
         <div class="card">

@@ -15,11 +15,33 @@ export type AlertKind =
   /** A coach's invite link let a sign-up in while sign-up was invite-only
    * (SPEC.md §9.6). It carries the inviting coach's id and how many the
    * link has let in, and nothing about either coach. */
-  | 'invite_admitted';
+  | 'invite_admitted'
+  /** The fee the relay answered for a checkout is not the fee the app
+   * worked out (SPEC.md §9.6): a rate reading that is not the standard
+   * rate, or a lower-fee checkout whose fee differs from the one asked for.
+   * It carries the two fees and the amount, in cents, and nothing else. */
+  | 'fee_rate_mismatch'
+  /** Recording a payment's fee failed. The payment was handled as usual and
+   * the tick writes the record later. It carries nothing. */
+  | 'fee_settle_failed'
+  /** A paid event did not say which checkout it came from, and its booking
+   * had one with a lower fee, so the fee is recorded as unknown for a
+   * person to settle. It carries nothing. */
+  | 'fee_checkout_unmatched'
+  /** The relay did not give a checkout the app asked for: it refused, could
+   * not be reached, or answered one the app could not use. The parent paid
+   * through the signed buy link. A refusal carries the HTTP status and the
+   * relay's code; nothing else is ever sent. A relay that was only slow
+   * raises none. */
+  | 'fee_checkout_refused';
 
 export type AlertFields = Record<string, string | number>;
 
 const COOLDOWN_MS = 10 * 60 * 1000;
+/** A field whose key, or whose text, matches this is left out of the alert.
+ * So a field that must arrive needs a key clear of these words (`code`,
+ * `status`, `amount_cents`), and a relay code that happens to hold one of
+ * them (a code naming a key, say) is dropped with its field. */
 const BANNED = /phone|email|name|token|secret|key|contact|athlete|user/i;
 
 const lastSent = new Map<AlertKind, number>();

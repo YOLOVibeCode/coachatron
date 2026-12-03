@@ -11,12 +11,12 @@ import {
   normalizePhone,
   type CoachRow,
 } from '../domain/auth.js';
-import { CoachInviteRequired, coachInvitesOn, INVITE_ONLY_PAGE, inviteRefusal, signupAllowed, usableInvite } from '../domain/invites.js';
+import { CoachInviteRequired, coachInvitesOn, INVITE_ONLY_PAGE, inviteRefusal, signupAllowed } from '../domain/invites.js';
 import { consumeStartLink, getOpenStartLink, reopenStartLink } from '../domain/startLink.js';
 import { clientKey, START_BOX_LIMITS, takeRequest } from '../domain/requestLimits.js';
 import { handleSetupMessage } from '../domain/setup.js';
-import { html, landingPage, landingSmsDisclosure, page, raw, smsConsentCheckbox, type SafeHtml } from '../lib/html.js';
-import { clearInviteCookie, inviteNotice, visitorInvite } from './coachInvite.js';
+import { html, landingPage, landingSmsDisclosure, page, raw, smsConsentCheckbox } from '../lib/html.js';
+import { clearInviteCookie, inviteOnForm, signUpInvite, visitorInvite, type InviteOnForm } from './coachInvite.js';
 import {
   COPY_SMS_NUMBER_SCRIPT,
   LANDING_PREVIEW_SCRIPT,
@@ -269,25 +269,26 @@ function gonePage(): string {
   );
 }
 
-/** `notice`: the line for a person who opened a coach's invite link that
- * can let them in (inviteNotice), as on the sign-in page. */
+/** `notice`: the notice for a person who opened a coach's invite link that
+ * can let them in, as on the sign-in page, with the field that says which
+ * notice this form showed (inviteOnForm). */
 function renderStartForm(
   token: string,
   values: { name?: string; email?: string; tz?: string },
   error?: string,
-  notice: SafeHtml | null = null,
+  notice: InviteOnForm | null = null,
 ): string {
   return page(
     'Your name',
     html`<h1>Your name</h1>
-      ${notice ?? raw('')}
+      ${notice?.line ?? raw('')}
       <p class="muted">We already have your phone from the text. Then we'll show your week.</p>
       <form method="post" action="/start/${token}">
         <label for="name">Your name</label>
         <input id="name" name="name" autocomplete="name" value="${values.name ?? ''}" required />
         <label for="email">Email (optional)</label>
         <input id="email" name="email" type="email" autocomplete="email" value="${values.email ?? ''}" />
-        <input id="tz" name="tz" type="hidden" value="${values.tz ?? ''}" />
+        <input id="tz" name="tz" type="hidden" value="${values.tz ?? ''}" />${notice?.field ?? raw('')}
         <p class="muted">Check the box to get your page link and a link to set up payments by text when you go live.</p>
         ${smsConsentCheckbox()}
         <button type="submit">Continue</button>
@@ -304,7 +305,7 @@ landingRouter.get('/start/:token', async (req, res) => {
     res.status(410).send(gonePage());
     return;
   }
-  res.status(200).send(renderStartForm(token, {}, undefined, inviteNotice(await visitorInvite(req), { start: token })));
+  res.status(200).send(renderStartForm(token, {}, undefined, inviteOnForm(req, await visitorInvite(req), { start: token })));
 });
 
 landingRouter.post('/start/:token', async (req, res) => {
@@ -322,7 +323,7 @@ landingRouter.post('/start/:token', async (req, res) => {
   // A coach's invite link this person opened, if it still works. A coach
   // who already has an account needs none.
   const invite = existing ? null : await visitorInvite(req);
-  const notice = inviteNotice(invite, { start: token });
+  const notice = inviteOnForm(req, invite, { start: token });
   if (!existing && !name) {
     res.status(422).send(renderStartForm(token, { name, email, tz }, 'Enter your name.', notice));
     return;
@@ -370,8 +371,9 @@ landingRouter.post('/start/:token', async (req, res) => {
         email: extraEmail ?? '',
         emailVerified: false,
         tz: isValidTimeZone(tz) ? tz : DEFAULT_TZ,
-        // Recorded only when the form named the coach who invited them.
-        invite: usableInvite(invite),
+        // Recorded only when the form named the coach who invited them,
+        // with the notice that form showed.
+        invite: signUpInvite(req, invite),
       });
     } catch (err) {
       if (err instanceof CoachInviteRequired) {

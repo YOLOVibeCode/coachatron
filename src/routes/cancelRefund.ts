@@ -31,9 +31,11 @@ export const CANCEL_GIVES_HINT_SCRIPT = raw(`<script>(function(){
 })();</script>`);
 
 /** The third field of the booking-policy form, next to the cancellation
- * window and the people-per-booking limit. */
-export function cancelGivesField(policy: Pick<BookingPolicy, 'cancelGives'>): SafeHtml {
-  const fee = APP_FEE_BPS / 100;
+ * window and the people-per-booking limit. `feeLowered`: a payment to this
+ * coach that still stands was charged less than the standard fee (SPEC.md
+ * §9.6), so the note on refunds does not name the rate. */
+export function cancelGivesField(policy: Pick<BookingPolicy, 'cancelGives'>, opts: { feeLowered?: boolean } = {}): SafeHtml {
+  const fee = opts.feeLowered ? 'fee' : `${APP_FEE_BPS / 100}% fee`;
   return html`<label for="cancel_gives">When a client cancels in time</label>
     <select id="cancel_gives" name="cancel_gives">
       ${CHOICES.map(([value, label]) =>
@@ -41,7 +43,7 @@ export function cancelGivesField(policy: Pick<BookingPolicy, 'cancelGives'>): Sa
       )}
     </select>
     <p class="muted cancel-gives-hint" data-gives="credit"${policy.cancelGives === 'credit' ? raw('') : raw(' hidden')}>The credit stays on the client's account for a future session.</p>
-    <p class="muted cancel-gives-hint" data-gives="refund"${policy.cancelGives === 'refund' ? raw('') : raw(' hidden')}>The full payment returns to the client's card, including Coachatron's ${fee}% fee. The card company keeps its own processing fee.</p>
+    <p class="muted cancel-gives-hint" data-gives="refund"${policy.cancelGives === 'refund' ? raw('') : raw(' hidden')}>The full payment returns to the client's card, including Coachatron's ${fee}. The card company keeps its own processing fee.</p>
     <p class="muted">Bookings already made keep the choice that was in place when they paid.</p>`;
 }
 
