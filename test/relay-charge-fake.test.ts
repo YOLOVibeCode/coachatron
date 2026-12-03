@@ -2,6 +2,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { withRelay } from './helpers/relay.js';
 
+// The fees in this file were worked out by hand at 5%, before the rate became
+// 2% (2026-12-03). The logic does not depend on the rate, so the file keeps
+// working at 5%: each test file runs in its own process, and the rate is read
+// at call time.
+process.env.PLATFORM_FEE_BPS = '500';
+
 /** The test relay's seller charge route and its hosted checkout page, which
  * stand in for the Noctusoft relay's authenticated charge route
  * (connect/v1-routes.js sellerCharge, store/routes.js orderCheckout,

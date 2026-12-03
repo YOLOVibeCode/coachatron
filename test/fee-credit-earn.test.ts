@@ -57,7 +57,7 @@ import { buyerRef, parseBuyerRef } from '../src/relay/buy-link.js';
 import { alertsSettled, resetAlerts, setAlertFetch } from '../src/lib/alerts.js';
 import { resetComplete, setComplete } from '../src/llm/complete.js';
 import {
-  APP_FEE_BPS,
+  platformFeeBps,
   INVITE_COUNTED_MAX,
   INVITE_CREDIT_BPS,
   INVITE_CREDIT_WAIT_DAYS,
@@ -69,6 +69,12 @@ import {
 } from '../src/config.js';
 import { inTransaction, setDb, type DbClient } from '../src/db/client.js';
 import { BANNED, BANNED_WORD } from './helpers/invite-words.js';
+
+// The fees in this file were worked out by hand at 5%, before the rate became
+// 2% (2026-12-03). The logic does not depend on the rate, so the file keeps
+// working at 5%: each test file runs in its own process, and the rate is read
+// at call time.
+process.env.PLATFORM_FEE_BPS = '500';
 
 /** Fee credit from invited coaches, and the welcome (SPEC.md §9.6). While
  * COACH_INVITE_LINKS is "credit", a payment made to a coach who was invited
@@ -264,8 +270,8 @@ async function rateReading(db: DbClient, opts: { feeCents?: number; ageMs?: numb
   await db.query(
     `insert into fee_checkout
        (coach_id, booking_id, buyer_ref, amount_cents, full_fee_cents, fee_bps, fee_cents, use_cents, status, idem_key, checkout_ref,
-        order_ref, live, checked, held_until, created_at, answered_at)
-     values ($1, $2, $3, 2000, 100, null, $4, 0, 'held', $5, $6, $7, false, true, $8, $8, $8)`,
+        order_ref, live, checked, held_until, created_at, answered_at, rate_bps)
+     values ($1, $2, $3, 2000, 100, null, $4, 0, 'held', $5, $6, $7, false, true, $8, $8, $8, ${platformFeeBps()})`,
     [
       other.coach.id,
       bookingId,
@@ -661,7 +667,7 @@ test('the fee picture draws what the checkout arithmetic gives, to scale', () =>
 
 test('the numbers the screens say are the ones the code works with', () => {
   assert.deepEqual(
-    [INVITE_CREDIT_BPS, INVITE_CREDIT_WAIT_DAYS, INVITE_WELCOME_CENTS, INVITE_COUNTED_MAX, APP_FEE_BPS],
+    [INVITE_CREDIT_BPS, INVITE_CREDIT_WAIT_DAYS, INVITE_WELCOME_CENTS, INVITE_COUNTED_MAX, platformFeeBps()],
     [2000, 7, 1000, 25, 500],
     'the sentences above are written for these',
   );

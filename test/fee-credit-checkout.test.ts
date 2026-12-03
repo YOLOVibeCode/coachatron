@@ -16,6 +16,7 @@ import {
   FEE_CHECKOUTS_PER_BOOKING,
   FEE_HOLD_MS,
   feeCreditCheckoutUrl,
+  feeReductionsPaused,
   planFeeCheckout,
   RELAY_CALL_MIN_MS,
   repairPaymentFees,
@@ -33,8 +34,14 @@ import { runTick } from '../src/jobs/tick.js';
 import { buyerEmail, buyerRef, checkoutReturnUrl, connectBuyUrl, parseBuyerRef, storeBaseUrl } from '../src/relay/buy-link.js';
 import { createSellerCheckout, SellerError } from '../src/relay/seller.js';
 import { alertsSettled, resetAlerts, setAlertFetch } from '../src/lib/alerts.js';
-import { APP_FEE_BPS } from '../src/config.js';
+import { platformFeeBps } from '../src/config.js';
 import type { DbClient } from '../src/db/client.js';
+
+// The fees in this file were worked out by hand at 5%, before the rate became
+// 2% (2026-12-03). The logic does not depend on the rate, so the file keeps
+// working at 5%: each test file runs in its own process, and the rate is read
+// at call time.
+process.env.PLATFORM_FEE_BPS = '500';
 
 /** A lower Coachatron fee at checkout (SPEC.md §9.6). A coach who holds fee
  * credit has some of it reserved when a parent pays them; the relay's
@@ -159,7 +166,10 @@ let readings = 0;
 
 /** A rate reading already on file, taken by another coach's checkout: by
  * default a minute old and at the standard rate ($20.00, fee $1.00). */
-async function rateReading(db: DbClient, opts: { amountCents?: number; feeCents?: number | null; ageMs?: number } = {}): Promise<number> {
+async function rateReading(
+  db: DbClient,
+  opts: { amountCents?: number; feeCents?: number | null; ageMs?: number; rateBps?: number | null } = {},
+): Promise<number> {
   readings += 1;
   const other = await seedCoachWithSession(db);
   const bookingId = await seedBookedSession(db, other.sessionId, 'Reading Payer', `+1555000${String(1000 + readings)}`);
@@ -168,8 +178,8 @@ async function rateReading(db: DbClient, opts: { amountCents?: number; feeCents?
   const row = await db.query<{ id: number }>(
     `insert into fee_checkout
        (coach_id, booking_id, buyer_ref, amount_cents, full_fee_cents, fee_bps, fee_cents, use_cents, status, idem_key, checkout_ref,
-        order_ref, live, checked, held_until, created_at, answered_at)
-     values ($1, $2, $3, $4, $5, null, $6, 0, 'held', $7, $8, $9, false, true, $10, $10, $10)
+        order_ref, live, checked, held_until, created_at, answered_at, rate_bps)
+     values ($1, $2, $3, $4, $5, null, $6, 0, 'held', $7, $8, $9, false, true, $10, $10, $10, $11)
      returning id`,
     [
       other.coach.id,
@@ -182,6 +192,7 @@ async function rateReading(db: DbClient, opts: { amountCents?: number; feeCents?
       `ns_chk_reading${String(readings).padStart(8, '0')}`,
       `ns_ord_reading${String(readings).padStart(8, '0')}`,
       at,
+      opts.rateBps === undefined ? platformFeeBps() : opts.rateBps,
     ],
   );
   return row.rows[0].id;
@@ -285,9 +296,9 @@ async function payHosted(base: string, relay: FakeRelay, paymentId: string, opts
  * off `amount` when `available` can be used, keeping at least 1 cent of fee
  * and never using more than there is. 0 when nothing can. */
 function mostThatCanComeOff(amount: number, available: number): number {
-  const full = Math.floor((amount * APP_FEE_BPS) / 10000);
+  const full = Math.floor((amount * platformFeeBps()) / 10000);
   let best = 0;
-  for (let bps = 1; bps <= APP_FEE_BPS; bps += 1) {
+  for (let bps = 1; bps <= platformFeeBps(); bps += 1) {
     const fee = Math.floor((amount * bps) / 10000);
     const use = full - fee;
     if (fee >= 1 && use >= 1 && use <= available && use > best) best = use;
@@ -296,7 +307,7 @@ function mostThatCanComeOff(amount: number, available: number): number {
 }
 
 test('the plan: $35.00 with 60 cents to use asks for 329 basis points, a fee of $1.15, and uses the 60 cents', () => {
-  assert.equal(APP_FEE_BPS, 500, 'the examples below are worked at 5%');
+  assert.equal(platformFeeBps(), 500, 'the examples below are worked at 5%');
   assert.deepEqual(planFeeCheckout(3500, 60), { fullFeeCents: 175, feeBps: 329, feeCents: 115, useCents: 60 });
   // More than the whole fee to use: 1 cent of fee stays.
   assert.deepEqual(planFeeCheckout(3500, 100000), { fullFeeCents: 175, feeBps: 3, feeCents: 1, useCents: 174 });
@@ -327,7 +338,7 @@ test('the plan over amounts from 50 cents to $10,000: at least 1 cent of fee sta
   let plans = 0;
   let none = 0;
   for (const amount of amounts) {
-    const full = Math.floor((amount * APP_FEE_BPS) / 10000);
+    const full = Math.floor((amount * platformFeeBps()) / 10000);
     for (const available of availables) {
       const plan = planFeeCheckout(amount, available);
       if (plan === null) {
@@ -337,7 +348,7 @@ test('the plan over amounts from 50 cents to $10,000: at least 1 cent of fee sta
       plans += 1;
       const where = `${amount} cents with ${available} to use`;
       assert.equal(plan.fullFeeCents, full, where);
-      assert.ok(Number.isInteger(plan.feeBps) && plan.feeBps >= 1 && plan.feeBps <= APP_FEE_BPS, `${where}: ${plan.feeBps} bps`);
+      assert.ok(Number.isInteger(plan.feeBps) && plan.feeBps >= 1 && plan.feeBps <= platformFeeBps(), `${where}: ${plan.feeBps} bps`);
       assert.ok(plan.feeCents >= 1, `${where}: a fee of ${plan.feeCents}`);
       assert.ok(plan.useCents >= 1 && plan.useCents <= available, `${where}: uses ${plan.useCents}`);
       assert.equal(plan.feeCents + plan.useCents, full, where);
@@ -599,6 +610,29 @@ test('a reading older than 30 days no longer confirms the rate: the next checkou
 
     // One a day under 30 days old does.
     await db.query("update fee_checkout set answered_at = now() - interval '29 days 23 hours' where coach_id = $1", [seed.coach.id]);
+    const next = await startBooking(base, seed);
+    hostedRef(await tap(base, seed, next), relay);
+    assert.equal(relay.charges[1].feeBps, 329);
+  });
+});
+
+test('a reading taken at another rate, or before readings named their rate, does not confirm the rate in force now', async () => {
+  await scene(CREDIT, async ({ relay, db, base }) => {
+    const seed = await payableCoach(db, relay, { priceCents: 3500, creditCents: 60 });
+    // A minute old and matching its own rate: 2% of $20.00 at 200 bps, and a
+    // row from before migration 0049 with no rate on it.
+    await rateReading(db, { rateBps: 200, feeCents: 40 });
+    await rateReading(db, { rateBps: null });
+    assert.equal(await feeReductionsPaused(db, new Date()), false, 'neither reading pauses anything');
+    const key = await startBooking(base, seed);
+    hostedRef(await tap(base, seed, key), relay);
+    assert.equal(relay.charges[0].feeBps, undefined, 'a new reading at the rate in force');
+    assert.equal(await usable(db, seed.coach.id), 60);
+    const taken = await db.query<{ rate_bps: number | null }>('select rate_bps from fee_checkout where coach_id = $1', [seed.coach.id]);
+    assert.deepEqual(taken.rows.map((r) => r.rate_bps), [platformFeeBps()], 'the new reading names its rate');
+
+    // Answered at the standard fee, it confirms the rate: the next checkout is reduced.
+    await db.query('update fee_checkout set fee_cents = full_fee_cents, answered_at = now() where coach_id = $1', [seed.coach.id]);
     const next = await startBooking(base, seed);
     hostedRef(await tap(base, seed, next), relay);
     assert.equal(relay.charges[1].feeBps, 329);

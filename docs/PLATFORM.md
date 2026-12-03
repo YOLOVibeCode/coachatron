@@ -54,7 +54,7 @@ Per `AGENTS.md`, this is data, not code:
     "productKey": "coachatron",
     "envKeys": ["coachatron-dev", "coachatron-uat"],
     "returnOrigins": ["*.coachatron.com"],
-    "appFeeBps": 500,
+    "appFeeBps": 200,
     "postConnectRedirect": "https://coachatron.com/app/money"
   },
   "email": true,
@@ -66,15 +66,18 @@ Per `AGENTS.md`, this is data, not code:
 }
 ```
 
-`appFeeBps: 500` is the locked 5% from SPEC.md §9.3 (2026-09-22): the ease
-of a five-minute link, a parent who pays with no account, and a full session
-that texts the next coach. FieldView runs 1000 (10%) for a different product.
+`appFeeBps: 200` is the 2% from SPEC.md §9.3 (owner's decision, 2026-12-03;
+it was the locked 5% of 2026-09-22): the ease of a five-minute link, a parent
+who pays with no account, and a full session that texts the next coach.
+FieldView runs 1000 (10%) for a different product. The relay's own manifest
+records the number but does not apply it; the rows below are what charge.
 
 **The fee is one rate per environment.** The fee the relay applies, and
 whether an environment takes live or test payments, live on that
 environment's Connect row (`connect_apps`) on `ns`: `coachatron`,
-`coachatron-dev`, and `coachatron-uat` are Stripe rows at 500 bps
-(`app_fee_bps`) on store contract v1. The relay reads the rate at each charge,
+`coachatron-dev`, and `coachatron-uat` are Stripe rows on store contract v1,
+each with the environment's rate (`app_fee_bps`: 200 once that environment is
+switched, 500 before). The relay reads the rate at each charge,
 so changing the row changes the fee for every coach in that environment at
 once, with no deploy, and no connected coach keeps the earlier rate.
 Coachatron's buy links carry no fee, and the relay gives a public buy link the
@@ -85,10 +88,15 @@ route to apply fee credit a coach holds (§2.2). So a lower fee on one payment
 needs no relay change. A per-coach rate as such (a zero-rated pilot coach,
 or holding connected coaches at their rate when the default rises) is not
 built: nothing in Coachatron sets one, and every checkout without fee credit
-takes the row's rate. The app works a lower fee out from the standard rate
-it has in code (`APP_FEE_BPS`, 500), so the two must be changed together:
-set `COACH_INVITE_LINKS` back to `on` before a row's `app_fee_bps` changes,
-and change `APP_FEE_BPS` in the same release. `coach.fee_bps` in
+takes the row's rate. The app works every fee out from the standard rate
+it reads from `PLATFORM_FEE_BPS` (default 200), so the env var and the row
+must agree. To change an environment's rate: set `PLATFORM_FEE_BPS` on its
+Railway service and the row's `app_fee_bps` (a guarded `UPDATE connect_apps`
+on `ns`; no relay route changes it) within a minute of each other, after
+checking that `app_fee_bps_max` is at least the new rate. Rate readings
+(§2.2) carry the rate they were taken at (`fee_checkout.rate_bps`), so a
+reading from before the change never pauses fee reductions after it; the
+next checkout large enough takes a new one. Roll back the same way. `coach.fee_bps` in
 Coachatron's schema is not sent to the relay, and `appFeeBps` in the manifest
 records the same number as the rows. The live manifest entry still carries a
 leftover `squareEnv` field; nothing reads it for payments.
@@ -131,7 +139,7 @@ How the relay sets up each coach (`stripe/adapter.js`, `beginOnboarding`):
 - **Terms first.** The relay will not start onboarding (428
   `AGREEMENT_REQUIRED` / `AGREEMENT_STALE`) until the coach has accepted the
   Connect app's current agreement version.
-- **Fee from the Connect row:** 500 bps (§1.1). A signed buy link carries no
+- **Fee from the Connect row:** the environment's rate, 200 bps once switched (§1.1). A signed buy link carries no
   fee. The app names one only to ask for a lower fee on a single checkout,
   through the charge route (§2.2).
 
@@ -268,7 +276,7 @@ SPEC.md §8.1.
     once the reservation lapses (a checkout already open when the switch is
     set back can still be paid for up to 24 hours).
   - **The plan**, in whole cents: the standard fee is
-    `floor(amount × 500 / 10000)`; the fee aimed at is that less what the
+    `floor(amount × rate / 10000)` at the rate in `PLATFORM_FEE_BPS`; the fee aimed at is that less what the
     coach can use, and never under 1 cent; the rate asked for is the lowest
     whole number of basis points whose fee, rounded down as the relay rounds
     it, is at least that. On $35.00 with 60 cents to use: 329 basis points,
@@ -335,11 +343,12 @@ SPEC.md §8.1.
     checkout may exist, so the reservation stays until it lapses and is
     never offered to a parent. Either way the parent pays through the signed
     buy link.
-  - **The rate guard.** The plan assumes the relay's default is still 500.
+  - **The rate guard.** The plan assumes the relay's default is the rate in `PLATFORM_FEE_BPS`.
     That is confirmed by a reading: a checkout of $20 or more asked for
     without `feeBps`, whose answered fee is the row's rate at work. A lower
     fee is asked for only while the newest reading, from any coach, is under
-    30 days old and equals `floor(amount × 500 / 10000)`. With none, the
+    30 days old, was taken at the rate in force now (`rate_bps`), and equals
+    `floor(amount × rate / 10000)`. With none, the
     next checkout of $20 or more for a coach with fee credit is the reading
     and reserves nothing. A reading that disagrees pauses the lower fee and
     raises an alert, and one checkout a day is a new reading until one
@@ -737,8 +746,9 @@ The texts are the cost. The model is not.
 
 A busy month — eight sessions a week, six athletes, a confirmation and a
 reminder each, plus overflow and the coach texting — is on the order of
-**600–1,200 segments, about $8–$16.** At 5%, a coach covers $16 of texts once
-they book about $320. The $49 plan covers that same month with room left. A
+**600–1,200 segments, about $8–$16.** At 2%, a coach covers $16 of texts once
+they book about $800 (it was about $320 at 5%). The $79 monthly cap covers
+the worst month the ceilings below allow, about $26 of texts. A
 zero-rated pilot (which needs a per-coach rate, not built, §1.1) would
 cost us the texts and nothing else, which at this volume is a few dollars.
 
@@ -810,7 +820,7 @@ the backstop when a bug ignores the per-coach counter.
 
 ### 4.6 Rollout
 
-The full assistant is what the 5% pays for: schedule, set a session up, and
+The full assistant is what the fee pays for: schedule, set a session up, and
 ask before any write, on the closed intent set above. It is not trimmed to
 save texts.
 
@@ -829,4 +839,4 @@ and it does not ship as a shorter command list.
 3. Start attorney review (§2.1 item 1) — long pole to first revenue
 4. Create the Coachatron LiteLLM virtual key with a monthly budget
 5. Decide the Slice-1 keyword vocabulary exactly (`Y/N/STOP/HELP` + what else)
-6. ~~Confirm `appFeeBps: 400`~~ **Locked at 500 (5%).** See SPEC.md §9.3. Raise later by config for new coaches only.
+6. ~~Confirm `appFeeBps: 400`~~ ~~Locked at 500 (5%).~~ **200 (2%), never more than $79 a month, decided 2026-12-03.** See SPEC.md §9.3. Changed per environment by `PLATFORM_FEE_BPS` and the row together (§1.1).

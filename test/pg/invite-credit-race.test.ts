@@ -15,6 +15,12 @@ import { countCounted, makeInviteLink } from '../../src/domain/invites.js';
 import { INVITE_COUNTED_MAX } from '../../src/config.js';
 import type { DbClient } from '../../src/db/client.js';
 
+// The fees in this file were worked out by hand at 5%, before the rate became
+// 2% (2026-12-03). The logic does not depend on the rate, so the file keeps
+// working at 5%: each test file runs in its own process, and the rate is read
+// at call time.
+process.env.PLATFORM_FEE_BPS = '500';
+
 /** Fee credit from invited coaches at the same moment (SPEC.md §9.6), on
  * real Postgres (TEST_DATABASE_URL; skipped without it). At most 25
  * coaches count for one inviting coach: a sign-up, and an OK on the
