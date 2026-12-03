@@ -26,7 +26,7 @@ import { consumeStartLink, getOpenStartLink, reopenStartLink } from '../domain/s
 import { clientKey, START_BOX_LIMITS, takeRequest } from '../domain/requestLimits.js';
 import { handleSetupMessage } from '../domain/setup.js';
 import { html, landingPage, landingSmsDisclosure, page, platformFeeCapWords, raw, smsConsentCheckbox } from '../lib/html.js';
-import { clearInviteCookie, feePicture, inviteOnForm, signUpInvite, visitorInvite, type InviteOnForm } from './coachInvite.js';
+import { capStillLowers, clearInviteCookie, feePicture, inviteOnForm, signUpInvite, visitorInvite, type InviteOnForm } from './coachInvite.js';
 import {
   COPY_SMS_NUMBER_SCRIPT,
   LANDING_PREVIEW_SCRIPT,
@@ -153,11 +153,12 @@ function renderBringACoach() {
   const wait = INVITE_CREDIT_WAIT_DAYS === 7 ? 'a week' : `${INVITE_CREDIT_WAIT_DAYS} days`;
   const fee = standardFeeCents(BRING_A_COACH_EXAMPLE_CENTS);
   const off = inviteCreditCents(fee);
+  const cap = capStillLowers();
   return html`<section class="price" id="bring-a-coach">
         <h2>Bring a coach you know</h2>
         <p class="price-lede">Your fee goes down while they coach here.</p>
         ${feePicture('Our fee')}
-        <p>Once clients can pay you, you get an invite link to send yourself. On each payment their clients make, ${share} of our fee comes off our fee on your own client payments, ${wait} later. Their fee stays the same.</p>
+        <p>Once clients can pay you, you get an invite link to send yourself. On each payment their clients make, ${share} of our fee comes off our fee on your own client payments, ${wait} later. Their fee stays the same.${cap ? ` ${cap}` : ''}</p>
         <p class="bring-example">For example: a coach you invited is paid ${landingDollars(BRING_A_COACH_EXAMPLE_CENTS)} in a month. We keep ${landingDollars(fee)} of it as our ${rate}, and ${landingDollars(off)} comes off your fees.</p>
         <p>The coach you invite gets ${landingDollars(INVITE_WELCOME_CENTS)} off our fee on their first client payments.</p>
         <p class="fine">Nothing is paid out, and a sign-up alone changes nothing. Coaches they invite do not count for you. Up to ${INVITE_COUNTED_MAX} coaches count. A refunded payment stops counting. We may change or end this and will say so on your Payments screen first.</p>

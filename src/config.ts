@@ -152,15 +152,21 @@ export const INVITE_LINK_RULES_VERSION = 'links-1';
  * coach who has not accepted it. */
 export const INVITE_RULES_VERSION = 'v1';
 /** The notice that tells an invited coach, before anything counts, that
- * their client payments lower the fee of the coach who invited them. */
-export const INVITE_NOTICE_VERSION = 'v1';
+ * their client payments lower the fee of the coach who invited them. v1
+ * named 20% of Coachatron's fee; v2 names 25% (2026-12-03). A coach told v1
+ * keeps counting: the share only grew, for the coach who invited them, and
+ * the coach who was told pays the same. */
+export const INVITE_NOTICE_VERSION = 'v2';
 /** The notice for an invited coach who was told only about their own fee,
  * because the coach who invited them already had as many coaches counting
  * as may count. A coach told this way never counts. */
 export const INVITE_NOTICE_OWN_FEE_VERSION = 'v1-nofee';
 /** The share of the fee Coachatron took from a payment to an invited coach
- * that becomes fee credit for the coach who invited them, in basis points. */
-export const INVITE_CREDIT_BPS = 2000;
+ * that becomes fee credit for the coach who invited them, in basis points:
+ * a quarter (owner's decision, 2026-12-03; it was 20% before). The sign-up
+ * notice names it, so a change to it is a new INVITE_NOTICE_VERSION and a
+ * change to docs/legal/invite-rules.md. */
+export const INVITE_CREDIT_BPS = 2500;
 /** How many days after the payment that fee credit can first be used. */
 export const INVITE_CREDIT_WAIT_DAYS = 7;
 /** What comes off Coachatron's own fee for a coach who was invited, in cents. */

@@ -636,7 +636,7 @@ const INTRO_OPEN = 'Know a coach who could use Coachatron? Send them your link. 
 const SAME_FEE = 'Inviting a coach does not change your fee. ';
 /** The fee picture, as the block reads: it comes before the words. */
 const PICTURE =
-  "Coachatron's fee on a $100 payment A client pays the coach you invited $5 A week later, a client pays you $4 $1 off ";
+  "Coachatron's fee on a $100 payment A client pays the coach you invited $5 A week later, a client pays you $3.75 $1.25 off ";
 const LOWER_FEE =
   PICTURE +
   `While you both take payments on Coachatron, ${SHARE} of Coachatron's fee on each payment their clients make comes off Coachatron's fee on your own client payments, starting a week after each payment. ` +
@@ -652,15 +652,15 @@ test('the fee picture draws what the checkout arithmetic gives, to scale', () =>
   const full = standardFeeCents(FEE_PICTURE_CENTS);
   const plan = planFeeCheckout(FEE_PICTURE_CENTS, inviteCreditCents(full));
   assert.ok(plan);
-  // $100: a $5 fee on the invited coach's payment, a fifth of it ($1) off
-  // the inviting coach's own $100 payment, which leaves $4.
-  assert.deepEqual([FEE_PICTURE_CENTS, full, plan.feeCents, plan.useCents], [10_000, 500, 400, 100]);
+  // $100: a $5 fee on the invited coach's payment, a quarter of it ($1.25)
+  // off the inviting coach's own $100 payment, which leaves $3.75.
+  assert.deepEqual([FEE_PICTURE_CENTS, full, plan.feeCents, plan.useCents], [10_000, 500, 375, 125]);
   const picture = feePicture("Coachatron's fee").value;
   assert.equal(readable(visible(picture)) + ' ', PICTURE);
   // The bars are drawn against the full fee: theirs whole, yours the part
   // still paid, and the part that came off as the dashed outline.
   assert.match(picture, /<span class="fee-picture-fee" style="width:100%"><\/span><\/div>/);
-  assert.match(picture, /<span class="fee-picture-fee" style="width:80%"><\/span><span class="fee-picture-off" style="width:20%"><\/span>/);
+  assert.match(picture, /<span class="fee-picture-fee" style="width:75%"><\/span><span class="fee-picture-off" style="width:25%"><\/span>/);
   assert.equal((picture.match(/aria-hidden="true"/g) ?? []).length, 2, 'the bars are drawing only: the figures beside them are the words');
   assert.doesNotMatch(visible(picture), BANNED_WORD);
   assert.match(visible(feePicture('Our fee').value), /^Our fee on a \$100 payment /);
@@ -669,29 +669,29 @@ test('the fee picture draws what the checkout arithmetic gives, to scale', () =>
 test('the numbers the screens say are the ones the code works with', () => {
   assert.deepEqual(
     [INVITE_CREDIT_BPS, INVITE_CREDIT_WAIT_DAYS, INVITE_WELCOME_CENTS, INVITE_COUNTED_MAX, platformFeeBps()],
-    [2000, 7, 1000, 25, 500],
+    [2500, 7, 1000, 25, 500],
     'the sentences above are written for these',
   );
-  assert.deepEqual([SHARE, WELCOME], ['20%', '$10']);
-  assert.deepEqual([INVITE_RULES_VERSION, INVITE_LINK_RULES_VERSION, INVITE_NOTICE_VERSION, INVITE_NOTICE_OWN_FEE_VERSION], ['v1', 'links-1', 'v1', 'v1-nofee']);
-  // A fifth of the fee, rounded down to whole cents: Coachatron never gives
-  // out more than a fifth of what it took.
-  assert.deepEqual([0, 1, 4, 5, 9, 10, 115, 175, 299, 300, 1000].map(inviteCreditCents), [0, 0, 0, 1, 1, 2, 23, 35, 59, 60, 200]);
+  assert.deepEqual([SHARE, WELCOME], ['25%', '$10']);
+  assert.deepEqual([INVITE_RULES_VERSION, INVITE_LINK_RULES_VERSION, INVITE_NOTICE_VERSION, INVITE_NOTICE_OWN_FEE_VERSION], ['v1', 'links-1', 'v2', 'v1-nofee']);
+  // A quarter of the fee, rounded down to whole cents: Coachatron never
+  // gives out more than a quarter of what it took.
+  assert.deepEqual([0, 1, 3, 4, 7, 8, 115, 175, 299, 300, 1000].map(inviteCreditCents), [0, 0, 0, 1, 1, 2, 28, 43, 74, 75, 250]);
   for (let fee = 0; fee <= 5000; fee += 1) {
     const cents = inviteCreditCents(fee);
-    assert.ok(Number.isInteger(cents) && cents >= 0 && cents * 5 <= fee && (cents + 1) * 5 > fee, `a fee of ${fee} gives ${cents}`);
+    assert.ok(Number.isInteger(cents) && cents >= 0 && cents * 4 <= fee && (cents + 1) * 4 > fee, `a fee of ${fee} gives ${cents}`);
   }
 });
 
 // ---- Fee credit from a payment to an invited coach ----
 
-test('a $60.00 payment to a coach who was invited and told gives the inviting coach one row of 60 cents, to use a week after the payment', async () => {
+test('a $60.00 payment to a coach who was invited and told gives the inviting coach one row of 75 cents, to use a week after the payment', async () => {
   await scene(CREDIT, async (s) => {
     const { db } = s;
     // Dana got the link, and Riley signed up with it, nine days ago.
     const dana = await inviting(s, 'Dana Lopez', { at: nineDaysAgo() });
     const riley = await invitedBy(s, dana, 'Riley Park', { at: nineDaysAgo() });
-    assert.deepEqual(await toldRow(db, riley.coach.id), { inviter_id: dana.coach.id, level: 1, notice_version: 'v1', told: true, ended: false });
+    assert.deepEqual(await toldRow(db, riley.coach.id), { inviter_id: dana.coach.id, level: 1, notice_version: 'v2', told: true, ended: false });
 
     // The parent paid eight days ago, and the event arrives now.
     const paidAt = new Date(Date.now() - 8 * DAY_MS);
@@ -714,7 +714,7 @@ test('a $60.00 payment to a coach who was invited and told gives the inviting co
         cents: row.amount_cents,
         live: row.live,
       },
-      { coach: dana.coach.id, from: riley.coach.id, payment: 'ns_pay_sixty', level: 1, fee: 300, share: 2000, cents: 60, live: false },
+      { coach: dana.coach.id, from: riley.coach.id, payment: 'ns_pay_sixty', level: 1, fee: 300, share: 2500, cents: 75, live: false },
     );
     const usableFrom = new Date(paidAt.getTime() + 7 * DAY_MS);
     assert.equal(new Date(row.usable_at).toISOString(), usableFrom.toISOString(), 'a week after the payment, not after the event');
@@ -723,8 +723,8 @@ test('a $60.00 payment to a coach who was invited and told gives the inviting co
 
     // Not before the week is over, and from then on.
     assert.equal(await usable(db, dana.coach.id, new Date(usableFrom.getTime() - 1000)), 0);
-    assert.equal(await usable(db, dana.coach.id, usableFrom), 60);
-    assert.equal(await usable(db, dana.coach.id), 60);
+    assert.equal(await usable(db, dana.coach.id, usableFrom), 75);
+    assert.equal(await usable(db, dana.coach.id), 75);
     // The coach who was paid holds nothing from it, and the payment's fee is the standard one.
     assert.equal(await usable(db, riley.coach.id), 0);
     const fee = await paymentFee(db, 'ns_pay_sixty');
@@ -733,9 +733,9 @@ test('a $60.00 payment to a coach who was invited and told gives the inviting co
 
     // A payment made today can be used in a week, and not a day sooner.
     await pay(s, riley, 'ns_pay_today');
-    assert.equal(await usable(db, dana.coach.id), 60);
-    assert.equal(await usable(db, dana.coach.id, new Date(Date.now() + 6 * DAY_MS)), 60);
-    assert.equal(await usable(db, dana.coach.id, new Date(Date.now() + 7 * DAY_MS + 60_000)), 120);
+    assert.equal(await usable(db, dana.coach.id), 75);
+    assert.equal(await usable(db, dana.coach.id, new Date(Date.now() + 6 * DAY_MS)), 75);
+    assert.equal(await usable(db, dana.coach.id, new Date(Date.now() + 7 * DAY_MS + 60_000)), 150);
     // A payment to the inviting coach gives nobody anything: nobody invited them.
     await pay(s, dana, 'ns_pay_to_dana');
     assert.deepEqual((await given(db)).map((r) => r[2]), ['ns_pay_sixty', 'ns_pay_today']);
@@ -748,7 +748,7 @@ test('the same event delivered again, and a second event for the same payment, s
     const dana = await inviting(s, 'Dana Lopez');
     const riley = await invitedBy(s, dana, 'Riley Park');
     const paid = await pay(s, riley, 'ns_pay_twice', { eventId: 'rel_evt_twice' });
-    const one = [[dana.coach.id, riley.coach.id, 'ns_pay_twice', 300, 60]];
+    const one = [[dana.coach.id, riley.coach.id, 'ns_pay_twice', 300, 75]];
     assert.deepEqual(await given(db), one);
     const first = await paymentFee(db, 'ns_pay_twice');
 
@@ -779,9 +779,9 @@ test('a fee too small to give a whole cent gives nothing, and a payment the even
     const dana = await inviting(s, 'Dana Lopez');
     const riley = await invitedBy(s, dana, 'Riley Park');
     const now = new Date();
-    // 80 cents: the fee is 4 cents, and a fifth of it is under a cent.
-    await settlePaidFee(db, facts(riley, 'ns_pay_small', 80), now);
-    assert.deepEqual([(await paymentFee(db, 'ns_pay_small'))?.fee_cents, (await paymentFee(db, 'ns_pay_small'))?.fee_source], [4, 'rate']);
+    // 60 cents: the fee is 3 cents, and a quarter of it is under a cent.
+    await settlePaidFee(db, facts(riley, 'ns_pay_small', 60), now);
+    assert.deepEqual([(await paymentFee(db, 'ns_pay_small'))?.fee_cents, (await paymentFee(db, 'ns_pay_small'))?.fee_source], [3, 'rate']);
     assert.notEqual((await paymentFee(db, 'ns_pay_small'))?.credit_decided_at, null, 'settled all the same: it gives nothing');
     assert.deepEqual(await given(db), []);
     // $1.00: a fee of 5 cents gives 1.
@@ -800,7 +800,7 @@ test('a fee too small to give a whole cent gives nothing, and a payment the even
     assert.equal((await given(db)).length, 1, 'nothing for it');
     // The same payment settled as one that was named by a payment ref gives.
     await settlePaidFee(db, facts(riley, 'ns_pay_named', 6000, { fromPaymentId: true }), now);
-    assert.deepEqual((await given(db)).at(-1), [dana.coach.id, riley.coach.id, 'ns_pay_named', 300, 60]);
+    assert.deepEqual((await given(db)).at(-1), [dana.coach.id, riley.coach.id, 'ns_pay_named', 300, 75]);
   });
 });
 
@@ -850,9 +850,9 @@ test('a payment kept for the coach gives fee credit like any other, and its refu
     assert.equal(paid.status, 200);
     assert.equal((await bookingByKey(db, paid.key)).status, 'pending');
     assert.equal((await db.query("select 1 from payment_attention where payment_ref = 'ns_pay_kept'")).rows.length, 1);
-    const row = [[dana.coach.id, riley.coach.id, 'ns_pay_kept', 200, 40]];
+    const row = [[dana.coach.id, riley.coach.id, 'ns_pay_kept', 200, 50]];
     assert.deepEqual(await given(db), row);
-    assert.equal(await usable(db, dana.coach.id), 40);
+    assert.equal(await usable(db, dana.coach.id), 50);
 
     // The money goes back: the row stays, and counts for nothing.
     const refund = { paymentId: 'ns_pay_kept', refundId: 'ns_rfd_kept0001', amountCents: 4000, sellerKey: riley.coach.handle };
@@ -862,14 +862,14 @@ test('a payment kept for the coach gives fee credit like any other, and its refu
     assert.equal(await usable(db, dana.coach.id), 0);
     // The refund fails after all: it counts again.
     assert.equal((await postPaymentEvent(base, { type: 'marketplace.purchase.refund_failed', ...refund })).status, 200);
-    assert.equal(await usable(db, dana.coach.id), 40);
+    assert.equal(await usable(db, dana.coach.id), 50);
     assert.equal((await postPaymentEvent(base, { type: 'marketplace.purchase.refunded', ...refund, eventId: 'rel_evt_kept_refunded_again' })).status, 200);
     assert.equal(await usable(db, dana.coach.id), 0);
     assert.deepEqual(await given(db), row);
 
     // A booked payment the coach refunds from their own screen: the same.
     const booked = await pay(s, riley, 'ns_pay_booked', { occurredAt: new Date(Date.now() - 8 * DAY_MS) });
-    assert.equal(await usable(db, dana.coach.id), 60);
+    assert.equal(await usable(db, dana.coach.id), 75);
     const booking = await bookingByKey(db, booked.key);
     const sent = await postForm(base, '/app/payments/refund', await coachCookie(db, riley.coach.id), { target: `b${booking.id}` });
     assert.equal(sent.headers.get('location'), '/app/payments?notice=refund-refunded');
@@ -890,14 +890,14 @@ test('a pack bought once gives once, and one payment for several children gives 
     assert.equal((await bookingByKey(db, pack.key)).status, 'booked');
     const left = await db.query<{ remaining: number }>('select remaining from credit where coach_id = $1', [riley.coach.id]);
     assert.deepEqual(left.rows, [{ remaining: 4 }], 'four sessions of the pack are left to book');
-    assert.deepEqual(await given(db), [[dana.coach.id, riley.coach.id, 'ns_pay_pack', 1000, 200]], 'once, for the payment');
+    assert.deepEqual(await given(db), [[dana.coach.id, riley.coach.id, 'ns_pay_pack', 1000, 250]], 'once, for the payment');
 
     // Two children, one payment of $120.00.
     await db.query('update coach set children_per_booking = 3 where id = $1', [riley.coach.id]);
     const pair = await pay(s, riley, 'ns_pay_pair', { extra: { athlete_name_2: 'Bo' } });
     assert.deepEqual([pair.status, pair.amountCents], [200, 12000]);
     assert.equal((await db.query("select 1 from booking where charge_id = 'ns_pay_pair' and status = 'booked'")).rows.length, 2);
-    assert.deepEqual((await given(db)).slice(1), [[dana.coach.id, riley.coach.id, 'ns_pay_pair', 600, 120]], 'once, not once for each child');
+    assert.deepEqual((await given(db)).slice(1), [[dana.coach.id, riley.coach.id, 'ns_pay_pair', 600, 150]], 'once, not once for each child');
     // A second event for either changes nothing.
     for (const [payment, userId, amountCents] of [['ns_pay_pack', pack.userId, 20000], ['ns_pay_pair', pair.userId, 12000]] as const) {
       const again = await postStorePaid(base, { userId, amountCents, paymentId: payment, sellerKey: riley.coach.handle, eventId: `rel_evt_${payment}_again` });
@@ -919,8 +919,8 @@ test('a payment made at a lower fee gives a share of the lower fee', async () =>
     assert.deepEqual([paid.status, paid.hosted], [200, true], "paid on the relay's page for a checkout with a lower fee");
     assert.deepEqual([relay.charges[0].feeBps, relay.charges[0].feeCents], [329, 115]);
     assert.deepEqual([(await paymentFee(db, 'ns_pay_lower'))?.fee_cents, (await paymentFee(db, 'ns_pay_lower'))?.fee_source], [115, 'checkout']);
-    // A fifth of $1.15, rounded down. Not a fifth of the standard $1.75.
-    assert.deepEqual(await given(db), [[dana.coach.id, riley.coach.id, 'ns_pay_lower', 115, 23]]);
+    // A quarter of $1.15, rounded down. Not a quarter of the standard $1.75.
+    assert.deepEqual(await given(db), [[dana.coach.id, riley.coach.id, 'ns_pay_lower', 115, 28]]);
     assert.equal(await usable(db, riley.coach.id), 0, 'their own 60 cents are spent');
   });
 });
@@ -950,10 +950,10 @@ test('nothing counts until the invited coach was told: one who joined before fee
     const rileyCookie = await coachCookie(db, riley.coach.id);
     const ok = await postForm(base, '/app/payments/invite-notice', rileyCookie, { answer: 'ok' });
     assert.deepEqual([ok.status, ok.headers.get('location')], [303, '/app/payments']);
-    assert.deepEqual(await toldRow(db, riley.coach.id), { ...notTold, notice_version: 'v1', told: true });
+    assert.deepEqual(await toldRow(db, riley.coach.id), { ...notTold, notice_version: 'v2', told: true });
     await welcomeAside(db, riley.coach.id);
     await pay(s, riley, 'ns_pay_after_ok');
-    assert.deepEqual(await given(db), [[dana.coach.id, riley.coach.id, 'ns_pay_after_ok', 300, 60]], 'the next payment gives');
+    assert.deepEqual(await given(db), [[dana.coach.id, riley.coach.id, 'ns_pay_after_ok', 300, 75]], 'the next payment gives');
     // The payment from before stays as it was settled: nothing, whoever asks again.
     assert.equal((await postStorePaid(base, { userId: 'booking:1:dropin', amountCents: 6000, paymentId: 'ns_pay_before_ok', sellerKey: riley.coach.handle, eventId: 'rel_evt_before_again' })).status, 200);
     await settlePaidFee(db, facts(riley, 'ns_pay_before_ok', 6000), new Date());
@@ -982,7 +982,7 @@ test('nothing counts until the invited coach was told: one who joined before fee
     // Riley's row is ended later (support can end it): from then on their
     // payments give nothing, and what was given stays.
     await db.query('update coach_inviter set ended_at = now() where coach_id = $1', [riley.coach.id]);
-    assert.deepEqual(await toldRow(db, riley.coach.id), { ...notTold, notice_version: 'v1', told: true, ended: true });
+    assert.deepEqual(await toldRow(db, riley.coach.id), { ...notTold, notice_version: 'v2', told: true, ended: true });
     await pay(s, riley, 'ns_pay_after_end');
     assert.deepEqual((await given(db)).map((r) => r[2]), ['ns_pay_after_ok']);
   });
@@ -1022,7 +1022,7 @@ test('nothing counts for an inviting coach who has not accepted the five rules; 
     assert.deepEqual([shown.status, shown.headers.get('location')], [303, '/app/payments?invite=open#invite']);
     assert.deepEqual(await getInviteLink(db, dana.coach.id), { code, rulesAccepted: true }, 'the same link, and the five rules accepted');
     await pay(s, riley, 'ns_pay_rules_read');
-    assert.deepEqual(await given(db), [[dana.coach.id, riley.coach.id, 'ns_pay_rules_read', 300, 60]]);
+    assert.deepEqual(await given(db), [[dana.coach.id, riley.coach.id, 'ns_pay_rules_read', 300, 75]]);
     // A payment a parent made an hour before that, whose event only arrives
     // now, gives nothing: Dana had not read the rules when it was made.
     const late = await pay(s, riley, 'ns_pay_made_before_rules', { occurredAt: new Date(Date.now() - HOUR_MS) });
@@ -1087,7 +1087,7 @@ test('a payment counts only when it was made after its coach was told and after 
     assert.deepEqual(await record('ns_pay_moment_before_rules'), [300, 'rate', false]);
     assert.equal((await given(db)).length, 2, 'made before the inviting coach read the rules that say what it is');
     await settlePaidFee(db, facts(casey, 'ns_pay_at_rules', 6000, { paidAt: twoHoursAgo }), new Date());
-    assert.deepEqual((await given(db)).at(-1), [morgan.coach.id, casey.coach.id, 'ns_pay_at_rules', 300, 60]);
+    assert.deepEqual((await given(db)).at(-1), [morgan.coach.id, casey.coach.id, 'ns_pay_at_rules', 300, 75]);
 
     // 3. A new link does not move the time the rules were accepted, so a
     // payment made before the new link, whose event arrives after it, still
@@ -1096,7 +1096,7 @@ test('a payment counts only when it was made after its coach was told and after 
     assert.ok(await replaceInviteLink(db, morgan.coach.id, false, new Date()));
     assert.deepEqual(await rulesOn(db, morgan.coach.id), ['v1', twoHoursAgo.toISOString()]);
     await settlePaidFee(db, facts(casey, 'ns_pay_before_new_link', 6000, { paidAt: hourAgo }), new Date());
-    assert.deepEqual((await given(db)).at(-1), [morgan.coach.id, casey.coach.id, 'ns_pay_before_new_link', 300, 60]);
+    assert.deepEqual((await given(db)).at(-1), [morgan.coach.id, casey.coach.id, 'ns_pay_before_new_link', 300, 75]);
   });
 });
 
@@ -1110,16 +1110,16 @@ test('one level: a payment gives fee credit to the coach who invited the coach w
     const casey = await invitedBy(s, blake, 'Casey Reed');
 
     await pay(s, casey, 'ns_pay_to_casey');
-    assert.deepEqual(await given(db), [[blake.coach.id, casey.coach.id, 'ns_pay_to_casey', 300, 60]], 'Blake, who invited Casey, and nobody else');
+    assert.deepEqual(await given(db), [[blake.coach.id, casey.coach.id, 'ns_pay_to_casey', 300, 75]], 'Blake, who invited Casey, and nobody else');
     await pay(s, blake, 'ns_pay_to_blake');
     assert.deepEqual(await given(db), [
-      [blake.coach.id, casey.coach.id, 'ns_pay_to_casey', 300, 60],
-      [avery.coach.id, blake.coach.id, 'ns_pay_to_blake', 300, 60],
+      [blake.coach.id, casey.coach.id, 'ns_pay_to_casey', 300, 75],
+      [avery.coach.id, blake.coach.id, 'ns_pay_to_blake', 300, 75],
     ]);
     const rows = await creditRows(db, 'invite');
     assert.ok(rows.every((r) => r.level === 1));
     assert.ok(!rows.some((r) => r.coach_id === avery.coach.id && r.source_coach_id === casey.coach.id), 'never from a coach Avery did not invite');
-    assert.equal(await usable(db, avery.coach.id, new Date(Date.now() + 8 * DAY_MS)), 60);
+    assert.equal(await usable(db, avery.coach.id, new Date(Date.now() + 8 * DAY_MS)), 75);
 
     // The database refuses any other level, whoever writes it.
     await assert.rejects(
@@ -1148,8 +1148,8 @@ test('in production only live money gives fee credit, and a test-mode payment gi
     const live = await pay(s, riley, 'ns_pay_live_money', { mode: 'live', occurredAt: lastWeek });
     assert.equal((await bookingByKey(db, live.key)).status, 'booked');
     const rows = await creditRows(db, 'invite');
-    assert.deepEqual(rows.map((r) => [r.coach_id, r.payment_ref, r.amount_cents, r.live]), [[dana.coach.id, 'ns_pay_live_money', 60, true]]);
-    assert.equal(await usable(db, dana.coach.id), 60, 'and it counts in production');
+    assert.deepEqual(rows.map((r) => [r.coach_id, r.payment_ref, r.amount_cents, r.live]), [[dana.coach.id, 'ns_pay_live_money', 75, true]]);
+    assert.equal(await usable(db, dana.coach.id), 75, 'and it counts in production');
 
     // As production runs by default, a test-mode event is not applied at all.
     await withEnv({ ALLOW_TEST_PAYMENTS: undefined }, async () => {
@@ -1253,7 +1253,7 @@ test('when the fee record cannot be written the payment still books, and the tic
     // The tick writes the record, and settles the payment as its event would have.
     assert.deepEqual(await runTick(db, new Date()), [], 'every tick step succeeds');
     assert.deepEqual([(await paymentFee(db, 'ns_pay_unrecorded'))?.fee_cents, (await paymentFee(db, 'ns_pay_unrecorded'))?.fee_source], [300, 'rate']);
-    const once = [[dana.coach.id, riley.coach.id, 'ns_pay_unrecorded', 300, 60]];
+    const once = [[dana.coach.id, riley.coach.id, 'ns_pay_unrecorded', 300, 75]];
     assert.deepEqual(await given(db), once);
     // The next ticks, and the event delivered again, find nothing to do.
     assert.equal(await repairPaymentFees(db, new Date()), 0);
@@ -1275,7 +1275,7 @@ test('when the fee record cannot be written the payment still books, and the tic
     assert.deepEqual(await given(db), once);
     assert.equal(await repairPaymentFees(db, new Date()), 1);
     assert.deepEqual([(await paymentFee(db, 'ns_pay_half'))?.fee_cents], [300]);
-    assert.deepEqual((await given(db)).slice(1), [[dana.coach.id, riley.coach.id, 'ns_pay_half', 300, 60]]);
+    assert.deepEqual((await given(db)).slice(1), [[dana.coach.id, riley.coach.id, 'ns_pay_half', 300, 75]]);
     assert.equal(await repairPaymentFees(db, new Date()), 0);
     assert.equal((await given(db)).length, 2);
 
@@ -1319,7 +1319,7 @@ test('the tick settles a payment as its event would have: one the event named on
     refuse(null);
     assert.equal(await repairPaymentFees(db, new Date()), 1);
     assert.equal((await paymentFee(db, 'ns_pay_repair_named'))?.from_payment_id, true);
-    assert.deepEqual(await given(db), [[dana.coach.id, riley.coach.id, 'ns_pay_repair_named', 300, 60]]);
+    assert.deepEqual(await given(db), [[dana.coach.id, riley.coach.id, 'ns_pay_repair_named', 300, 75]]);
   });
 
   // In production, where test payments are being taken for a while.
@@ -1339,7 +1339,7 @@ test('the tick settles a payment as its event would have: one the event named on
     assert.deepEqual([(await paymentFee(db, 'ns_pay_repair_test_money'))?.fee_cents, (await paymentFee(db, 'ns_pay_repair_test_money'))?.live], [300, false]);
     assert.deepEqual([(await paymentFee(db, 'ns_pay_repair_live_money'))?.fee_cents, (await paymentFee(db, 'ns_pay_repair_live_money'))?.live], [300, true]);
     const rows = await creditRows(db, 'invite');
-    assert.deepEqual(rows.map((r) => [r.coach_id, r.payment_ref, r.amount_cents, r.live]), [[dana.coach.id, 'ns_pay_repair_live_money', 60, true]], 'only the live one');
+    assert.deepEqual(rows.map((r) => [r.coach_id, r.payment_ref, r.amount_cents, r.live]), [[dana.coach.id, 'ns_pay_repair_live_money', 75, true]], 'only the live one');
   });
 });
 
@@ -1349,7 +1349,7 @@ test('a second row for one payment, or a second welcome for one coach, is refuse
     const { db, base, alerts } = s;
     const dana = await inviting(s, 'Dana Lopez');
     const riley = await invitedBy(s, dana, 'Riley Park');
-    const one = [[dana.coach.id, riley.coach.id, 'ns_pay_guarded', 300, 60]];
+    const one = [[dana.coach.id, riley.coach.id, 'ns_pay_guarded', 300, 75]];
 
     // Asked twice in one transaction to give for the same payment: one row,
     // and the transaction goes on.
@@ -1367,7 +1367,7 @@ test('a second row for one payment, or a second welcome for one coach, is refuse
     // is already there, and nothing fails or is given twice.
     const paid = await pay(s, riley, 'ns_pay_record_lost');
     assert.equal((await bookingByKey(db, paid.key)).status, 'booked');
-    const two = [...one, [dana.coach.id, riley.coach.id, 'ns_pay_record_lost', 300, 60]];
+    const two = [...one, [dana.coach.id, riley.coach.id, 'ns_pay_record_lost', 300, 75]];
     assert.deepEqual(await given(db), two);
     await db.query("delete from payment_fee where payment_ref = 'ns_pay_record_lost'");
     assert.equal(await repairPaymentFees(db, new Date()), 1);
@@ -1386,7 +1386,7 @@ test('a second row for one payment, or a second welcome for one coach, is refuse
     assert.ok(cardOn(await getPage(base, '/app/payments', cookie)), 'the card asks again');
     const ok = await postForm(base, '/app/payments/invite-notice', cookie, { answer: 'ok' });
     assert.deepEqual([ok.status, ok.headers.get('location')], [303, '/app/payments']);
-    assert.deepEqual(await toldRow(db, riley.coach.id), { inviter_id: dana.coach.id, level: 1, notice_version: 'v1', told: true, ended: false });
+    assert.deepEqual(await toldRow(db, riley.coach.id), { inviter_id: dana.coach.id, level: 1, notice_version: 'v2', told: true, ended: false });
     assert.equal((await creditRows(db, 'welcome')).filter((r) => r.coach_id === riley.coach.id).length, 1);
     // The same at sign-up, under the lock.
     await db.query('update coach_inviter set notice_version = null, notice_at = null where coach_id = $1', [riley.coach.id]);
@@ -1508,7 +1508,7 @@ test('a sign-up through each form that can make the account: told while a place 
       const opened = await open(s, invited, name);
       assert.deepEqual(noticeFieldOn(opened.page), { invite_notice: noticeField('long', dana.code) }, which);
       const id = await signedUp(await opened.send(), name);
-      assert.deepEqual(await toldRow(db, id), { ...row, notice_version: 'v1', told: true }, `${which}: told, and counts`);
+      assert.deepEqual(await toldRow(db, id), { ...row, notice_version: 'v2', told: true }, `${which}: told, and counts`);
       assert.deepEqual(await welcomeOf(db, id), THE_WELCOME, which);
       assert.equal(await usable(db, id), 1000, which);
     }
@@ -1560,7 +1560,7 @@ const fromCodeAlone = (version: string, code: string) => `${version}.${createHas
 test('the field is tied to the link it was shown for, and only the server can make it: one made for another link, worked out by hand or missing counts as no notice shown', async () => {
   const code = 'Ab0_-'.repeat(4) + 'Zz';
   const other = 'Ba1-_'.repeat(4) + 'Yy';
-  assert.match(noticeField('long', code), /^v1\.[0-9a-f]{16}$/);
+  assert.match(noticeField('long', code), /^v2\.[0-9a-f]{16}$/);
   assert.match(noticeField('short', code), /^v1-nofee\.[0-9a-f]{16}$/);
   assert.ok(!noticeField('long', code).includes(code), 'the code is not in it');
   assert.notEqual(noticeField('long', code), noticeField('long', other));
@@ -1570,13 +1570,13 @@ test('the field is tied to the link it was shown for, and only the server can ma
   assert.equal(noticeShown(noticeField('long', other), code), null, "another link's field");
   assert.equal(noticeShown(noticeField('short', other), code), null);
   const digest = noticeField('long', code).split('.')[1];
-  for (const odd of [undefined, null, '', 'v1', 'long', 'v1.', `v1.${'0'.repeat(16)}`, `v1-nofee.${digest}`, `v2.${digest}`, noticeField('long', code).toUpperCase(), ` ${noticeField('long', code)}`, [noticeField('long', code)], 7, {}]) {
+  for (const odd of [undefined, null, '', 'v1', 'long', 'v1.', `v1.${'0'.repeat(16)}`, `v1-nofee.${digest}`, `v1.${digest}`, `v3.${digest}`, noticeField('long', code).toUpperCase(), ` ${noticeField('long', code)}`, [noticeField('long', code)], 7, {}]) {
     assert.equal(noticeShown(odd, code), null, JSON.stringify(odd));
   }
   // The person signing up holds the code, and how the field is made is in
   // the open. Neither is enough to make it: it is signed with a key only
   // the server has.
-  for (const version of ['v1', 'v1-nofee']) {
+  for (const version of ['v2', 'v1-nofee']) {
     assert.equal(noticeShown(fromCodeAlone(version, code), code), null, `${version}, from the code alone`);
     for (const key of ['', 'dev-only-not-a-secret', code]) {
       const guessed = `${version}.${createHmac('sha256', key).update(`notice:${version}:${code}`).digest('hex').slice(0, 16)}`;
@@ -1619,7 +1619,7 @@ test('the field is tied to the link it was shown for, and only the server can ma
     // The field the form carried, sent back as it was, is the one that counts.
     const opened = await openProfileForm(s, holding(dana.code), 'Finley Brooks');
     assert.equal((await opened.send()).status, 303);
-    assert.deepEqual(await toldRow(db, await coachNamed(db, 'Finley Brooks')), { ...row, inviter_id: dana.coach.id, notice_version: 'v1', told: true });
+    assert.deepEqual(await toldRow(db, await coachNamed(db, 'Finley Brooks')), { ...row, inviter_id: dana.coach.id, notice_version: 'v2', told: true });
     assert.equal(await countCounted(db, dana.coach.id), 1);
     assert.equal(await countCounted(db, morgan.coach.id), 0);
     await forgetCodeCounts(db);
@@ -1644,7 +1644,7 @@ test('the field is tied to the link it was shown for, and only the server can ma
     });
     assert.equal(visible(noticeOn(drawn.page) ?? ''), 'Dana Lopez invited you to Coachatron. Sign up without this invite');
     assert.deepEqual(noticeFieldOn(drawn.page), {});
-    assert.equal((await drawn.send({ invite_notice: fromCodeAlone('v1', dana.code) })).status, 303);
+    assert.equal((await drawn.send({ invite_notice: fromCodeAlone('v2', dana.code) })).status, 303);
     const harper = await coachNamed(db, 'Harper Quinn');
     assert.deepEqual(await toldRow(db, harper), { ...row, inviter_id: dana.coach.id }, 'not recorded as told what no form told them');
     assert.equal(await welcomeOf(db, harper), null);
@@ -1665,7 +1665,7 @@ test('the fields that say what a form showed are signed with a key from SESSION_
     assert.equal(fiveRulesShown(rules, 7), true);
     // Worked out from the secret and nothing of the process, so a form
     // drawn before a deploy is still read after it.
-    assert.equal(notice, `v1.${signed(long, `notice:v1:${code}`)}`);
+    assert.equal(notice, `v2.${signed(long, `notice:v2:${code}`)}`);
     assert.equal(noticeField('short', code), `v1-nofee.${signed(long, `notice:v1-nofee:${code}`)}`);
     assert.equal(rules, `v1.${signed(long, 'rules:v1:7')}`);
     for (const secret of [`${long}-changed`, undefined, 'short']) {
@@ -1754,10 +1754,10 @@ test('the 26th invited coach never counts, also when a place frees later, and st
     assert.equal(await countCounted(db, dana.coach.id), 24, 'the place is still free');
     // The next coach to read the long notice takes the place.
     const emery = await invitedBy(s, dana, 'Emery Vance');
-    assert.deepEqual(await toldRow(db, emery.coach.id), { ...neverCounts, notice_version: 'v1', told: true });
+    assert.deepEqual(await toldRow(db, emery.coach.id), { ...neverCounts, notice_version: 'v2', told: true });
     assert.equal(await countCounted(db, dana.coach.id), 25);
     await pay(s, emery, 'ns_pay_counts');
-    assert.deepEqual(await given(db), [[dana.coach.id, emery.coach.id, 'ns_pay_counts', 300, 60]]);
+    assert.deepEqual(await given(db), [[dana.coach.id, emery.coach.id, 'ns_pay_counts', 300, 75]]);
   });
 });
 
@@ -1869,7 +1869,7 @@ test('the card on Payments: only for a coach who joined before fees could change
     // button, it changes nothing more.
     const ok = await answer(rileyCookie, { answer: 'ok' });
     assert.deepEqual([ok.status, ok.headers.get('location')], [303, '/app/payments']);
-    const toldNow = { ...notAsked, notice_version: 'v1', told: true };
+    const toldNow = { ...notAsked, notice_version: 'v2', told: true };
     assert.deepEqual(await toldRow(db, riley.coach.id), toldNow);
     assert.deepEqual(await welcomeOf(db, riley.coach.id), THE_WELCOME);
     assert.equal(cardOn(await getPage(base, '/app/payments', rileyCookie)), null, 'the card is gone');
@@ -2566,7 +2566,7 @@ test('what the notice says stays true when 1 cent of fee stays, and when the fir
     assert.deepEqual([first.status, first.hosted], [200, true]);
     assert.deepEqual([relay.charges[0].feeBps, relay.charges[0].feeCents], [undefined, 300]);
     assert.equal(await usable(db, riley.coach.id), 1000, 'it starts with the next payment');
-    assert.deepEqual(await given(db), [[dana.coach.id, riley.coach.id, 'ns_pay_first', 300, 60]], 'and Dana gets a fifth of the fee that was taken');
+    assert.deepEqual(await given(db), [[dana.coach.id, riley.coach.id, 'ns_pay_first', 300, 75]], 'and Dana gets a quarter of the fee that was taken');
 
     // The second: the fee goes down to the 1 cent that always stays.
     const second = await pay(s, riley, 'ns_pay_second');
@@ -2574,7 +2574,7 @@ test('what the notice says stays true when 1 cent of fee stays, and when the fir
     assert.deepEqual([relay.charges[1].feeBps, relay.charges[1].feeCents], [2, 1]);
     assert.deepEqual([(await paymentFee(db, 'ns_pay_second'))?.fee_cents, (await paymentFee(db, 'ns_pay_second'))?.fee_source], [1, 'checkout']);
     assert.equal(await usable(db, riley.coach.id), 701, '$2.99 of the $10 is used');
-    assert.equal((await given(db)).length, 1, 'a fifth of 1 cent is nothing, so nothing is written for it');
+    assert.equal((await given(db)).length, 1, 'a quarter of 1 cent is nothing, so nothing is written for it');
 
     // No screen claims otherwise. Riley's week says what came off Riley's own fee.
     await intoThisWeek(db, riley);
@@ -2583,11 +2583,11 @@ test('what the notice says stays true when 1 cent of fee stays, and when the fir
     // Dana's Payments says nothing about either payment: nothing has come
     // off Dana's fee, and no line names a payment, an amount or Riley.
     const danaPage = await getPage(base, '/app/payments', await coachCookie(db, dana.coach.id));
-    assert.doesNotMatch(outsideInviteBlock(danaPage), /off Coachatron's fee|Riley|\$60|\$120|\$0\.60|\$3\.00|60 cents/);
+    assert.doesNotMatch(outsideInviteBlock(danaPage), /off Coachatron's fee|Riley|\$60|\$120|\$0\.75|\$3\.00|75 cents/);
     const block = /<details id="invite"[\s\S]*?<\/details>/.exec(danaPage)?.[0] ?? '';
     assert.equal(visible(block), TITLE + INTRO_OPEN + LOWER_FEE + HELD + 'Joined with your link: Riley Park. Get a new link Turn off');
     // Past the fixed $100 example, the same for every coach:
-    assert.deepEqual(visible(withoutFeePicture(block)).match(/\d+/g), ['20', '25'], 'the only numbers are the two in its paragraph');
+    assert.deepEqual(visible(withoutFeePicture(block)).match(/\d+/g), ['25', '25'], 'the only numbers are the two in its paragraph');
     assert.doesNotMatch(visible(withoutFeePicture(block)), /\$/, 'and no amount');
   });
 });
@@ -2631,7 +2631,7 @@ test('end to end: a coach gets a link, another signs up through it and reads the
     assert.deepEqual([done.status, done.headers.get('location')], [303, '/app/schedule']);
     const rileyCoach = await findCoachByContact(db, { kind: 'email', email: 'riley@example.com' });
     assert.ok(rileyCoach);
-    assert.deepEqual(await toldRow(db, rileyCoach.id), { inviter_id: dana.coach.id, level: 1, notice_version: 'v1', told: true, ended: false });
+    assert.deepEqual(await toldRow(db, rileyCoach.id), { inviter_id: dana.coach.id, level: 1, notice_version: 'v2', told: true, ended: false });
     assert.deepEqual(await welcomeOf(db, rileyCoach.id), THE_WELCOME);
     assert.match(await blockOn(base, danaCookie), /<p>Joined with your link: Riley Park\.<\/p>/);
     assert.equal(await usable(db, dana.coach.id), 0, 'nothing for the sign-up');
@@ -2644,14 +2644,14 @@ test('end to end: a coach gets a link, another signs up through it and reads the
 
     // A parent pays Riley $60.00. Riley has the $10 to use and no rate
     // reading is on file, so this checkout is the reading: the standard
-    // fee, $3.00. A fifth of it is Dana's, to use a week later.
+    // fee, $3.00. A quarter of it is Dana's, to use a week later.
     const first = await pay(s, riley, 'ns_pay_riley_1');
     assert.deepEqual([first.status, first.hosted], [200, true]);
     assert.equal((await bookingByKey(db, first.key)).status, 'booked');
     assert.deepEqual([relay.charges[0].sellerKey, relay.charges[0].feeBps, relay.charges[0].feeCents], [rileyCoach.handle, undefined, 300]);
-    assert.deepEqual(await given(db), [[dana.coach.id, rileyCoach.id, 'ns_pay_riley_1', 300, 60]]);
+    assert.deepEqual(await given(db), [[dana.coach.id, rileyCoach.id, 'ns_pay_riley_1', 300, 75]]);
     assert.equal(await usable(db, dana.coach.id), 0, 'not before the week is over');
-    assert.equal(await usable(db, dana.coach.id, new Date(Date.now() + 7 * DAY_MS + 60_000)), 60, 'and from then on');
+    assert.equal(await usable(db, dana.coach.id, new Date(Date.now() + 7 * DAY_MS + 60_000)), 75, 'and from then on');
     assert.equal(await usable(db, rileyCoach.id), 1000);
 
     // A second $60.00 payment to Riley carries the welcome: a fee of 1
@@ -2667,17 +2667,17 @@ test('end to end: a coach gets a link, another signs up through it and reads the
     // A week passes. There is no clock to move here, so the day that one
     // row can first be used is set back by hand.
     await db.query("update fee_credit set usable_at = usable_at - interval '8 days' where payment_ref = 'ns_pay_riley_1'");
-    assert.equal(await usable(db, dana.coach.id), 60, 'the week is over');
+    assert.equal(await usable(db, dana.coach.id), 75, 'the week is over');
 
-    // Then a parent pays Dana $35.00: the relay is asked for 329 basis
-    // points, a fee of $1.15 in place of $1.75.
+    // Then a parent pays Dana $35.00: the relay is asked for 286 basis
+    // points, a fee of $1.00 in place of $1.75.
     const third = await pay(s, dana, 'ns_pay_dana_1');
     assert.deepEqual([third.status, third.hosted], [200, true]);
-    assert.deepEqual([relay.charges[2].sellerKey, relay.charges[2].amountCents, relay.charges[2].feeBps, relay.charges[2].feeCents], [dana.coach.handle, 3500, 329, 115]);
+    assert.deepEqual([relay.charges[2].sellerKey, relay.charges[2].amountCents, relay.charges[2].feeBps, relay.charges[2].feeCents], [dana.coach.handle, 3500, 286, 100]);
     assert.equal((await bookingByKey(db, third.key)).status, 'booked');
-    assert.equal(await usable(db, dana.coach.id), 0, 'the 60 cents are spent on it');
+    assert.equal(await usable(db, dana.coach.id), 0, 'the 75 cents are spent on it');
     await intoThisWeek(db, dana);
-    assert.match(await getPage(base, '/app/payments', danaCookie), /<p class="money-figure">\$33\.85<\/p>\s*<p class="muted">Includes \$0\.60 off Coachatron's fee\.<\/p>/);
+    assert.match(await getPage(base, '/app/payments', danaCookie), /<p class="money-figure">\$34\.00<\/p>\s*<p class="muted">Includes \$0\.75 off Coachatron's fee\.<\/p>/);
 
     // Every payment went to the paid coach's own payment account, through
     // a checkout of theirs. Coachatron sent nobody anything for the invite.
@@ -2695,8 +2695,9 @@ test('the block, both notices and the card keep to plain words, show no total an
     pieces.set(label, { markup, numbers });
   };
   /** The numbers a piece may say, each from its constant. */
-  const BLOCK = ['20', '25'];
-  const LONG = ['20', '10'];
+  // 25% of the fee, and 25 invited coaches: one number, said twice.
+  const BLOCK = ['25'];
+  const LONG = ['25', '10'];
   const SHORT = ['10'];
   await scene(CREDIT, async (s) => {
     const { db, base } = s;
@@ -2810,6 +2811,35 @@ test('the block, both notices and the card keep to plain words, show no total an
   for (const words of [longNotice('Dana Lopez'), shortNotice('Dana Lopez'), cardWords('Dana Lopez'), LOWER_FEE, PAUSED, FIVE_RULES, 'Show my invite link', 'Joined before fees could change: Riley Park.']) {
     assert.doesNotMatch(words, BANNED_WORD, words);
   }
+});
+
+test('with a monthly cap, the block says once that what comes off still lowers a capped fee, and still names no total and no count', async () => {
+  const SENTENCE = 'If you reach $79 a month, what comes off still lowers what you pay.';
+  await scene({ ...CREDIT, PLATFORM_FEE_CAP_CENTS: '7900' }, async (s) => {
+    const { db, base } = s;
+    const dana = await payable(s, 'Dana Lopez');
+    const cookie = await coachCookie(db, dana.coach.id);
+    const before = await blockOn(base, cookie);
+    await press(base, cookie, 'get');
+    const after = await blockOn(base, cookie);
+    for (const [label, markup] of [['no link yet', before], ['with a link', after]] as const) {
+      const text = visible(withoutFeePicture(markup).replace(/\/i\/[A-Za-z0-9_-]{22}/g, '/i/'));
+      assert.equal(text.split(SENTENCE).length, 2, `${label}: once`);
+      assert.ok(text.indexOf(SENTENCE) < text.indexOf('Coachatron may change or end this'), `${label}: before the line about changes`);
+      // The cap is the one number and the one amount the sentence adds.
+      assert.deepEqual([...new Set(text.match(/\d+/g) ?? [])].sort(), ['25', '79'], `${label}: the numbers it says`);
+      assert.equal((text.match(/\$/g) ?? []).length, 1, `${label}: no amount but the $79`);
+      assert.doesNotMatch(text, /\b(?:so far|to date|this month|this year|all time|lifetime)\b/i, label);
+      assert.doesNotMatch(withoutFeePicture(markup), BANNED_WORD, label);
+    }
+  });
+  // Without a cap the block reads as it did.
+  await scene(CREDIT, async (s) => {
+    const dana = await payable(s, 'Dana Lopez');
+    const block = await blockOn(s.base, await coachCookie(s.db, dana.coach.id));
+    assert.doesNotMatch(block, /If you reach|\$79/);
+    assert.ok(visible(block).startsWith(TITLE + INTRO_OPEN + LOWER_FEE), 'the paragraph as it was');
+  });
 });
 
 test('the Privacy Policy says what the inviting coach sees, and can tell from it, only once an invite can lower a fee', async () => {
@@ -2936,7 +2966,7 @@ test('with the switch unset or "on", a payment to an invited coach gives nobody 
     assert.equal(asked.length, 2);
     assert.equal(asked[0], `tx: ${FEE_RECORD_AS_BEFORE} returning (xmax = 0) as inserted`);
     assert.match(asked[1], /^tx: insert into fee_credit \(coach_id, source, source_coach_id, payment_ref, level, fee_cents, rate_bps, amount_cents, live, usable_at, created_at\) select r\.inviter_id, 'invite', r\.coach_id, \$2::text, 1, /);
-    assert.deepEqual(await given(db), [[dana.coach.id, riley.coach.id, 'ns_pay_credit', 300, 60]]);
+    assert.deepEqual(await given(db), [[dana.coach.id, riley.coach.id, 'ns_pay_credit', 300, 75]]);
   });
 });
 
