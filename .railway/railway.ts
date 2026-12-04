@@ -70,6 +70,7 @@ export default defineRailway((ctx) => {
       LITELLM_BASE: preserve(),
       NODE_ENV: preserve(),
       PLATFORM_FEE_BPS: preserve(),
+      PLATFORM_FEE_CAP_CENTS: preserve(),
       PORT: preserve(),
       RAILPACK_NODE_VERSION: nodeVersion(),
       RELAY_API_KEY: preserve(),

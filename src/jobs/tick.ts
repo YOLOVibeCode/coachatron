@@ -7,7 +7,7 @@ import { purgeRequestLimits } from '../domain/requestLimits.js';
 import { pollPaymentAccounts, sendDueReadyTexts, sendPaymentReminders } from '../domain/payments.js';
 import { moveWaitlists } from '../domain/waitlist.js';
 import { retryCancelRefunds } from '../domain/cancelRefund.js';
-import { repairPaymentFees } from '../domain/feeCredit.js';
+import { repairPaymentFees, settleMonthlyCaps } from '../domain/feeCredit.js';
 
 export { inQuietHours };
 
@@ -121,6 +121,7 @@ const STEPS: Array<[string, TickStep]> = [
   ['remind coaches to set up payments', sendPaymentReminders],
   ["send again the refunds parents' cancels are waiting for", (db) => retryCancelRefunds(db)],
   ['record the fee of payments that have no fee record', repairPaymentFees],
+  ['give back what a month took above the monthly fee cap', settleMonthlyCaps],
   ['purge old request limits', purgeRequestLimits],
 ];
 

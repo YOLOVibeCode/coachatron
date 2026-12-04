@@ -90,10 +90,11 @@ const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
 const TZ = 'America/Chicago';
 
-/** An invite can lower a fee, outside production, with open sign-up and no
- * Slack channel: an alert then goes nowhere. */
+/** An invite can lower a fee, outside production, with open sign-up, no
+ * monthly cap and no Slack channel: an alert then goes nowhere. */
 const CREDIT: Record<string, string | undefined> = {
   COACH_INVITE_LINKS: 'credit',
+  PLATFORM_FEE_CAP_CENTS: undefined,
   COACH_INVITES: undefined,
   COACH_INVITE_LIMIT: undefined,
   APP_ENV: undefined,
@@ -2511,7 +2512,30 @@ test('"Fee reductions are paused right now." shows while the rate reading does n
         setDb(db);
       }
       assert.ok(asked.some((sql) => sql.includes('coach_invite')), 'the link is looked for');
-      assert.deepEqual(asked.filter((sql) => /from fee_credit where coach_id = \$1 limit 1|coach_inviter/.test(sql)), [], 'and nothing more is read for the block');
+      assert.deepEqual(asked.filter((sql) => /from fee_credit where coach_id = \$1|coach_inviter/.test(sql)), [], 'and nothing more is read for the block');
+    });
+  });
+});
+
+test('while an invite changes no fee, what the monthly cap gave back does not make the block say reductions are paused', async () => {
+  await scene(CREDIT, async (s) => {
+    const { db, base } = s;
+    const dana = await inviting(s, 'Dana Lopez');
+    const cookie = await coachCookie(db, dana.coach.id);
+    await withEnv({ ...ON, PLATFORM_FEE_CAP_CENTS: '7900' }, async () => {
+      await grantFeeCredit(db, dana.coach.id, 120, { source: 'cap' });
+      await grantFeeCredit(db, dana.coach.id, 60, { note: 'settled by hand' });
+      assert.equal(await hasFeeCreditRow(db, dana.coach.id), false, 'both are used while a cap is set');
+      assert.equal(visible(await blockOn(base, cookie)), TITLE + INTRO_OPEN + SAME_FEE + HELD + 'Get a new link Turn off');
+      // Credit from an invite still waits for the switch.
+      await grantFeeCredit(db, dana.coach.id, 60, { source: 'invite', paymentRef: 'ns_pay_from_before', live: false });
+      assert.equal(await hasFeeCreditRow(db, dana.coach.id), true);
+      assert.equal(visible(await blockOn(base, cookie)), TITLE + INTRO_OPEN + PAUSED + HELD + 'Get a new link Turn off');
+    });
+    // With no cap, a person's adjustment waits as well.
+    await withEnv({ ...ON, PLATFORM_FEE_CAP_CENTS: undefined }, async () => {
+      await db.query("delete from fee_credit where source = 'invite'");
+      assert.equal(await hasFeeCreditRow(db, dana.coach.id), true, 'the adjust row');
     });
   });
 });
@@ -2863,10 +2887,11 @@ function recording(db: DbClient): () => string[] {
 }
 
 /** The statement that records a payment's fee, as it was before a payment
- * could give anyone fee credit. */
+ * could give anyone fee credit, with the monthly cap in force when it was
+ * recorded (migration 0050). */
 const FEE_RECORD_AS_BEFORE =
-  'insert into payment_fee (payment_ref, coach_id, amount_cents, fee_cents, fee_source, live, from_payment_id, fee_checkout_id, paid_at, credit_decided_at, recorded_at) ' +
-  'values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10) ' +
+  'insert into payment_fee (payment_ref, coach_id, amount_cents, fee_cents, fee_source, live, from_payment_id, fee_checkout_id, paid_at, credit_decided_at, recorded_at, month_cap_cents) ' +
+  'values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10, $11) ' +
   'on conflict (payment_ref) do update set fee_cents = excluded.fee_cents, fee_source = excluded.fee_source, fee_checkout_id = excluded.fee_checkout_id ' +
   "where payment_fee.fee_source = 'unknown' and excluded.fee_source = 'checkout'";
 
