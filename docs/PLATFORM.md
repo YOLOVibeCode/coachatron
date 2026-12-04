@@ -418,8 +418,9 @@ SPEC.md §8.1.
   - **How it is given.** `settlePaidFee` writes the payment's fee record
     and, in the same transaction, one `fee_credit` row for the coach who
     invited the coach who was paid: source `invite`, `source_coach_id` the
-    paid coach, the payment's ref, the fee taken, `rate_bps` 2000,
-    `amount_cents` `floor(fee × 2000 / 10000)`, `live` as the payment was,
+    paid coach, the payment's ref, the fee taken, `rate_bps` 2500 (2000
+    before 2026-12-03), `amount_cents` `floor(fee × 2500 / 10000)`, `live`
+    as the payment was,
     and `usable_at` the payment's time plus 7 days. One statement finds the
     inviting coach from the paid coach's own `coach_inviter` row and writes
     the row; nobody else is looked up, and `level` is 1 on every row.

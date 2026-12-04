@@ -2,8 +2,9 @@
 
 # Coachatron Invite Rules for Coaches (v1)
 
-*Draft of 2026-11-30. These are the rules a coach accepts when they get an
-invite link on the Payments screen. They are built behind a switch
+*Draft of 2026-11-30, updated 2026-12-03 (25% in place of 20%, and the $79
+monthly limit). These are the rules a coach accepts when they get an invite
+link on the Payments screen. They are built behind a switch
 (`COACH_INVITE_LINKS=credit`) that is not set in production, so nothing here
 is in effect for any coach yet.*
 
@@ -36,7 +37,7 @@ coach terms in a later version.]
 
 ## 3. What you get: a lower Coachatron fee
 
-- When clients pay a coach who signed up with your link, **20% of the fee
+- When clients pay a coach who signed up with your link, **25% of the fee
   Coachatron took on that payment** comes off Coachatron's fee on your own
   client payments.
 - It is worked out on the fee we actually took. Where that coach's own fee was
@@ -47,6 +48,9 @@ coach terms in a later version.]
   sold or moved to another account.
 - At least 1 cent of our fee stays on each payment. What is left over lowers
   our fee on your next payments.
+- Our fee is never more than $79 in a calendar month. What comes off still
+  counts toward that $79, so it lowers what you pay even in a month you
+  reach it. What is not used in a month stays for later payments.
 - You get nothing for a sign-up alone.
 
 [Attorney: whether this reduction of our own fee is a price adjustment or

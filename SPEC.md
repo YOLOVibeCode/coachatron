@@ -738,11 +738,16 @@ switch: `COACH_INVITE_LINKS=credit`. Not switched on in production.)* This
 is how a coach comes to hold fee credit.
 
 - **From payments.** When clients pay a coach who signed up with another
-  coach's link, 20% of the fee Coachatron took from that payment becomes
+  coach's link, 25% of the fee Coachatron took from that payment becomes
   fee credit for the coach who invited them (`fee_credit`, source `invite`),
   rounded down to whole cents and usable 7 days after the payment. It is a
   share of the fee actually taken: a payment whose own fee was lowered gives
-  a share of the lower fee, and a fee under 5 cents gives nothing. A sign-up
+  a share of the lower fee, and a fee under 4 cents gives nothing. *(Decided
+  2026-12-03 (owner): 25%, with the fee at 2%. It was 20% of 5%. The
+  sign-up notice that names it is version `v2`; coaches told `v1` keep
+  counting.)* While a monthly cap is set (§9.3) the fee credit a coach uses
+  counts toward it, so it still lowers what a coach who reaches the cap
+  pays, and the block and the landing page say so in one sentence. A sign-up
   alone gives the inviting coach nothing. It is never paid out: it only
   lowers Coachatron's fee on the inviting coach's own client payments, as
   above.
@@ -771,7 +776,7 @@ is how a coach comes to hold fee credit.
   rate guard), it takes the standard fee, and the $10 starts with the next.
 - **Told first.** Nothing counts until the invited coach was told. The
   sign-in page and every form that can create the account (profile, confirm
-  mobile, start link) say who invited them, that 20% of Coachatron's fee on
+  mobile, start link) say who invited them, that 25% of Coachatron's fee on
   each payment their clients make comes off that coach's fee, that it costs
   them nothing, and that from it that coach can tell about how much they
   are paid in total. The form that makes the account carries which notice

@@ -163,7 +163,7 @@ test('docs say a tap made while the first relay call is still running is counted
 test('docs say how an invite lowers a fee, with the numbers the code works with, and that only one level exists', () => {
   const share = `${INVITE_CREDIT_BPS / 100}%`;
   const welcome = `\\$${INVITE_WELCOME_CENTS / 100}`;
-  assert.deepEqual([share, INVITE_CREDIT_WAIT_DAYS, INVITE_WELCOME_CENTS, INVITE_COUNTED_MAX], ['20%', 7, 1000, 25], 'the documents below are written for these');
+  assert.deepEqual([share, INVITE_CREDIT_WAIT_DAYS, INVITE_WELCOME_CENTS, INVITE_COUNTED_MAX], ['25%', 7, 1000, 25], 'the documents below are written for these');
   const invites = section(read('SPEC.md'), '### 9.6 Coach invites');
   assert.match(invites, /\*\*Fee credit from invited coaches\.\*\* \*\(Built 2026-11-30, behind the same\s+switch: `COACH_INVITE_LINKS=credit`\. Not switched on in production\.\)\*/);
   assert.match(invites, new RegExp(`${share} of the fee Coachatron took from that payment`));
@@ -186,7 +186,7 @@ test('docs say how an invite lowers a fee, with the numbers the code works with,
   const platform = section(read('docs/PLATFORM.md'), '### 2.2 From publish to a paid booking');
   assert.match(platform, /\*\*Fee credit from invited coaches\*\* \*\(2026-11-30, SPEC\.md §9\.6;\s+`src\/domain\/inviteCredit\.ts`, migration 0048\)\*/);
   assert.match(platform, /\*\*Decided once\.\*\* Only the call that first inserts the payment's\s+`payment_fee` row decides/);
-  assert.match(platform, /`amount_cents` `floor\(fee × 2000 \/ 10000\)`/);
+  assert.match(platform, new RegExp(`\`amount_cents\` \`floor\\(fee × ${INVITE_CREDIT_BPS} \\/ 10000\\)\``));
   assert.match(platform, /`POST \/app\/payments\/invite-notice`/);
   assert.match(platform, /nobody else is looked up, and `level` is 1 on every row/);
   assert.doesNotMatch(platform, /Nothing gives\s+a coach fee credit yet/);
@@ -205,6 +205,9 @@ test('docs say how an invite lowers a fee, with the numbers the code works with,
   assert.match(rules, new RegExp(`At most ${INVITE_COUNTED_MAX} coaches you invited count at one time`));
   assert.match(rules, new RegExp(`We take ${welcome} off our own fee on their first client payments`));
   assert.match(rules, /You get nothing from coaches they\s+invite/);
+  // What comes off still counts toward the monthly cap (SPEC.md §9.3).
+  assert.match(rules, /Our fee is never more than \$79 in a calendar month\. What comes off still\s+counts toward that \$79/);
+  assert.match(invites, /the fee credit a coach uses\s+counts toward it, so it still lowers what a coach who reaches the cap\s+pays/);
   const privacy = read('docs/legal/privacy-payments.md');
   assert.match(privacy, /Built behind a\s+switch \(`COACH_INVITE_LINKS=credit`\) that is not set in production/);
   assert.doesNotMatch(privacy, /\(`invite-rules\.md`\)\. Not built\./);

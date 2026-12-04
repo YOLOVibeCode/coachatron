@@ -1,5 +1,12 @@
 import { Router, type Request, type RequestHandler, type Response } from 'express';
-import { coachInviteStage, INVITE_COUNTED_MAX, INVITE_CREDIT_BPS, INVITE_CREDIT_WAIT_DAYS, INVITE_WELCOME_CENTS } from '../config.js';
+import {
+  coachInviteStage,
+  INVITE_COUNTED_MAX,
+  INVITE_CREDIT_BPS,
+  INVITE_CREDIT_WAIT_DAYS,
+  INVITE_WELCOME_CENTS,
+  platformFeeCapCents,
+} from '../config.js';
 import { getDb, type DbClient } from '../db/client.js';
 import { feeReductionsPaused, planFeeCheckout, standardFeeCents } from '../domain/feeCredit.js';
 import {
@@ -61,12 +68,20 @@ import { inviteByTextRoutes } from './inviteByText.js';
 
 // ---- The numbers the screens say, each written from its constant ----
 
-/** "20%": the share of Coachatron's fee on a payment to an invited coach. */
+/** "25%": the share of Coachatron's fee on a payment to an invited coach. */
 const SHARE = `${INVITE_CREDIT_BPS / 100}%`;
 /** "a week": how long after a payment it first lowers a fee. */
 const WAIT = INVITE_CREDIT_WAIT_DAYS === 7 ? 'a week' : `${INVITE_CREDIT_WAIT_DAYS} days`;
 /** "$10": what comes off Coachatron's own fee for an invited coach. */
 const WELCOME = formatCoachDollars(INVITE_WELCOME_CENTS);
+
+/** While a monthly cap is set (SPEC.md §9.3): that what comes off still
+ * lowers what a coach who reaches the cap pays, since the fee credit they
+ * use counts toward it. Empty with no cap. */
+export function capStillLowers(): string {
+  const cap = platformFeeCapCents();
+  return cap === null ? '' : `If you reach ${formatCoachDollars(cap)} a month, what comes off still lowers what you pay.`;
+}
 
 // ---- The fee picture ----
 
@@ -275,6 +290,12 @@ const LOWER_FEE =
   `While you both take payments on Coachatron, ${SHARE} of Coachatron's fee on each payment their clients make comes off Coachatron's fee on your own client payments, starting ${WAIT} after each payment. ` +
   `It only lowers your fee. It is never paid out, and you get nothing for a sign-up alone. A payment that is refunded stops counting. At most ${INVITE_COUNTED_MAX} coaches you invited count. ` +
   'Coachatron may change or end this and will say so here first.';
+/** LOWER_FEE, with the cap's sentence before its last while a cap is set. */
+function lowerFee(): string {
+  const cap = capStillLowers();
+  const last = 'Coachatron may change or end this and will say so here first.';
+  return cap ? LOWER_FEE.replace(last, `${cap} ${last}`) : LOWER_FEE;
+}
 const REDUCTIONS_PAUSED = 'Fee reductions are paused right now.';
 /** What a coach agrees to by getting a link while an invite changes no fee
  * (INVITE_LINK_RULES_VERSION). */
@@ -327,7 +348,7 @@ function feeLines(view: InviteBlockView): SafeHtml {
   const paused = html`<p class="muted">${REDUCTIONS_PAUSED}</p>`;
   if (!view.lowerFee) return view.paused ? paused : html`<p class="muted">${SAME_FEE}</p>`;
   const how = html`${feePicture("Coachatron's fee")}
-    <p class="muted">${LOWER_FEE}</p>`;
+    <p class="muted">${lowerFee()}</p>`;
   return view.paused
     ? html`${how}
     ${paused}`
