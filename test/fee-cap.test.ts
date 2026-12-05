@@ -114,10 +114,10 @@ test('the fee line and the landing page name the cap while it is set', async () 
     "Coachatron keeps up to 2% of each payment, never more than $79 a month, plus the card company's processing fee from your account.",
   );
   await withServer(async (base) => {
-    assert.match(await (await fetch(`${base}/`)).text(), /Free to start\. 2% when they pay, never more than \$79 a month\./);
+    assert.match(await (await fetch(`${base}/`)).text(), /Free to start\. We only take 2% when a client pays you, never more than \$79 a month/);
     setEnv({ PLATFORM_FEE_CAP_CENTS: undefined });
     const page = await (await fetch(`${base}/`)).text();
-    assert.match(page, /Free to start\. 2% when they pay\./);
+    assert.match(page, /Free to start\. We only take 2% when a client pays you/);
     assert.doesNotMatch(page, /never more than/);
   });
   assert.equal(platformFeeDisclosure(), "Coachatron keeps 2% of each payment, plus the card company's processing fee from your account.");

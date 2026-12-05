@@ -177,6 +177,23 @@ test("landing header, hero, sections, voice control, and footer sign-in", async 
   });
 });
 
+test("with COACH_INVITES set the landing shows the invite-only note and request mailto", async () => {
+  const prev = process.env.COACH_INVITES;
+  process.env.COACH_INVITES = "email:coach@example.com";
+  try {
+    await withServer(async (base) => {
+      const body = await (await fetch(`${base}/`)).text();
+      assert.match(body, /Coachatron is invite-only while we test/);
+      assert.match(body, /Ask us for one/);
+      assert.match(body, /mailto:support@coachatron\.com\?subject=Coachatron%20invite%20request/);
+      assert.match(body, /Invite-only while we test/);
+    });
+  } finally {
+    if (prev === undefined) delete process.env.COACH_INVITES;
+    else process.env.COACH_INVITES = prev;
+  }
+});
+
 test("the text line is hidden until COACHATRON_SMS_NUMBER is set", async () => {
   const prev = process.env.COACHATRON_SMS_NUMBER;
   process.env.COACHATRON_SMS_NUMBER = "+15551230000";
