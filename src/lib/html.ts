@@ -1139,11 +1139,12 @@ export const LANDING_CSS = `
   h1 {
     font-weight: 500;
     font-size: clamp(2rem, 4.5vw, 3.25rem);
-    line-height: 1;
+    line-height: 1.05;
     letter-spacing: -0.03em;
     margin: 8px 0 10px;
-    max-width: 22ch;
+    max-width: none;
   }
+  .headline-line { display: block; }
   .lede {
     max-width: 36rem;
     font-size: 1.1rem;
@@ -1154,7 +1155,7 @@ export const LANDING_CSS = `
     gap: 24px;
     align-items: start;
   }
-  #how-it-works, #pricing, #faq { scroll-margin-top: 72px; }
+  #how-it-works, #pricing, #questions { scroll-margin-top: 72px; }
   .box label {
     display: block;
     font-family: ui-sans-serif, system-ui, sans-serif;
@@ -1176,20 +1177,55 @@ export const LANDING_CSS = `
     margin: 0;
   }
   .week-voice {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
     align-self: flex-start;
     width: 56px;
     min-width: 56px;
     height: 56px;
     min-height: 56px;
     margin: 0;
-    padding: 0;
+    padding: 0 10px;
     border-radius: 14px;
     border: 1px solid var(--line);
     background: var(--card);
     color: var(--teal);
-    font-size: 1.35rem;
-    line-height: 1;
+    font-family: ui-sans-serif, system-ui, sans-serif;
+    font-size: 0.9rem;
+    font-weight: 600;
+    line-height: 1.2;
     cursor: pointer;
+  }
+  .week-voice-text { display: none; }
+  .week-voice-glyph { font-size: 1.35rem; line-height: 1; }
+  .field-hint {
+    margin: 8px 0 0;
+    color: var(--muted);
+    font-family: ui-sans-serif, system-ui, sans-serif;
+    font-size: 0.9rem;
+  }
+  .invite-note {
+    margin: 12px 0 0;
+    font-family: ui-sans-serif, system-ui, sans-serif;
+    font-size: 0.9rem;
+    color: var(--muted);
+  }
+  .invite-note a { color: var(--teal); font-weight: 600; }
+  .invite-note-compact { margin-top: 8px; font-size: 0.85rem; }
+  .closing-cta {
+    margin: 0 0 8px;
+    font-family: ui-sans-serif, system-ui, sans-serif;
+    font-size: 1.15rem;
+    font-weight: 600;
+  }
+  .closing-cta a { color: var(--teal); text-decoration: none; }
+  .sms-card-detail {
+    margin: 6px 0 0;
+    font-size: 0.95rem;
+    color: var(--muted);
+    font-weight: 400;
   }
   .week-voice[hidden] { display: none; }
   .voice-status {
@@ -1564,11 +1600,20 @@ ${FEE_PICTURE_CSS}
       align-items: stretch;
     }
     .week-voice {
-      width: 52px;
+      width: auto;
       min-width: 52px;
+      max-width: 11rem;
       height: auto;
       min-height: var(--touch-min);
       align-self: stretch;
+      flex-direction: column;
+      gap: 4px;
+      padding: 8px 6px;
+    }
+    .week-voice-text {
+      display: block;
+      font-size: 0.72rem;
+      text-align: center;
     }
   }
 `;

@@ -7,6 +7,7 @@ import {
   INVITE_CREDIT_WAIT_DAYS,
   INVITE_WELCOME_CENTS,
   platformFeePercent,
+  SUPPORT_EMAIL,
 } from '../config.js';
 import { standardFeeCents } from '../domain/feeCredit.js';
 import { inviteCreditCents } from '../domain/inviteCredit.js';
@@ -21,7 +22,7 @@ import {
   normalizePhone,
   type CoachRow,
 } from '../domain/auth.js';
-import { CoachInviteRequired, coachInvitesOn, INVITE_ONLY_PAGE, inviteRefusal, signupAllowed } from '../domain/invites.js';
+import { CoachInviteRequired, coachInvitesOn, inviteRefusal, signupAllowed } from '../domain/invites.js';
 import { consumeStartLink, getOpenStartLink, reopenStartLink } from '../domain/startLink.js';
 import { clientKey, START_BOX_LIMITS, takeRequest } from '../domain/requestLimits.js';
 import { handleSetupMessage } from '../domain/setup.js';
@@ -49,7 +50,10 @@ export const landingRouter = Router();
 
 const TITLE = 'Say your week. Start taking bookings.';
 const DESCRIPTION =
-  'Tell us your week in plain words. You get a link clients can book and pay on, in about five minutes, on your phone.';
+  "Tell us your week in plain words. We'll give you a link clients can book and pay on, in about five minutes, right from your phone.";
+const INVITE_MAIL_SUBJECT = 'Coachatron invite request';
+const FIELD_HINT =
+  'Include your days, times, prices, and how many can join. Plain words are fine.';
 // Every time says am or pm: a bare hour is read as pm (src/domain/setup.ts),
 // so "Saturday at 9" would mean 9pm.
 const WEEK_EXAMPLE = LANDING_WEEK_EXAMPLE;
@@ -75,13 +79,13 @@ var btn=document.getElementById("week-voice");
 var ta=document.getElementById("week");
 var status=document.getElementById("week-voice-status");
 if(!btn||!ta)return;
-if(!SR){btn.hidden=true;if(status)status.textContent="Voice isn't available here. You can type it instead.";return;}
-var rec=new SR();rec.continuous=true;rec.interimResults=true;var listening=false;
-btn.addEventListener("click",function(){if(listening){rec.stop();return;}try{rec.start();}catch(e){btn.hidden=true;if(status)status.textContent="Voice isn't available here. You can type it instead.";}});
-rec.onstart=function(){listening=true;btn.setAttribute("aria-pressed","true");if(status)status.textContent="Listening… tap to stop";};
-rec.onend=function(){listening=false;btn.setAttribute("aria-pressed","false");if(status&&status.textContent==="Listening… tap to stop")status.textContent="";};
-rec.onerror=function(){listening=false;btn.setAttribute("aria-pressed","false");btn.hidden=true;if(status)status.textContent="Voice isn't available here. You can type it instead.";};
-rec.onresult=function(ev){var chunk="";for(var i=ev.resultIndex;i<ev.results.length;i++)chunk+=ev.results[i][0].transcript;if(chunk){var base=ta.value;ta.value=base+(base&&!/\\s$/.test(base)?" ":"")+chunk;}};
+if(!SR){btn.hidden=true;if(status)status.textContent="Voice isn't available here, but you can type it in instead.";return;}
+var rec=new SR();rec.continuous=true;rec.interimResults=true;var listening=false;var heard=false;
+btn.addEventListener("click",function(){if(listening){rec.stop();return;}try{rec.start();}catch(e){btn.hidden=true;if(status)status.textContent="Voice isn't available here, but you can type it in instead.";}});
+rec.onstart=function(){listening=true;heard=false;btn.setAttribute("aria-pressed","true");if(status)status.textContent="Listening… tap when you're done";};
+rec.onend=function(){listening=false;btn.setAttribute("aria-pressed","false");if(status){if(status.textContent==="Listening… tap when you're done")status.textContent=heard?"Got it! Feel free to edit anything below.":"";}};
+rec.onerror=function(){listening=false;btn.setAttribute("aria-pressed","false");btn.hidden=true;if(status)status.textContent="Voice isn't available here, but you can type it in instead.";};
+rec.onresult=function(ev){var chunk="";for(var i=ev.resultIndex;i<ev.results.length;i++)chunk+=ev.results[i][0].transcript;if(chunk){heard=true;var base=ta.value;ta.value=base+(base&&!/\\s$/.test(base)?" ":"")+chunk;}};
 })();</script>`);
 
 const MOBILE_CTA_SCRIPT = raw(`<script>(function(){
@@ -168,9 +172,16 @@ function renderBringACoach() {
 const BRING_A_COACH_FAQ = `<dt>Do I get paid for inviting coaches?</dt>
           <dd>No. Nothing is paid out. Your fee goes down while coaches you invited are paid here.</dd>`;
 
+function inviteRequestMailto(): string {
+  const subject = encodeURIComponent(INVITE_MAIL_SUBJECT);
+  return `mailto:${SUPPORT_EMAIL}?subject=${subject}`;
+}
+
 function renderLanding(): string {
   const sms = displaySmsNumber(coachatronSmsNumber());
   const bringACoach = coachInviteStage() === 'credit';
+  const inviteMail = inviteRequestMailto();
+  const inviteNote = html`Coachatron is invite-only while we test. Have an invite? Go ahead and set up. No invite yet? <a href="${inviteMail}">Ask us for one</a>.`;
   return landingPage(
     `${TITLE} — Coachatron`,
     DESCRIPTION,
@@ -180,7 +191,7 @@ function renderLanding(): string {
         <nav class="site-nav" aria-label="On this page">
           <a href="#how-it-works">How it works</a>
           <a href="#pricing">Pricing</a>
-          <a href="#faq">FAQ</a>
+          <a href="#questions">Questions</a>
         </nav>
         <div class="site-header-actions">
           <a class="header-cta" href="#week">Set it up</a>
@@ -192,24 +203,26 @@ function renderLanding(): string {
       <div class="hero">
         <div>
           <div class="kicker">For coaches and trainers</div>
-          <h1>Say your week. Start taking bookings.</h1>
+          <h1><span class="headline-line">Say your week.</span><span class="headline-line">Start taking bookings.</span></h1>
           <p class="lede">${DESCRIPTION}</p>
-          ${coachInvitesOn() ? html`<p class="muted">${INVITE_ONLY_PAGE}.</p>` : raw('')}
           <form class="box" method="post" action="/start">
-            <label for="week">Your week</label>
+            <label for="week">Tell us about your week</label>
             <div class="week-field">
               <div class="week-input-row">
                 <textarea id="week" name="text" rows="5" placeholder="${WEEK_EXAMPLE}"></textarea>
-                <button type="button" id="week-voice" class="week-voice" aria-label="Talk instead of typing">🎙</button>
+                <button type="button" id="week-voice" class="week-voice" aria-label="Talk instead of typing"><span class="week-voice-glyph" aria-hidden="true">🎙</span><span class="week-voice-text">Talk instead of typing</span></button>
               </div>
+              <p class="field-hint">${FIELD_HINT}</p>
               <p id="week-voice-status" class="voice-status" aria-live="polite"></p>
             </div>
             <button type="submit" id="week-cta">Set it up</button>
+            ${coachInvitesOn() ? html`<p class="invite-note">${inviteNote}</p>` : raw('')}
           </form>
           <p class="form-alt">Prefer forms? <a href="/signin">Set up with a form instead</a></p>
           ${sms
             ? html`<div class="sms-card">
                 <strong>Or just text it</strong>
+                <p class="sms-card-detail">Text your week to this number and we&rsquo;ll set it up with you.</p>
                 <a class="sms-number" href="${sms.href}">${sms.label}</a>
                 <input class="sms-number-digits" id="landing-sms-number" type="text" readonly tabindex="-1" value="${sms.e164}" aria-hidden="true" />
                 <button type="button" class="sms-copy" onclick="${COPY_SMS_NUMBER_SCRIPT}">Copy number</button>
@@ -228,7 +241,7 @@ function renderLanding(): string {
           <li><strong>Share it</strong><span>Clients pick a time and pay. No app. No account.</span></li>
         </ol>
       </section>
-      <section class="faq" id="faq">
+      <section class="faq" id="questions">
         <h2>Questions</h2>
         <dl>
           <dt>Is there a setup wizard?</dt>
@@ -242,12 +255,15 @@ function renderLanding(): string {
       </section>
       <section class="price" id="pricing">
         <h2>Pricing</h2>
-        <p class="price-lede">Free to start. ${platformFeePercent()} when they pay${platformFeeCapWords()}.</p>
+        <p class="price-lede">Free to start. We only take ${platformFeePercent()} when a client pays you${platformFeeCapWords()}.</p>
         <p>Money goes straight to your own account. We never hold it. Card processing is extra, on top.</p>
       </section>
       ${bringACoach ? renderBringACoach() : raw('')}
       <section class="landing-close" aria-label="Get started">
-        <p>Ready? Say your week.${coachInvitesOn() ? ` ${INVITE_ONLY_PAGE}.` : ''}</p>
+        <p class="closing-cta"><a href="#week">Ready? Tell us your week.</a></p>
+        ${coachInvitesOn()
+          ? html`<p class="invite-note invite-note-compact">Invite-only while we test. <a href="${inviteMail}">Ask us for one</a>.</p>`
+          : raw('')}
         <a class="action" href="#week">Set it up</a>
       </section>
       <footer class="colophon">
