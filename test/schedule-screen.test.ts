@@ -159,12 +159,10 @@ test('setup keeps typed text when the model fails, even with a draft open', asyn
     try {
       await withServer(async (base) => {
         const failed = await submit(base, JAM_TUTOR_TEXT);
-        assert.equal(failed.headers.get('location'), '/app/schedule?setup=1&e=read');
-        const page = await (
-          await fetch(`${base}/app/schedule?setup=1&e=read`, { headers: { cookie: `${cookie}; ${startCookie(failed)}` } })
-        ).text();
-        assert.match(page, /class="error setup-field-error">I couldn&#39;t read that/);
-        assert.match(page, /elementary students on Tuesdays/);
+        assert.equal(failed.headers.get('location'), '/app/schedule?setup=1', 'a full week the model fails on is read as text');
+        const page = await (await fetch(`${base}/app/schedule?setup=1`, { headers: { cookie } })).text();
+        assert.doesNotMatch(page, /couldn&#39;t read that/);
+        assert.match(page, /Tue &amp; Thu 4:00pm/);
 
         failNext.on = false;
         assert.equal((await submit(base, JAM_TUTOR_TEXT)).headers.get('location'), '/app/schedule?setup=1');
