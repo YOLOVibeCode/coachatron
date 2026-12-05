@@ -1,5 +1,16 @@
 import { Router } from 'express';
-import { coachatronSmsNumber, SUPPORT_EMAIL } from '../config.js';
+import {
+  coachatronSmsNumber,
+  coachInviteStage,
+  INVITE_COUNTED_MAX,
+  INVITE_CREDIT_BPS,
+  INVITE_CREDIT_WAIT_DAYS,
+  INVITE_WELCOME_CENTS,
+  platformFeePercent,
+  SUPPORT_EMAIL,
+} from '../config.js';
+import { standardFeeCents } from '../domain/feeCredit.js';
+import { inviteCreditCents } from '../domain/inviteCredit.js';
 import { getDb } from '../db/client.js';
 import {
   createCoach,
@@ -11,14 +22,23 @@ import {
   normalizePhone,
   type CoachRow,
 } from '../domain/auth.js';
+import { CoachInviteRequired, coachInvitesOn, inviteRefusal, signupAllowed } from '../domain/invites.js';
 import { consumeStartLink, getOpenStartLink, reopenStartLink } from '../domain/startLink.js';
 import { clientKey, START_BOX_LIMITS, takeRequest } from '../domain/requestLimits.js';
 import { handleSetupMessage } from '../domain/setup.js';
-import { html, landingPage, page, raw, smsConsentCheckbox } from '../lib/html.js';
+import { html, landingPage, landingSmsDisclosure, page, platformFeeCapWords, raw, smsConsentCheckbox } from '../lib/html.js';
+import { capStillLowers, clearInviteCookie, feePicture, inviteOnForm, signUpInvite, visitorInvite, type InviteOnForm } from './coachInvite.js';
+import {
+  COPY_SMS_NUMBER_SCRIPT,
+  LANDING_PREVIEW_SCRIPT,
+  LANDING_WEEK_EXAMPLE,
+  renderLandingPhonePreview,
+} from '../lib/landingPreview.js';
 import { recordConsent } from '../domain/sms-consent.js';
 import { clearCookie, serializeCookie } from '../lib/cookies.js';
 import {
   encodeStartCookie,
+  serializeStartCookieAfterSetup,
   START_COOKIE,
   START_COOKIE_MAX_AGE,
 } from '../lib/startCookie.js';
@@ -36,22 +56,21 @@ const FIELD_HINT =
   'Include your days, times, prices, and how many can join. Plain words are fine.';
 // Every time says am or pm: a bare hour is read as pm (src/domain/setup.ts),
 // so "Saturday at 9" would mean 9pm.
-const WEEK_EXAMPLE =
-  'Tuesdays and Thursdays at 6pm, an hour, 8 athletes, $35. Privates Saturday at 9am, 45 minutes, $70. 10-pack for $300.';
+const WEEK_EXAMPLE = LANDING_WEEK_EXAMPLE;
 
 function field(body: unknown, key: string): string {
   const value = (body as Record<string, unknown> | undefined)?.[key];
   return typeof value === 'string' ? value.trim() : '';
 }
 
-function displaySmsNumber(raw: string): { href: string; label: string } | null {
+function displaySmsNumber(raw: string): { href: string; label: string; e164: string } | null {
   const phone = normalizePhone(raw);
   if (!phone) return null;
   const label =
     phone.startsWith('+1') && phone.length === 12
       ? `(${phone.slice(2, 5)}) ${phone.slice(5, 8)}-${phone.slice(8)}`
       : phone;
-  return { href: `sms:${phone}`, label };
+  return { href: `sms:${phone}`, label, e164: phone };
 }
 
 const VOICE_SCRIPT = raw(`<script>(function(){
@@ -69,6 +88,90 @@ rec.onerror=function(){listening=false;btn.setAttribute("aria-pressed","false");
 rec.onresult=function(ev){var chunk="";for(var i=ev.resultIndex;i<ev.results.length;i++)chunk+=ev.results[i][0].transcript;if(chunk){heard=true;var base=ta.value;ta.value=base+(base&&!/\\s$/.test(base)?" ":"")+chunk;}};
 })();</script>`);
 
+const MOBILE_CTA_SCRIPT = raw(`<script>(function(){
+var mobile=window.matchMedia("(max-width: 899px)");
+var cta=document.getElementById("landing-mobile-cta");
+var anchor=document.getElementById("week-cta");
+var week=document.getElementById("week");
+if(!cta||!anchor)return;
+var heroInView=true;
+var keyboardOpen=false;
+function setVisible(on){
+  cta.classList.toggle("is-visible",on);
+  cta.setAttribute("aria-hidden",on?"false":"true");
+  document.body.classList.toggle("landing-mobile-cta-on",on);
+}
+function refreshKeyboard(){
+  var vv=window.visualViewport;
+  keyboardOpen=!!(vv&&vv.height<window.innerHeight-120);
+}
+function update(){
+  if(!mobile.matches||keyboardOpen||document.activeElement===week){
+    setVisible(false);
+    return;
+  }
+  setVisible(!heroInView);
+}
+if("IntersectionObserver"in window){
+  new IntersectionObserver(function(entries){heroInView=entries[0].isIntersecting;update();},{threshold:0}).observe(anchor);
+}else{
+  function scrollFallback(){
+    var r=anchor.getBoundingClientRect();
+    heroInView=r.bottom>0&&r.top<window.innerHeight;
+    update();
+  }
+  window.addEventListener("scroll",scrollFallback,{passive:true});
+  scrollFallback();
+}
+if(window.visualViewport){
+  window.visualViewport.addEventListener("resize",function(){refreshKeyboard();update();});
+}
+if(week){
+  week.addEventListener("focus",function(){setVisible(false);});
+  week.addEventListener("blur",function(){refreshKeyboard();update();});
+}
+mobile.addEventListener("change",update);
+refreshKeyboard();
+update();
+})();</script>`);
+
+/** Whole dollars with a thousands comma, cents only when there are some. */
+function landingDollars(cents: number): string {
+  return new Intl.NumberFormat('en-US', {
+    style: 'currency',
+    currency: 'USD',
+    minimumFractionDigits: cents % 100 === 0 ? 0 : 2,
+  }).format(cents / 100);
+}
+
+/** The example payment total the "Bring a coach" section works through. */
+export const BRING_A_COACH_EXAMPLE_CENTS = 100_000;
+
+/** Only while an invite can lower a fee (COACH_INVITE_LINKS=credit): with
+ * the switch unset or "on" no fee changes, so the page says nothing about
+ * it. Every figure comes from the constants and functions that do the
+ * arithmetic, so the page cannot drift from what a coach gets. */
+function renderBringACoach() {
+  const share = `${INVITE_CREDIT_BPS / 100}%`;
+  const rate = platformFeePercent();
+  const wait = INVITE_CREDIT_WAIT_DAYS === 7 ? 'a week' : `${INVITE_CREDIT_WAIT_DAYS} days`;
+  const fee = standardFeeCents(BRING_A_COACH_EXAMPLE_CENTS);
+  const off = inviteCreditCents(fee);
+  const cap = capStillLowers();
+  return html`<section class="price" id="bring-a-coach">
+        <h2>Bring a coach you know</h2>
+        <p class="price-lede">Your fee goes down while they coach here.</p>
+        ${feePicture('Our fee')}
+        <p>Once clients can pay you, you get an invite link to send yourself. On each payment their clients make, ${share} of our fee comes off our fee on your own client payments, ${wait} later. Their fee stays the same.${cap ? ` ${cap}` : ''}</p>
+        <p class="bring-example">For example: a coach you invited is paid ${landingDollars(BRING_A_COACH_EXAMPLE_CENTS)} in a month. We keep ${landingDollars(fee)} of it as our ${rate}, and ${landingDollars(off)} comes off your fees.</p>
+        <p>The coach you invite gets ${landingDollars(INVITE_WELCOME_CENTS)} off our fee on their first client payments.</p>
+        <p class="fine">Nothing is paid out, and a sign-up alone changes nothing. Coaches they invite do not count for you. Up to ${INVITE_COUNTED_MAX} coaches count. A refunded payment stops counting. We may change or end this and will say so on your Payments screen first.</p>
+      </section>`;
+}
+
+const BRING_A_COACH_FAQ = `<dt>Do I get paid for inviting coaches?</dt>
+          <dd>No. Nothing is paid out. Your fee goes down while coaches you invited are paid here.</dd>`;
+
 function inviteRequestMailto(): string {
   const subject = encodeURIComponent(INVITE_MAIL_SUBJECT);
   return `mailto:${SUPPORT_EMAIL}?subject=${subject}`;
@@ -76,6 +179,7 @@ function inviteRequestMailto(): string {
 
 function renderLanding(): string {
   const sms = displaySmsNumber(coachatronSmsNumber());
+  const bringACoach = coachInviteStage() === 'credit';
   const inviteMail = inviteRequestMailto();
   const inviteNote = html`Coachatron is invite-only while we test. Have an invite? Go ahead and set up. No invite yet? <a href="${inviteMail}">Ask us for one</a>.`;
   return landingPage(
@@ -111,37 +215,30 @@ function renderLanding(): string {
               <p class="field-hint">${FIELD_HINT}</p>
               <p id="week-voice-status" class="voice-status" aria-live="polite"></p>
             </div>
-            <button type="submit">Set it up</button>
-            <p class="invite-note">${inviteNote}</p>
+            <button type="submit" id="week-cta">Set it up</button>
+            ${coachInvitesOn() ? html`<p class="invite-note">${inviteNote}</p>` : raw('')}
           </form>
+          <p class="form-alt">Prefer forms? <a href="/signin">Set up with a form instead</a></p>
           ${sms
-            ? html`<div class="sms-block">
-              <p class="sms-lead">Or just text it</p>
-              <p class="sms">Text your week to <a href="${sms.href}">${sms.label}</a> and we&rsquo;ll set it up with you.</p>
-            </div>`
+            ? html`<div class="sms-card">
+                <strong>Or just text it</strong>
+                <p class="sms-card-detail">Text your week to this number and we&rsquo;ll set it up with you.</p>
+                <a class="sms-number" href="${sms.href}">${sms.label}</a>
+                <input class="sms-number-digits" id="landing-sms-number" type="text" readonly tabindex="-1" value="${sms.e164}" aria-hidden="true" />
+                <button type="button" class="sms-copy" onclick="${COPY_SMS_NUMBER_SCRIPT}">Copy number</button>
+                ${landingSmsDisclosure()}
+              </div>`
             : raw('')}
         </div>
-        <div class="stage" aria-hidden="true">
-          <div class="phone"><div class="screen">
-            <div class="status"><span>9:14</span><span>LTE</span></div>
-            <div class="body">
-              <p class="eyebrow">coachatron.com/c/northfield</p>
-              <h2>Evening sessions</h2>
-              <p class="sub">Tap a time. Pay before you arrive.</p>
-              <div class="card"><strong>Tue 7 Oct · 6:00pm</strong><div class="meta"><span>60 min · Field 3</span><span class="spots">2 spots · $35</span></div></div>
-              <div class="card"><strong>Thu 9 Oct · 6:00pm</strong><div class="meta"><span>60 min · Field 3</span><span class="spots">5 spots · $35</span></div></div>
-              <div class="card"><strong>Sat 11 Oct · 9:00am</strong><div class="meta"><span>60 min · Field 1</span><span class="spots">5 spots · $35</span></div></div>
-              <div class="btn">Book Tue 6:00pm</div>
-            </div>
-          </div></div>
-        </div>
+        ${renderLandingPhonePreview()}
       </div>
+      ${LANDING_PREVIEW_SCRIPT}
       <section class="steps" id="how-it-works">
         <h2>How it works</h2>
         <ol>
           <li><strong>Say it</strong><span>One box, or one text. What you coach, how long, how many, the price, your days.</span></li>
           <li><strong>Check it</strong><span>We show what we understood and ask about anything missing. We never guess a price. Nothing goes live until you tap Publish.</span></li>
-          <li><strong>Share it</strong><span>Parents pick a time and pay. No app. No account.</span></li>
+          <li><strong>Share it</strong><span>Clients pick a time and pay. No app. No account.</span></li>
         </ol>
       </section>
       <section class="faq" id="questions">
@@ -151,23 +248,34 @@ function renderLanding(): string {
           <dd>No. One box, or one text, and you're started.</dd>
           <dt>Do I need a password?</dt>
           <dd>No. Your email or phone is the sign-in.</dd>
-          <dt>Do parents need an app?</dt>
+          <dt>Do clients need an app?</dt>
           <dd>No. They pick a time and pay on your link.</dd>
+          ${bringACoach ? raw(BRING_A_COACH_FAQ) : raw('')}
         </dl>
       </section>
       <section class="price" id="pricing">
         <h2>Pricing</h2>
-        <p class="price-lede">Free to start. We only take 5% when a client pays you.</p>
+        <p class="price-lede">Free to start. We only take ${platformFeePercent()} when a client pays you${platformFeeCapWords()}.</p>
         <p>Money goes straight to your own account. We never hold it. Card processing is extra, on top.</p>
+      </section>
+      ${bringACoach ? renderBringACoach() : raw('')}
+      <section class="landing-close" aria-label="Get started">
         <p class="closing-cta"><a href="#week">Ready? Tell us your week.</a></p>
-        <p class="invite-note invite-note-compact">Invite-only while we test. <a href="${inviteMail}">Ask us for one</a>.</p>
+        ${coachInvitesOn()
+          ? html`<p class="invite-note invite-note-compact">Invite-only while we test. <a href="${inviteMail}">Ask us for one</a>.</p>`
+          : raw('')}
+        <a class="action" href="#week">Set it up</a>
       </section>
       <footer class="colophon">
         <p>Already set up? <a href="/signin">Sign in</a></p>
         <p>Prefer forms? <a href="/signin">Set up with a form instead</a></p>
       </footer>
     </div>
-    ${VOICE_SCRIPT}`,
+    <div class="landing-mobile-cta" id="landing-mobile-cta" aria-hidden="true">
+      <a href="#week">Set it up</a>
+    </div>
+    ${VOICE_SCRIPT}
+    ${MOBILE_CTA_SCRIPT}`,
     { canonicalPath: '/' },
   );
 }
@@ -227,21 +335,26 @@ function gonePage(): string {
   );
 }
 
+/** `notice`: the notice for a person who opened a coach's invite link that
+ * can let them in, as on the sign-in page, with the field that says which
+ * notice this form showed (inviteOnForm). */
 function renderStartForm(
   token: string,
   values: { name?: string; email?: string; tz?: string },
   error?: string,
+  notice: InviteOnForm | null = null,
 ): string {
   return page(
     'Your name',
     html`<h1>Your name</h1>
+      ${notice?.line ?? raw('')}
       <p class="muted">We already have your phone from the text. Then we'll show your week.</p>
       <form method="post" action="/start/${token}">
         <label for="name">Your name</label>
         <input id="name" name="name" autocomplete="name" value="${values.name ?? ''}" required />
         <label for="email">Email (optional)</label>
         <input id="email" name="email" type="email" autocomplete="email" value="${values.email ?? ''}" />
-        <input id="tz" name="tz" type="hidden" value="${values.tz ?? ''}" />
+        <input id="tz" name="tz" type="hidden" value="${values.tz ?? ''}" />${notice?.field ?? raw('')}
         <p class="muted">Check the box to get your page link and a link to set up payments by text when you go live.</p>
         ${smsConsentCheckbox()}
         <button type="submit">Continue</button>
@@ -258,7 +371,7 @@ landingRouter.get('/start/:token', async (req, res) => {
     res.status(410).send(gonePage());
     return;
   }
-  res.status(200).send(renderStartForm(token, {}));
+  res.status(200).send(renderStartForm(token, {}, undefined, inviteOnForm(req, await visitorInvite(req), { start: token })));
 });
 
 landingRouter.post('/start/:token', async (req, res) => {
@@ -273,17 +386,31 @@ landingRouter.post('/start/:token', async (req, res) => {
     return;
   }
   const existing = await findCoachByPhone(db, open.phone);
+  // A coach's invite link this person opened, if it still works. A coach
+  // who already has an account needs none.
+  const invite = existing ? null : await visitorInvite(req);
+  const notice = inviteOnForm(req, invite, { start: token });
   if (!existing && !name) {
-    res.status(422).send(renderStartForm(token, { name, email, tz }, 'Enter your name.'));
+    res.status(422).send(renderStartForm(token, { name, email, tz }, 'Enter your name.', notice));
     return;
   }
   // The optional email stays unproved, and must not be on another account.
   // Checked before the link is used, so the coach can fix it and try again
   // with the same link.
   const extraEmail = existing ? null : normalizeEmail(email);
+  // The list is asked about the phone alone, which the text proved. The
+  // email typed here is not proved, so it does not put them on the list.
+  if (!existing && !signupAllowed(open.phone, '')) {
+    // Not on the list: an invite link that can still let someone in does.
+    const refusal = inviteRefusal(invite);
+    if (refusal) {
+      res.status(422).send(renderStartForm(token, { name, email, tz }, refusal, notice));
+      return;
+    }
+  }
   const holder = extraEmail ? await findCoachHoldingEmail(db, extraEmail) : null;
   if (holder) {
-    res.status(422).send(renderStartForm(token, { name, email, tz }, emailTakenNotice(holder)));
+    res.status(422).send(renderStartForm(token, { name, email, tz }, emailTakenNotice(holder), notice));
     return;
   }
   const consumed = await consumeStartLink(db, token);
@@ -310,15 +437,25 @@ landingRouter.post('/start/:token', async (req, res) => {
         email: extraEmail ?? '',
         emailVerified: false,
         tz: isValidTimeZone(tz) ? tz : DEFAULT_TZ,
+        // Recorded only when the form named the coach who invited them,
+        // with the notice that form showed.
+        invite: signUpInvite(req, invite),
       });
     } catch (err) {
+      if (err instanceof CoachInviteRequired) {
+        // The invite link let in its last coach between the check above and
+        // here. The start link was used a moment ago, so it is put back.
+        await reopenStartLink(db, token);
+        res.status(422).send(renderStartForm(token, { name, email, tz }, err.message));
+        return;
+      }
       const constraint = uniqueViolation(err);
       if (constraint === null) throw err;
       if (constraint === EMAIL_INDEX) {
         await reopenStartLink(db, token);
         // Said the same way as when the email was already taken above.
         const taken = extraEmail ? await findCoachHoldingEmail(db, extraEmail) : null;
-        res.status(422).send(renderStartForm(token, { name, email, tz }, emailTakenNotice(taken ?? { email_verified: false })));
+        res.status(422).send(renderStartForm(token, { name, email, tz }, emailTakenNotice(taken ?? { email_verified: false }), notice));
         return;
       }
       // The phone was proven by the text with this link, so the coach who
@@ -328,15 +465,15 @@ landingRouter.post('/start/:token', async (req, res) => {
   }
   if (!coach) {
     await reopenStartLink(db, token);
-    res.status(422).send(renderStartForm(token, { name, email, tz }, TRY_AGAIN));
+    res.status(422).send(renderStartForm(token, { name, email, tz }, TRY_AGAIN, notice));
     return;
   }
   const session = await createCoachSession(db, coach.id);
   const cookies = [serializeCookie(SESSION_COOKIE, session, 30 * 24 * 60 * 60)];
   const result = await handleSetupMessage(db, coach, consumed.text, 'web');
-  if (result.kind !== 'draft') {
-    cookies.push(serializeCookie(START_COOKIE, encodeStartCookie(consumed.text), START_COOKIE_MAX_AGE));
-  }
+  cookies.push(serializeStartCookieAfterSetup(consumed.text, result.kind));
+  // Signed in: an invite link they opened has been used, or was not needed.
+  cookies.push(...clearInviteCookie(req));
   res.setHeader('Set-Cookie', cookies);
   const error = result.kind === 'cap' ? '&e=cap' : result.kind === 'error' ? '&e=read' : '';
   res.redirect(303, `/app/schedule?setup=1${error}`);
