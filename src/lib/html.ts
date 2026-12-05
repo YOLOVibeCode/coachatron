@@ -470,11 +470,12 @@ export const LANDING_CSS = `
   h1 {
     font-weight: 500;
     font-size: clamp(2rem, 4.5vw, 3.25rem);
-    line-height: 1;
+    line-height: 1.05;
     letter-spacing: -0.03em;
     margin: 8px 0 10px;
-    max-width: 22ch;
+    max-width: none;
   }
+  .headline-line { display: block; }
   .lede {
     max-width: 36rem;
     font-size: 1.1rem;
@@ -485,7 +486,7 @@ export const LANDING_CSS = `
     gap: 24px;
     align-items: start;
   }
-  #how-it-works, #pricing, #faq { scroll-margin-top: 72px; }
+  #how-it-works, #pricing, #questions { scroll-margin-top: 72px; }
   .box label {
     display: block;
     font-family: ui-sans-serif, system-ui, sans-serif;
@@ -507,20 +508,57 @@ export const LANDING_CSS = `
     margin: 0;
   }
   .week-voice {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
     align-self: flex-start;
     width: 56px;
     min-width: 56px;
     height: 56px;
     min-height: 56px;
     margin: 0;
-    padding: 0;
+    padding: 0 10px;
     border-radius: 14px;
     border: 1px solid var(--line);
     background: var(--card);
     color: var(--teal);
-    font-size: 1.35rem;
-    line-height: 1;
+    font-family: ui-sans-serif, system-ui, sans-serif;
+    font-size: 0.9rem;
+    font-weight: 600;
+    line-height: 1.2;
     cursor: pointer;
+  }
+  .week-voice-text { display: none; }
+  .week-voice-glyph { font-size: 1.35rem; line-height: 1; }
+  .field-hint {
+    margin: 8px 0 0;
+    color: var(--muted);
+    font-family: ui-sans-serif, system-ui, sans-serif;
+    font-size: 0.9rem;
+  }
+  .invite-note {
+    margin: 12px 0 0;
+    font-family: ui-sans-serif, system-ui, sans-serif;
+    font-size: 0.9rem;
+    color: var(--muted);
+  }
+  .invite-note a { color: var(--teal); font-weight: 600; }
+  .invite-note-compact { margin-top: 10px; font-size: 0.85rem; }
+  .closing-cta {
+    margin: 20px 0 0;
+    font-family: ui-sans-serif, system-ui, sans-serif;
+    font-size: 1.15rem;
+    font-weight: 600;
+  }
+  .closing-cta a { color: var(--teal); text-decoration: none; }
+  .sms-block { margin-top: 14px; }
+  .sms-lead {
+    margin: 0;
+    font-family: ui-sans-serif, system-ui, sans-serif;
+    font-size: 1rem;
+    font-weight: 700;
+    color: var(--ink);
   }
   .week-voice[hidden] { display: none; }
   .voice-status {
@@ -565,7 +603,7 @@ export const LANDING_CSS = `
     font-family: ui-sans-serif, system-ui, sans-serif;
   }
   .hint { margin: 8px 0 0; color: var(--muted); font-size: 0.9rem; }
-  .sms { margin: 14px 0 0; font-size: 1rem; }
+  .sms { margin: 6px 0 0; font-size: 1rem; }
   .sms a { color: var(--teal); font-weight: 600; }
   .steps, .faq, .price { margin-top: 36px; max-width: 36rem; }
   .steps h2, .faq h2, .price h2 {
@@ -733,11 +771,20 @@ export const LANDING_CSS = `
       align-items: stretch;
     }
     .week-voice {
-      width: 52px;
+      width: auto;
       min-width: 52px;
+      max-width: 11rem;
       height: auto;
       min-height: var(--touch-min);
       align-self: stretch;
+      flex-direction: column;
+      gap: 4px;
+      padding: 8px 6px;
+    }
+    .week-voice-text {
+      display: block;
+      font-size: 0.72rem;
+      text-align: center;
     }
   }
 `;
