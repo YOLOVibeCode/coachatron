@@ -9,7 +9,9 @@ import { seedCoachWithSession } from './helpers/fixtures.js';
 import { bookOnline, postCheckout } from './helpers/booking.js';
 import { buyerFromLocation, postStorePaid } from './helpers/store-event.js';
 import { cancelScheduledSession } from '../src/domain/cancelSession.js';
+import { platformFeeBps } from '../src/config.js';
 import { summarizeMoney } from '../src/domain/money.js';
+import { formatCoachWeekHeading } from '../src/lib/week.js';
 
 /** Monday of the week `now` falls in on the coach's calendar (`tz`), at
  * 18:00 UTC: the middle of that same day anywhere in the US. Money reads
@@ -139,20 +141,29 @@ test('money screen shows correct summaries after various bookings', async () => 
     const token = await createCoachSession(db, coach.id);
 
     // Call the money endpoint with authentication
-    const moneyRes = await fetch(`${base}/app/money`, {
+    const moneyRes = await fetch(`${base}/app/payments`, {
       headers: { cookie: `cx_session=${token}` },
     });
     assert.equal(moneyRes.status, 200);
 
     const htmlText = await moneyRes.text();
-    assert.ok(htmlText.includes('This week'));
-    assert.ok(htmlText.includes('3 sessions booked'));
+    const now = new Date();
+    const netNext = Math.round((sessionType.price_cents * 3 * (10000 - platformFeeBps())) / 10000);
+    const nextWeekHeading = formatCoachWeekHeading(now, coach.tz, 1);
+    assert.match(htmlText, /<h2>This week <span class="muted">· /);
+    assert.match(htmlText, /money-card-hero-label">You receive, after fees/);
+    assert.match(htmlText, /<div class="meta"><span>Paid by clients<\/span><span>\$105\.00<\/span><\/div>/);
+    assert.match(htmlText, /<div class="meta"><span>Sessions booked<\/span><span>3 · \$105\.00<\/span><\/div>/);
     assert.ok(htmlText.includes('$105.00')); // 3 x $35
-    assert.ok(htmlText.includes('Collected (gross): $105.00'));
-    assert.ok(htmlText.includes('Credits'));
-    assert.ok(htmlText.includes('9 credits outstanding'));
-    assert.ok(htmlText.includes('Next week'));
-    assert.ok(htmlText.includes('3 sessions projected'));
+    assert.ok(htmlText.includes('Session credits held by clients'));
+    assert.ok(htmlText.includes('9 session credits'));
+    assert.doesNotMatch(htmlText, /<p><strong>9<\/strong><\/p>/);
+    assert.ok(htmlText.includes('If every spot next week is booked'));
+    assert.ok(htmlText.includes(nextWeekHeading));
+    assert.ok(htmlText.includes(`3 sessions · $${(netNext / 100).toFixed(2)}`));
+    assert.ok(htmlText.includes('<title>Payments — Coachatron</title>'));
+    assert.doesNotMatch(htmlText, /id="page-link"/);
+    assert.doesNotMatch(htmlText, /Back to schedule/);
 
     // SPEC.md §7.4 / §5 (P5): "There is no payout screen, no balance, no
     // withdrawal." This is the one acceptance item that isn't a number to
@@ -392,4 +403,26 @@ test('bookings from before prices were recorded take their own charge, or the pr
       ['from a pack', 5000, 'Pack'],
     ],
   );
+});
+
+test('GET /app/money redirects to Payments and nav names the screen Payments', async () => {
+  const db = await freshDb();
+  const coach = await createCoach(db, {
+    name: 'Nav Coach',
+    phone: '+15550009999',
+    email: 'nav@example.com',
+    tz: 'America/Chicago',
+  });
+  const { createCoachSession } = await import('../src/domain/auth.js');
+  const token = await createCoachSession(db, coach.id);
+  await withServer(async (base) => {
+    const legacy = await fetch(`${base}/app/money`, { headers: { cookie: `cx_session=${token}` }, redirect: 'manual' });
+    assert.equal(legacy.status, 303);
+    assert.equal(legacy.headers.get('location'), '/app/payments');
+    const page = await (await fetch(`${base}/app/payments`, { headers: { cookie: `cx_session=${token}` } })).text();
+    assert.match(page, /<h1>Payments<\/h1>/);
+    assert.match(page, /<a href="\/app\/payments" aria-current="page">Payments<\/a>/);
+    const nav = page.match(/<nav class="coach-nav"[^>]*>([\s\S]*?)<\/nav>/)?.[1] ?? '';
+    assert.match(nav, /Schedule.*?Types.*?Roster.*?Pricing.*?Payments/s);
+  });
 });

@@ -1,5 +1,6 @@
 import type { DbClient } from '../db/client.js';
 import { csvDollars, csvFile, isoInZone } from '../lib/csv.js';
+import { formatWeekRangeLabel } from '../lib/time.js';
 import { namesList } from './bookingMessages.js';
 import { purchaseKind } from './refunds.js';
 import type { LimitRule } from './requestLimits.js';
@@ -14,9 +15,12 @@ import { addCalendarDays, zonedParts, zonedTimeToUtc } from './scheduling.js';
  * Payments are listed by the day they were paid; bookings by the day their
  * session starts. A payment is one row however many children it paid for,
  * and it is there whether or not it booked: a payment kept for the coach to
- * resolve reached their account too. Coachatron's fee is not in the file:
- * the app keeps no record of the fee taken from each payment, and a figure
- * worked out from a rate would not be one.
+ * resolve reached their account too. Coachatron's fee is not in the file.
+ * The app has recorded a fee for each payment since migration 0047
+ * (`payment_fee`), but only for a checkout it asked the relay for is that
+ * the fee the relay answered. For a payment through a signed buy link it is
+ * worked out from the standard rate, and a payment from before has none, so
+ * a column of them would not be a record of what was taken.
  */
 
 // ---- The range ----
@@ -133,6 +137,19 @@ export function customRange(fromRaw: unknown, toRaw: unknown, tz: string): Expor
     label: `${dayText(first)}-to-${dayText(last)}`,
     words: `${dayText(first)} to ${dayText(last)}`,
   };
+}
+
+/** Inclusive calendar span for the download UI, e.g. "Nov 1 – Nov 30, 2026". */
+export function formatExportRangeSpan(range: ExportRange, tz: string): string {
+  const lastDay = new Date(range.until.getTime() - 1);
+  const core = formatWeekRangeLabel(range.from, range.until, tz);
+  const yearFmt = new Intl.DateTimeFormat('en-US', { timeZone: tz, year: 'numeric' });
+  const fromYear = yearFmt.format(range.from);
+  const toYear = yearFmt.format(lastDay);
+  if (fromYear === toYear) return `${core}, ${toYear}`;
+  const dayYear = (d: Date) =>
+    new Intl.DateTimeFormat('en-US', { timeZone: tz, month: 'short', day: 'numeric', year: 'numeric' }).format(d);
+  return `${dayYear(range.from)} – ${dayYear(lastDay)}`;
 }
 
 const isGiven = (v: unknown): boolean => v !== undefined && v !== '';

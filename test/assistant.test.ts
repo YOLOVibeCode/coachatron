@@ -4,7 +4,7 @@ import { freshDb } from './helpers/db.js';
 import { withServer } from './helpers/server.js';
 import { withRelay } from './helpers/relay.js';
 import { fakeComplete } from './fakes/llm.js';
-import { seedBookedSession, seedCoachWithSession, seedRosterMember, seedWaitlistEntry } from './helpers/fixtures.js';
+import { scheduleUrlFor, seedBookedSession, seedCoachWithSession, seedRosterMember, seedWaitlistEntry } from './helpers/fixtures.js';
 import { resetComplete, setComplete } from '../src/llm/complete.js';
 import { handleCoachMessage } from '../src/domain/assistant.js';
 import { createCoachSession } from '../src/domain/auth.js';
@@ -89,7 +89,7 @@ test('pattern cancel confirms, Y texts athletes and returns credits', async () =
         const confirm = relay.sms.filter((m) => m.to === seed.coach.phone).at(-1);
         assert.ok(confirm);
         assert.match(confirm!.body, /Cancel /);
-        assert.match(confirm!.body, /Reply Y/);
+        assert.match(confirm!.body, /\/go\/[a-f0-9]{32}/);
         assert.match(confirm!.body, /2 athletes/);
 
         const yes = await smsTo(base, seed.coach.phone, 'Y');
@@ -144,8 +144,8 @@ test('model path: fake intent confirms then Yes on the schedule screen', async (
 
         const page = await fetch(`${base}/app/schedule`, { headers: { cookie: cookieFor(token) } });
         const html = await page.text();
-        assert.match(html, /Text the week/);
-        assert.match(html, /placeholder="Text the week/);
+        assert.match(html, /Edit schedule/);
+        assert.match(html, /placeholder="Cancel tomorrow, or add Saturday 9am"/);
         assert.match(html, /Send/);
         assert.match(html, /Cancel /);
         assert.match(html, /name="answer" value="yes"/);
@@ -583,7 +583,7 @@ test('an add that overlaps another session says so in the question, and a Y afte
       setComplete(fakeComplete(addIntent(seed.sessionTypeId, new Date(existing.getTime() + 30 * 60_000).toISOString())));
       const ask = await handleCoachMessage(db, seed.coach, 'add a group at 6:30', 'sms');
       assert.equal(ask.kind, 'confirm');
-      assert.match(ask.text, /Overlaps Goalkeeper Group at 6:00pm\. Reply Y\.$/);
+      assert.match(ask.text, /Overlaps Goalkeeper Group at 6:00pm\. https:\/\/\S+\/go\/[a-f0-9]{32}$/);
       const yes = await handleCoachMessage(db, seed.coach, 'Y', 'sms');
       assert.equal(yes.kind, 'done');
       assert.equal(await countSessions(db, seed.sessionTypeId), 2);
@@ -603,7 +603,7 @@ test('an add that overlaps another session says so in the question, and a Y afte
   });
 });
 
-test('a long add question still ends "Reply Y." once the brand is put in front and it is fitted to one text', async () => {
+test('a long add question keeps its review link whole in one text', async () => {
   await withRelay(async (relay) => {
     const db = await freshDb();
     const seed = await seedCoachWithSession(db);
@@ -625,20 +625,20 @@ test('a long add question still ends "Reply Y." once the brand is put in front a
           const sent = composeText(ask.text, 'assistant');
           assert.equal(segmentCount(sent), 1, `${n}: ${sent.length} characters`);
           assert.match(sent, /^Coachatron: Add 60-min Goalkeeper Group /);
-          assert.match(sent, / Reply Y\.$/, `${n}: ${sent}`);
-          if (when === overlapping) assert.match(sent, /Overlaps (Goalkeeper Group at 6:00pm|another session)\. Reply Y\.$/);
+          assert.match(sent, /\/go\/[a-f0-9]{32}$/, `${n}: ${sent}`);
+          if (when === overlapping) assert.match(sent, /Overlaps (Goalkeeper Group at 6:00pm|another session)\. https:\/\//);
           assert.equal((await handleCoachMessage(db, seed.coach, 'N', 'sms')).kind, 'dropped');
         }
       }
 
       // A place written in letters outside GSM-7 makes the text UCS-2, 70
-      // characters; the question still ends "Reply Y."
+      // characters; the review link stays whole.
       await db.query('delete from assistant_model_call');
       setComplete(fakeComplete(addIntent(seed.sessionTypeId, clear, { location: '体育场 north field, the one past the gate' })));
       const wide = await handleCoachMessage(db, seed.coach, 'add a group there', 'sms');
       const wideSent = composeText(wide.text, 'assistant');
       assert.equal(segmentCount(wideSent), 1, wideSent);
-      assert.match(wideSent, / Reply Y\.$/);
+      assert.match(wideSent, /\/go\/[a-f0-9]{32}/);
       await handleCoachMessage(db, seed.coach, 'N', 'sms');
 
       // The same, end to end: the text the coach gets.
@@ -651,7 +651,7 @@ test('a long add question still ends "Reply Y." once the brand is put in front a
       const reply = relay.sms.filter((m) => m.to === seed.coach.phone).pop();
       assert.ok(reply, 'the question was texted');
       assert.equal(segmentCount(reply.body), 1);
-      assert.match(reply.body, /^Coachatron: Add .*Overlaps another session\. Reply Y\.$/);
+      assert.match(reply.body, /^Coachatron: Add .*Overlaps another session\. https:\/\/\S+\/go\/[a-f0-9]{32}$/);
     } finally {
       resetComplete();
     }
@@ -675,8 +675,8 @@ test('the assistant counts spots as Schedule does; WHO and a broadcast still mea
 
     const cookie = cookieFor(await createCoachSession(db, seed.coach.id));
     await withServer(async (base) => {
-      const schedule = await (await fetch(`${base}/app/schedule`, { headers: { cookie } })).text();
-      assert.match(schedule, / · 3 of 6 spots booked · /, 'Schedule counts Ada, Ben and Cal');
+      const schedule = await (await fetch(`${base}${await scheduleUrlFor(db, seed.sessionId)}`, { headers: { cookie } })).text();
+      assert.match(schedule, /spots-pill">3 of 6 spots booked/, 'Schedule counts Ada, Ben and Cal');
     });
 
     setComplete(fakeComplete(new Error('pattern only')));
@@ -712,6 +712,124 @@ test('the assistant counts spots as Schedule does; WHO and a broadcast still mea
       assert.match(system, new RegExp(`id=${seed.sessionId} .* spots=3/6`), 'the model sees the same count');
       assert.equal(ask.kind, 'confirm');
       assert.match(ask.text, /Text 1 athletes/, 'a broadcast texts only Ada, who is still booked');
+    } finally {
+      resetComplete();
+    }
+  });
+});
+
+test('a bare Y or N with nothing waiting does not call the model', async () => {
+  await withRelay(async () => {
+    const db = await freshDb();
+    const seed = await seedCoachWithSession(db);
+    const llm = fakeComplete(new Error('model must not run'));
+    setComplete(llm);
+    try {
+      const yes = await handleCoachMessage(db, seed.coach, 'Y', 'sms');
+      assert.equal(yes.kind, 'answer');
+      assert.match(yes.text, /Nothing is waiting for a yes or no/);
+      const no = await handleCoachMessage(db, seed.coach, 'n', 'sms');
+      assert.match(no.text, /Nothing is waiting for a yes or no/);
+      assert.equal(llm.calls.length, 0);
+    } finally {
+      resetComplete();
+    }
+  });
+});
+
+test('a broadcast keeps going when one send fails and says how many of how many', async () => {
+  await withRelay(async (relay) => {
+    const db = await freshDb();
+    const seed = await seedCoachWithSession(db, { capacity: 8 });
+    await pinSession(db, seed.sessionId, tomorrowAt(seed.coach.tz, 18, 0));
+    await seedBookedSession(db, seed.sessionId, 'Sam Reyes', '+15550000001');
+    await seedBookedSession(db, seed.sessionId, 'Mia Ortiz', '+15550000002');
+    setComplete(
+      fakeComplete({
+        intent: 'broadcast.send',
+        confidence: 0.95,
+        session_id: seed.sessionId,
+        session_type_id: seed.sessionTypeId,
+        session_type: null,
+        when: null,
+        new_when: null,
+        location: null,
+        reason: 'bring indoor shoes',
+        source: 'model',
+      }),
+    );
+    try {
+      const ask = await handleCoachMessage(db, seed.coach, 'tell the 6pm group to bring indoor shoes', 'sms');
+      assert.equal(ask.kind, 'confirm');
+      relay.failSmsTo.add('+15550000001');
+      const sent = await handleCoachMessage(db, seed.coach, 'Y', 'sms');
+      assert.equal(sent.kind, 'done');
+      assert.match(sent.text, /Sent to 1 of 2 athletes/);
+      assert.ok(relay.sms.some((m) => m.to === '+15550000002' && /bring indoor shoes/.test(m.body)));
+    } finally {
+      resetComplete();
+    }
+  });
+});
+
+test('a broadcast is refused when the session is no longer on', async () => {
+  await withRelay(async () => {
+    const db = await freshDb();
+    const seed = await seedCoachWithSession(db);
+    await pinSession(db, seed.sessionId, tomorrowAt(seed.coach.tz, 18, 0));
+    await seedBookedSession(db, seed.sessionId, 'Sam Reyes', '+15550000001');
+    setComplete(
+      fakeComplete({
+        intent: 'broadcast.send',
+        confidence: 0.95,
+        session_id: seed.sessionId,
+        session_type_id: seed.sessionTypeId,
+        session_type: null,
+        when: null,
+        new_when: null,
+        location: null,
+        reason: 'bring indoor shoes',
+        source: 'model',
+      }),
+    );
+    try {
+      const ask = await handleCoachMessage(db, seed.coach, 'tell the 6pm group to bring indoor shoes', 'sms');
+      assert.equal(ask.kind, 'confirm');
+      await db.query("update session set status = 'cancelled' where id = $1", [seed.sessionId]);
+      const sent = await handleCoachMessage(db, seed.coach, 'Y', 'sms');
+      assert.equal(sent.text, 'That session is gone.');
+    } finally {
+      resetComplete();
+    }
+  });
+});
+
+test('asking the roster says so only when someone was asked', async () => {
+  await withRelay(async () => {
+    const db = await freshDb();
+    const seed = await seedCoachWithSession(db);
+    await pinSession(db, seed.sessionId, tomorrowAt(seed.coach.tz, 18, 0));
+    await seedRosterMember(db, seed.coach.id, 'No Texts', 0, { consent: false });
+    setComplete(
+      fakeComplete({
+        intent: 'roster.offer',
+        confidence: 0.95,
+        session_id: seed.sessionId,
+        session_type_id: seed.sessionTypeId,
+        session_type: null,
+        when: null,
+        new_when: null,
+        location: null,
+        reason: null,
+        source: 'model',
+      }),
+    );
+    try {
+      const ask = await handleCoachMessage(db, seed.coach, 'ask my roster for a backup', 'sms');
+      assert.equal(ask.kind, 'confirm');
+      const done = await handleCoachMessage(db, seed.coach, 'Y', 'sms');
+      assert.equal(done.kind, 'done');
+      assert.match(done.text, /Nobody on your roster could be asked/);
     } finally {
       resetComplete();
     }

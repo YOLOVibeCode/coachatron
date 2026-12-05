@@ -1,4 +1,5 @@
 import type { DbClient } from '../db/client.js';
+import { postAlert } from '../lib/alerts.js';
 
 /** Paid events that could not simply become a booking. Each is kept with a
  * reason, logged once, and shown to the coach on the Money screen, so a
@@ -61,6 +62,7 @@ export async function recordPaymentAttention(db: DbClient, item: AttentionInput)
       outcome: item.outcome ?? null,
     })}`,
   );
+  postAlert('payment_attention', { reason: item.reason });
 }
 
 /** Whether a payment for this booking arrived but was kept for the coach
@@ -124,7 +126,7 @@ export function describeAttention(item: Pick<AttentionItem, 'reason' | 'amount_c
     case 'session_cancelled': {
       const [, count, told] = /^credit:(\d+):(told|not-told)$/.exec(item.outcome ?? '') ?? [];
       const credits = Number(count ?? '0');
-      const given = `The session was cancelled before this payment arrived. The parent now has ${credits} session ${credits === 1 ? 'credit' : 'credits'} with you`;
+      const given = `The session was cancelled before this payment arrived. The client now has ${credits} session ${credits === 1 ? 'credit' : 'credits'} with you`;
       return told === 'told' ? `${given} and was told.` : `${given}. They could not be told: please let them know.`;
     }
     case 'session_started':

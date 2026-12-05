@@ -1,0 +1,16 @@
+import { formatCoachDollars } from './time.js';
+
+export function schedulePriceLabel(cents: number, capacity: number): string {
+  const price = formatCoachDollars(cents);
+  return capacity > 1 ? `${price} per person` : `${price} per session`;
+}
+
+export function spotsWord(n: number): string {
+  return `${n} ${n === 1 ? 'spot' : 'spots'}`;
+}
+
+export function spotsBookedLabel(booked: number, capacity: number, holding = 0): string {
+  let s = `${booked} of ${spotsWord(capacity)} booked`;
+  if (holding > 0) s += ` · ${holding} holding`;
+  return s;
+}

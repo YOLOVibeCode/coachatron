@@ -61,7 +61,7 @@ test("the coach's cancel says how many parents were texted and lists the ones no
     await withServer(async (base) => {
       const confirm = await (await fetch(`${base}/app/sessions/${seed.sessionId}/cancel`, { headers: { cookie } })).text();
       assert.match(confirm, /3 athletes will get a text/);
-      assert.match(confirm, /1 parent has not opted in to texts/);
+      assert.match(confirm, /1 client has not opted in to texts/);
 
       const res = await fetch(`${base}/app/sessions/${seed.sessionId}/cancel`, {
         method: 'POST',
@@ -73,7 +73,7 @@ test("the coach's cancel says how many parents were texted and lists the ones no
       assert.equal(res.headers.get('location'), `/app/sessions/${seed.sessionId}`);
 
       const detail = await (await fetch(`${base}/app/sessions/${seed.sessionId}`, { headers: { cookie } })).text();
-      assert.match(detail, /Texted 2 of 4 parents\. 2 credits returned\./);
+      assert.match(detail, /Texted 2 of 4 clients\. 2 credits returned\./);
       assert.match(detail, /Not reached — please contact them yourself/);
       assert.match(detail, /Failing Fran · <a href="tel:\+15550000001">\+15550000001<\/a> · text failed to send/);
       assert.match(detail, /Quiet Quinn · <a href="tel:\+15550000002">\+15550000002<\/a> · has not opted in to texts/);
@@ -135,7 +135,7 @@ test("the assistant's cancel reply says how many were texted and who was not rea
     setComplete(fakeComplete(new Error('the model must not run')));
     try {
       const ask = await handleCoachMessage(db, seed.coach, "cancel tomorrow's 6pm", 'sms');
-      assert.match(ask.text, /\? 2 athletes, 1 can be texted\. Reply Y\.$/);
+      assert.match(ask.text, /\? 2 athletes, 1 can be texted\. https:\/\/\S+\/go\/[a-f0-9]{32}$/);
       assert.doesNotMatch(ask.text, /credits/, 'a drop-in gets no credit back, so none is promised');
       const done = await handleCoachMessage(db, seed.coach, 'Y', 'sms');
       assert.match(done.text, /Cancelled\. 1 of 2 athletes texted, 0 credits returned\. Not reached: Mia Ortiz\./);
@@ -168,13 +168,13 @@ test("the assistant's cancel question says when every parent will be texted, or 
     setComplete(fakeComplete(new Error('the model must not run')));
     try {
       const empty = await handleCoachMessage(db, seed.coach, "cancel tomorrow's 6pm", 'sms');
-      assert.match(empty.text, /\? Nobody is booked\. Reply Y\.$/);
+      assert.match(empty.text, /\? Nobody is booked\. https:\/\/\S+\/go\/[a-f0-9]{32}$/);
       assert.equal((await handleCoachMessage(db, seed.coach, 'N', 'sms')).text, 'Dropped.');
 
       await seedBookedSession(db, seed.sessionId, 'Sam Reyes', '+15550000031');
       await seedBookedSession(db, seed.sessionId, 'Ana Diaz', '+15550000032');
       const all = await handleCoachMessage(db, seed.coach, "cancel tomorrow's 6pm", 'sms');
-      assert.match(all.text, /\? 2 athletes, all will be texted\. Reply Y\.$/);
+      assert.match(all.text, /\? 2 athletes, all will be texted\. https:\/\/\S+\/go\/[a-f0-9]{32}$/);
       assert.ok(all.text.length <= 160);
     } finally {
       resetComplete();
@@ -209,7 +209,7 @@ test('a paid drop-in becomes one session credit with the coach when the coach ca
       });
       assert.equal(res.status, 303);
       const detail = await (await fetch(`${base}/app/sessions/${seed.sessionId}`, { headers: { cookie } })).text();
-      assert.match(detail, /Texted 3 of 3 parents\. 2 credits returned, 1 of them for a paid drop-in\./);
+      assert.match(detail, /Texted 3 of 3 clients\. 2 credits returned, 1 of them for a paid drop-in\./);
     });
 
     const dropIn = await db.query<{ id: number; remaining: number; source: string; expires_at: string | null; package_id: number | null }>(
@@ -306,7 +306,7 @@ test("the coach's cancel emails a parent with no texts who gave an email, and th
 
     await withServer(async (base) => {
       const confirm = await (await fetch(`${base}/app/sessions/${seed.sessionId}/cancel`, { headers: { cookie } })).text();
-      assert.match(confirm, /2 parents have not opted in to texts; 1 will get an email instead\./);
+      assert.match(confirm, /2 clients have not opted in to texts; 1 will get an email instead\./);
       await fetch(`${base}/app/sessions/${seed.sessionId}/cancel`, {
         method: 'POST',
         headers: { cookie, 'content-type': 'application/x-www-form-urlencoded' },
@@ -314,7 +314,7 @@ test("the coach's cancel emails a parent with no texts who gave an email, and th
         redirect: 'manual',
       });
       const detail = await (await fetch(`${base}/app/sessions/${seed.sessionId}`, { headers: { cookie } })).text();
-      assert.match(detail, /Texted 1 and emailed 1 of 3 parents\./);
+      assert.match(detail, /Texted 1 and emailed 1 of 3 clients\./);
       assert.match(detail, /Quiet Quinn · <a href="tel:\+15550000063">\+15550000063<\/a> · has not opted in to texts/);
       assert.doesNotMatch(detail, /Emailed Emma ·/);
     });
@@ -323,7 +323,8 @@ test("the coach's cancel emails a parent with no texts who gave an email, and th
     const emails = relay.emails.filter((e) => e.to === 'emma.parent@example.com');
     assert.equal(emails.length, 1);
     assert.match(emails[0].subject, /^Cancelled: Goalkeeper Group, /);
-    assert.match(emails[0].text, /Jamie Coach cancelled Emailed Emma's Goalkeeper Group on .+\. Your payment is now 1 session credit with Jamie Coach, for another session\./);
+    assert.match(emails[0].text, /Jamie Coach cancelled Emailed Emma's Goalkeeper Group on/);
+    assert.match(emails[0].text, /Your payment is now 1 session credit with Jamie Coach, for another session/);
     assert.match(emails[0].text, /\/booking\/[A-Za-z0-9_-]+/);
 
     const result = await cancelScheduledSession(db, seed.coach.id, seed.sessionId);
@@ -342,7 +343,7 @@ test("the assistant's cancel counts emailed parents in its question and its answ
     setComplete(fakeComplete(new Error('the model must not run')));
     try {
       const ask = await handleCoachMessage(db, seed.coach, "cancel tomorrow's 6pm", 'sms');
-      assert.match(ask.text, /\? 2 athletes, 1 can be texted, 1 emailed\. Reply Y\.$/);
+      assert.match(ask.text, /\? 2 athletes, 1 can be texted, 1 emailed\. https:\/\/\S+\/go\/[a-f0-9]{32}$/);
       const done = await handleCoachMessage(db, seed.coach, 'Y', 'sms');
       assert.match(done.text, /^Cancelled\. 1 of 2 athletes texted, 1 emailed, 1 credits returned, 1 of them for a paid drop-in\.$/);
     } finally {

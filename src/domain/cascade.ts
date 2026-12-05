@@ -4,6 +4,7 @@ import { OPT_OUT_LINE, fitsOneSegment, segmentRoom, sendEmailMessage, sendText, 
 import { APP_BASE_URL } from '../config.js';
 import { expireLivePendingForCoach } from './assistantPending.js';
 import { formatConfirmWhen } from '../lib/time.js';
+import { coachatronEmail } from '../lib/emailTemplate.js';
 import { hasActiveConsent } from './sms-consent.js';
 import { plain, textWithLink } from './bookingMessages.js';
 import { newBookingToken } from './pricing.js';
@@ -62,10 +63,16 @@ async function notifyCoach(
       if (outcome !== 'refused') return;
     }
     if (!info.coachEmail) return;
+    const scheduleUrl = `${appBaseUrl()}/app/schedule`;
+    const mail = coachatronEmail({
+      title: notice.subject,
+      paragraphs: [notice.email],
+      ctas: [{ href: scheduleUrl, label: 'Your schedule' }],
+    });
     await sendEmailMessage(db, {
       to: info.coachEmail,
       subject: notice.subject,
-      text: `${notice.email}\n\nYour schedule: ${appBaseUrl()}/app/schedule`,
+      ...mail,
       coachId: info.coachId,
       template,
     });
@@ -361,22 +368,26 @@ async function runningAsk(db: DbClient, sessionId: number, kind: OverflowKind | 
   return row?.kind ? { id: row.id, kind: row.kind, began: true } : null;
 }
 
+/** What starting the roster did: an offer went out (or one is already
+ * out), nobody could be asked, or the session is gone. */
+export type CascadeStartResult = 'asked' | 'nobody' | 'closed';
+
 /** Starts the roster on the coach's chosen job (`kind`), or, without one,
  * moves a cascade already under way to the next person: after an offer
  * expired or was declined. Never reachable except from the coach's choice
  * or an advance of a cascade it started — SPEC.md §7.3: "the coach's YES is
  * always required before any money or commitment moves." */
-export async function startCascade(db: DbClient, sessionId: number, kind?: OverflowKind): Promise<void> {
+export async function startCascade(db: DbClient, sessionId: number, kind?: OverflowKind): Promise<CascadeStartResult> {
   const info = await loadSessionOverflowInfo(db, sessionId);
-  if (!info) return;
+  if (!info) return 'closed';
   if (!sessionOpen(info)) {
     await endOverflowForSession(db, sessionId, info.status === 'cancelled' ? 'cancelled' : 'ended');
-    return;
+    return 'closed';
   }
   const ask = await runningAsk(db, sessionId, kind);
-  if (!ask) return;
+  if (!ask) return 'closed';
   if (ask.began) await tellCoachWhoCannotBeAsked(db, info, ask);
-  await offerToNextMember(db, info, ask);
+  return offerToNextMember(db, info, ask);
 }
 
 // ---- roster members who cannot get texts ---------------------------------
@@ -462,7 +473,7 @@ type NextStep =
  * ask's row is locked while the next one is chosen, so two advances at the
  * same moment cannot both send one. An offer that cannot be sent passes to
  * the next person at once. */
-async function offerToNextMember(db: DbClient, info: SessionOverflowInfo, ask: RunningAsk): Promise<void> {
+async function offerToNextMember(db: DbClient, info: SessionOverflowInfo, ask: RunningAsk): Promise<CascadeStartResult> {
   for (;;) {
     const step = await inTransaction(db, async (tx): Promise<NextStep> => {
       const locked = await tx.query<{ closed_at: string | null }>('select closed_at from overflow_ask where id = $1 for update', [ask.id]);
@@ -510,10 +521,11 @@ async function offerToNextMember(db: DbClient, info: SessionOverflowInfo, ask: R
       return { kind: 'offered', offerId: inserted.rows[0].id, phone: member.phone };
     });
 
-    if (step.kind === 'closed' || step.kind === 'waiting') return;
+    if (step.kind === 'closed') return 'closed';
+    if (step.kind === 'waiting') return 'asked';
     if (step.kind === 'exhausted') {
       await tellCoachExhausted(db, info, ask, step.anyoneAsked);
-      return;
+      return 'nobody';
     }
     let outcome: string;
     try {
@@ -527,7 +539,7 @@ async function offerToNextMember(db: DbClient, info: SessionOverflowInfo, ask: R
       outcome = 'failed';
       console.error('overflow: offer text failed:', err instanceof Error ? err.message : err);
     }
-    if (outcome === 'sent') return;
+    if (outcome === 'sent') return 'asked';
     await db.query("update offer set state = 'unsent' where id = $1 and state = 'sent'", [step.offerId]);
   }
 }
@@ -784,8 +796,8 @@ async function tellCoachClaimed(db: DbClient, claimed: Claimed, spots: SpotOffer
       ? `${who} took the second group`
       : `${who} is your backup coach, ${claimed.spotsAdded} more ${claimed.spotsAdded === 1 ? 'spot' : 'spots'}`;
   const offered = spots.waitingForMorning
-    ? ' Waitlisted parents are offered the spots from 8am.'
-    : ` ${spots.offered} waitlisted ${spots.offered === 1 ? 'parent was' : 'parents were'} offered a spot.`;
+    ? ' Waitlisted clients are offered the spots from 8am.'
+    : ` ${spots.offered} waitlisted ${spots.offered === 1 ? 'client was' : 'clients were'} offered a spot.`;
   await notifyCoach(db, info, 'overflow-claimed', {
     text: keepTail(`Coachatron: ${compactWhen(info)} ${info.name}`, `: ${job}.${offered}`),
     subject: claimed.kind === 'second_group' ? `${who} took the second group` : `${who} is your backup coach`,

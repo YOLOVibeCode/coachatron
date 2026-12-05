@@ -1,7 +1,7 @@
 import { inTransaction, type DbClient } from '../db/client.js';
 import { APP_BASE_URL, BOOKING_HOLD_MINUTES } from '../config.js';
 import { formatConfirmWhen } from '../lib/time.js';
-import { escapeHtml } from '../lib/html.js';
+import { coachatronEmail } from '../lib/emailTemplate.js';
 import { cancelGivesSql, lockSession, newBookingToken, takesSpotSql } from './pricing.js';
 import { canText, sendEmailMessage, sendText } from './outbound.js';
 import { hasActiveConsent } from './sms-consent.js';
@@ -203,12 +203,15 @@ async function tellWaitingParent(db: DbClient, ctx: SpotContext, spot: HeldSpot)
   const place = ctx.locationText ? `, ${ctx.locationText}` : '';
   const line = `A spot opened for ${spot.athleteName} in ${ctx.sessionName} with ${ctx.coachName}: ${when}${place}. We're holding it for ${BOOKING_HOLD_MINUTES} minutes. After that it goes to the next person waiting.`;
   try {
+    const mail = coachatronEmail({
+      title: 'A spot opened',
+      paragraphs: [line],
+      ctas: [{ href: link, label: 'Book the spot' }],
+    });
     const outcome = await sendEmailMessage(db, {
       to: email,
       subject: `A spot opened: ${ctx.sessionName}, ${when}`,
-      text: `${line}\n\nBook it here: ${link}\n\nCoachatron`,
-      html: `<p style="font-family:system-ui,sans-serif;font-size:16px">${escapeHtml(line)}</p>
-<p style="font-family:system-ui,sans-serif;font-size:16px"><a href="${escapeHtml(link)}">Book the spot</a></p>`,
+      ...mail,
       coachId: ctx.coachId,
       template: 'waitlist-spot',
     });

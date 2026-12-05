@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { inTransaction, type DbClient } from '../db/client.js';
 import { BOOKING_HOLD_MINUTES } from '../config.js';
+import { formatCoachDollars } from '../lib/time.js';
 
 export interface PackageRow {
   id: number;
@@ -145,6 +146,143 @@ export async function decrementCredit(db: DbClient, creditId: number): Promise<b
   const result = await db.query<{ id: number }>(
     `update credit set remaining = remaining - 1 where id = $1 and remaining > 0 and ${NOT_HELD_FOR_REFUND} returning id`,
     [creditId],
+  );
+  return result.rows.length === 1;
+}
+
+export async function findActivePackageDuplicate(
+  db: DbClient,
+  coachId: number,
+  match: { name: string; credits: number; priceCents: number; excludeId?: number },
+): Promise<number | null> {
+  const result = await db.query<{ id: number }>(
+    `select id from package where coach_id = $1 and active = true
+     and id <> coalesce($5::int, -1)
+     and (lower(name) = lower($2) or (credits = $3 and price_cents = $4))`,
+    [coachId, match.name, match.credits, match.priceCents, match.excludeId ?? null],
+  );
+  return result.rows[0]?.id ?? null;
+}
+
+export async function findOrActivePackDuplicate(
+  db: DbClient,
+  coachId: number,
+  match: { name: string; credits: number; priceCents: number },
+): Promise<boolean> {
+  const pkg = await findActivePackageDuplicate(db, coachId, match);
+  if (pkg !== null) return true;
+  const plan = await findActivePlanDuplicate(db, coachId, {
+    name: match.name,
+    creditsPerMonth: match.credits,
+    priceCents: match.priceCents,
+  });
+  return plan !== null;
+}
+
+export async function findActivePlanDuplicate(
+  db: DbClient,
+  coachId: number,
+  match: { name: string; creditsPerMonth: number; priceCents: number; excludeId?: number },
+): Promise<number | null> {
+  const result = await db.query<{ id: number }>(
+    `select id from plan where coach_id = $1 and active = true
+     and id <> coalesce($5::int, -1)
+     and (lower(name) = lower($2) or (credits_per_month = $3 and price_cents = $4))`,
+    [coachId, match.name, match.creditsPerMonth, match.priceCents, match.excludeId ?? null],
+  );
+  return result.rows[0]?.id ?? null;
+}
+
+export function formatPerSessionDollars(credits: number, priceCents: number): string {
+  if (credits <= 0) return '—';
+  const perCents = Math.round(priceCents / credits);
+  return formatCoachDollars(perCents);
+}
+
+export type ExactPackTriple = { kind: 'package' | 'plan'; id: number; name: string; priceCents: number; credits: number };
+
+/** Active pack with the same name, session count, and price (package or plan). */
+export async function findExactPackTriple(
+  db: DbClient,
+  coachId: number,
+  match: { name: string; credits: number; priceCents: number },
+): Promise<ExactPackTriple | null> {
+  const pkg = await db.query<{ id: number; name: string; price_cents: number; credits: number }>(
+    `select id, name, price_cents, credits from package
+     where coach_id = $1 and active = true
+       and lower(name) = lower($2) and credits = $3 and price_cents = $4
+     limit 1`,
+    [coachId, match.name, match.credits, match.priceCents],
+  );
+  const row = pkg.rows[0];
+  if (row) {
+    return { kind: 'package', id: row.id, name: row.name, priceCents: row.price_cents, credits: row.credits };
+  }
+  const pl = await db.query<{ id: number; name: string; price_cents: number; credits_per_month: number }>(
+    `select id, name, price_cents, credits_per_month from plan
+     where coach_id = $1 and active = true
+       and lower(name) = lower($2) and credits_per_month = $3 and price_cents = $4
+     limit 1`,
+    [coachId, match.name, match.credits, match.priceCents],
+  );
+  const plan = pl.rows[0];
+  if (plan) {
+    return {
+      kind: 'plan',
+      id: plan.id,
+      name: plan.name,
+      priceCents: plan.price_cents,
+      credits: plan.credits_per_month,
+    };
+  }
+  return null;
+}
+
+export async function updatePackage(
+  db: DbClient,
+  coachId: number,
+  packageId: number,
+  name: string,
+  credits: number,
+  priceCents: number,
+  expiresDays: number | null,
+): Promise<boolean> {
+  const result = await db.query<{ id: number }>(
+    `update package set name = $3, credits = $4, price_cents = $5, expires_days = $6
+     where id = $2 and coach_id = $1 and active = true returning id`,
+    [coachId, packageId, name, credits, priceCents, expiresDays],
+  );
+  return result.rows.length === 1;
+}
+
+export async function updatePlan(
+  db: DbClient,
+  coachId: number,
+  planId: number,
+  name: string,
+  priceCents: number,
+  creditsPerMonth: number,
+): Promise<boolean> {
+  const result = await db.query<{ id: number }>(
+    `update plan set name = $3, price_cents = $4, credits_per_month = $5
+     where id = $2 and coach_id = $1 and active = true returning id`,
+    [coachId, planId, name, priceCents, creditsPerMonth],
+  );
+  return result.rows.length === 1;
+}
+
+export async function retirePackage(db: DbClient, coachId: number, packageId: number): Promise<boolean> {
+  const result = await db.query<{ id: number }>(
+    'update package set active = false where id = $2 and coach_id = $1 and active = true returning id',
+    [coachId, packageId],
+  );
+  return result.rows.length === 1;
+}
+
+export async function retirePlan(db: DbClient, coachId: number, planId: number): Promise<boolean> {
+  const result = await db.query<{ id: number }>(
+    'update plan set active = false where id = $2 and coach_id = $1 and active = true returning id',
+    [coachId, planId],
   );
   return result.rows.length === 1;
 }

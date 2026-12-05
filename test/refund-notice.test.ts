@@ -37,7 +37,8 @@ test('the parent is told of the refund by text with consent and by email they ga
     const mail = relay.emails.filter((e) => e.to === 'parent@example.com' && /^Refund from/.test(e.subject));
     assert.equal(mail.length, 1);
     assert.equal(mail[0].subject, 'Refund from Jamie Coach: $35');
-    assert.match(mail[0].text, /That booking is cancelled\. Your bank may take a few days to show the refund\./);
+    assert.match(mail[0].text, /That booking is cancelled/);
+    assert.match(mail[0].text, /Your bank may take a few days to show the refund/);
     assert.equal((await refundRow(db, 'ns_pay_told')).parent_told, 'text+email');
   });
 });
@@ -60,7 +61,7 @@ test('a parent who chose no texts and gave no email is not contacted, and the co
       const bookingId = (await db.query<{ id: number }>("select id from booking where charge_id = 'ns_pay_quiet'")).rows[0].id;
       const cookie = await coachCookie(db, seed.coach.id);
       await postForm(base, `/app/sessions/${seed.sessionId}/bookings/${bookingId}/refund`, cookie);
-      assert.match(await getPage(base, '/app/money', cookie), /The parent could not be told: please let them know\./);
+      assert.match(await getPage(base, '/app/payments', cookie), /The client could not be told: please let them know\./);
     });
     assert.equal(refundTexts(relay).length, 0);
     assert.equal(relay.emails.filter((e) => /^Refund from/.test(e.subject)).length, 0);

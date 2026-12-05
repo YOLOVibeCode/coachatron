@@ -7,10 +7,12 @@ import {
   parseContact,
   contactValue,
   findCoachByContact,
+  findCoachByPhone,
   findCoachHoldingEmail,
   emailTakenNotice,
   markEmailVerified,
   releaseUnprovedEmail,
+  setCoachEmailVerified,
   setCoachPhone,
   type Contact,
   createOtp,
@@ -20,16 +22,32 @@ import {
   hasLiveOtp,
   newOtpCode,
   type OtpCheck,
+  OTP_TTL_MINUTES,
   createCoachSession,
   deleteCoachSession,
   getCoachBySessionToken,
   findCoachById,
+  dismissTextsConsentPrompt,
   createCoach,
   getConnectRecipientKey,
+  PUBLIC_PAGE_LIMITS,
+  updateCoachPublicPage,
   type CoachRow,
 } from '../domain/auth.js';
 import {
-  APP_FEE_BPS,
+  CoachInviteRequired,
+  coachInvitesOn,
+  INVITE_CODE_LIMITS,
+  INVITE_ONLY_PAGE,
+  inviteCodeKey,
+  inviteRefusal,
+  isInvited,
+  signupAllowed,
+  type FoundInvite,
+} from '../domain/invites.js';
+import {
+  platformFeeBps,
+  platformFeePercent,
   OTP_DAILY_MAX_PER_CONTACT,
   SELLER_AGREEMENT_VERSION,
   SELLER_PRODUCT_DESCRIPTION,
@@ -48,35 +66,46 @@ import {
   recordSellerStatus,
   type PaymentsStep,
 } from '../domain/payments.js';
-import { createWeeklySlots, deactivateSlot, listWeeklySlots, type WeeklySlot } from '../domain/scheduling.js';
-import { keptOwnPlace, mountLocationRoutes, ownPlacesNote, placeFromForm, sessionPlaceSection, typeLocationsSection, weeklyPlaceFields } from './locations.js';
-import { coachNav, html, oneTimeCodeNote, page, raw, smsConsentCheckbox, type SafeHtml } from '../lib/html.js';
+import { clearTypeSchedule, createWeeklySlots, deactivateSlot, listWeeklySlots, type WeeklySlot } from '../domain/scheduling.js';
+import { mountLocationRoutes, ownPlacesNote, placeFromForm, sessionPlaceSection, typeLocationsSection, weeklyPlaceFields } from './locations.js';
+import {
+  SMS_CONSENT_GATED_SUBMIT_SCRIPT,
+  coachHeader,
+  type CoachAccountInfo,
+  CONTACT_HINT_SCRIPT,
+  VERIFY_CODE_SCRIPT,
+  platformFeeCapWords,
+  platformFeeDisclosure,
+  platformFeeDisclosureLowered,
+  SESSION_CREDITS_EXPLANATION,
+  html,
+  oneTimeCodeNote,
+  page,
+  raw,
+  signInPage,
+  smsConsentCheckbox,
+  type SafeHtml,
+} from '../lib/html.js';
+import { displayPhone } from '../lib/phone.js';
 import { cancelReach, cancelScheduledSession, dropInCreditNote, previewSessionCancel, type CancelReach } from '../domain/cancelSession.js';
-import { DEFAULT_TZ, formatClockLocal, formatCoachDollars, formatLocal, formatTimeRange, isValidTimeZone } from '../lib/time.js';
+import { schedulePriceLabel, spotsBookedLabel } from '../lib/copy.js';
 import {
-  getPackagesForCoach,
-  getPlansForCoach,
-  createPackage,
-  createPlan,
-  liveHoldSql,
-  soldSql,
-  SOLD_BOOKING_STATUSES,
-  takesSpotSql,
-} from '../domain/pricing.js';
+  DEFAULT_TZ,
+  formatClockLocal,
+  formatCoachDollars,
+  formatDayHeading,
+  formatLocal,
+  formatTimeRange,
+  formatWeekRangeLabel,
+  isValidTimeZone,
+} from '../lib/time.js';
+import { formatCoachWeekHeading, weekWindowUtc } from '../lib/week.js';
+import { liveHoldSql, soldSql, SOLD_BOOKING_STATUSES, takesSpotSql } from '../domain/pricing.js';
 import { clockTime, dollarsToCents, LIMITS, rowId, wholeNumber } from '../lib/input.js';
-import {
-  canWaive,
-  CREDIT_WITHDRAWN_SQL,
-  getBookingPolicy,
-  MAX_CANCEL_WINDOW_HOURS,
-  MAX_CHILDREN_PER_BOOKING,
-  parseBookingPolicy,
-  setBookingPolicy,
-  waiveBooking,
-  type BookingPolicy,
-} from '../domain/policy.js';
-import { cancelGivesField, cancelGivesSummary, cardRefundsNote } from './cancelRefund.js';
+import { canWaive, CREDIT_WITHDRAWN_SQL, waiveBooking } from '../domain/policy.js';
+import { registerPricingRoutes } from './pricingPage.js';
 import { summarizeMoney } from '../domain/money.js';
+import { monthCapStanding, paymentFeeWasReduced } from '../domain/feeCredit.js';
 import { moneyDownloadRouter, renderDownloadBlock } from './moneyExport.js';
 import { namesList } from '../domain/bookingMessages.js';
 import { describeAttention, listPaymentAttention, type AttentionItem } from '../domain/paymentAttention.js';
@@ -104,8 +133,20 @@ import {
   type RefundTarget,
 } from '../domain/refunds.js';
 import { handleCoachMessage, loadScheduleAssistant, resolvePendingForCoach } from '../domain/assistant.js';
+import { getPendingByReviewToken } from '../domain/assistantPending.js';
 import { clearCookie, parseCookies, serializeCookie } from '../lib/cookies.js';
 import { calendarBlock, calendarRoutes } from './calendar.js';
+import {
+  clearInviteCookie,
+  coachInviteRoutes,
+  inviteBlock,
+  inviteNotice,
+  inviteNoticeCard,
+  inviteOnForm,
+  signUpInvite,
+  visitorInvite,
+  type InviteOnForm,
+} from './coachInvite.js';
 import {
   answerAsk,
   pendingAskForCoach,
@@ -116,7 +157,17 @@ import {
   type RunningCascade,
 } from '../domain/cascade.js';
 import { assistantPayRouter, renderAssistantPay, renderOwedToAssistants } from './assistantPay.js';
-import { readStartText, START_COOKIE } from '../lib/startCookie.js';
+import { readStartText, serializeStartCookieAfterSetup } from '../lib/startCookie.js';
+import {
+  readReturnPath,
+  readSigninPending,
+  SIGNIN_FLOW_COOKIE,
+  SIGNIN_RETURN_COOKIE,
+  SIGNIN_RETURN_TTL_SECONDS,
+  signReturnPath,
+  signSigninPending,
+  type SigninPending,
+} from '../domain/signinFlow.js';
 import {
   coachHasSchedule,
   discardDraft,
@@ -133,6 +184,8 @@ import {
   CODE_CHECK_CONTACT_LIMITS,
   CODE_CHECK_IP_LIMITS,
   SIGNIN_CODE_LIMITS,
+  SIGNIN_RESEND_LIMITS,
+  isOverLimit,
   takeRequest,
 } from '../domain/requestLimits.js';
 
@@ -188,6 +241,31 @@ for (const name of ['id', 'bookingId', 'slotId', 'sessionId']) {
   });
 }
 
+/** A text's proposal. The link signs the coach in and opens the schedule,
+ * where the change is waiting to be kept or dropped. */
+coachRouter.get('/go/:token', async (req, res) => {
+  const token = req.params.token;
+  if (!/^[a-f0-9]{32}$/.test(token)) {
+    res.status(404).send(page('Not found', html`<h1>Not found</h1>`));
+    return;
+  }
+  const pending = await getPendingByReviewToken(getDb(), token, new Date());
+  if (!pending) {
+    res.status(404).send(
+      page(
+        'Link expired',
+        html`<h1>That link has expired</h1>
+          <p class="muted">Text the change again, or sign in to your schedule.</p>
+          <a class="action" href="/signin">Sign in</a>`,
+      ),
+    );
+    return;
+  }
+  const session = await createCoachSession(getDb(), pending.coachId);
+  res.setHeader('Set-Cookie', serializeCookie(SESSION_COOKIE, session, 30 * 24 * 60 * 60));
+  res.redirect(303, '/app/schedule');
+});
+
 function field(body: unknown, key: string): string {
   const value = (body as Record<string, unknown> | undefined)?.[key];
   return typeof value === 'string' ? value.trim() : '';
@@ -203,34 +281,100 @@ async function requireAuth(req: Request, res: Response, next: NextFunction): Pro
   const token = parseCookies(req.headers.cookie).cx_session;
   const coachId = token ? await getCoachBySessionToken(db, token) : null;
   if (!coachId) {
+    const cookies = parseCookies(req.headers.cookie);
+    const signed = signReturnPath(req.path);
+    if (signed) {
+      res.setHeader('Set-Cookie', serializeCookie(SIGNIN_RETURN_COOKIE, signed, SIGNIN_RETURN_TTL_SECONDS));
+    } else if (cookies[SIGNIN_RETURN_COOKIE]) {
+      res.setHeader('Set-Cookie', clearCookie(SIGNIN_RETURN_COOKIE));
+    }
+    res.redirect(303, '/signin');
+    return;
+  }
+  const coach = await findCoachById(db, coachId);
+  if (!coach) {
     res.redirect(303, '/signin');
     return;
   }
   res.locals.coachId = coachId;
+  res.locals.coach = coach;
   next();
+}
+
+function coachAppHeader(coach: CoachAccountInfo, active: Parameters<typeof coachHeader>[0]): SafeHtml {
+  return coachHeader(active, coach);
 }
 
 // ---- Screen 1: sign in ----
 
+function setSigninFlowCookie(pending: SigninPending): string {
+  return serializeCookie(SIGNIN_FLOW_COOKIE, signSigninPending(pending), 15 * 60);
+}
+
+function clearSigninFlowCookie(): string {
+  return clearCookie(SIGNIN_FLOW_COOKIE);
+}
+
+function readPending(req: Request): SigninPending | null {
+  return readSigninPending(parseCookies(req.headers.cookie)[SIGNIN_FLOW_COOKIE]);
+}
+
+async function finishSignIn(
+  req: Request,
+  res: Response,
+  coach: CoachRow,
+  opts: { linked?: boolean } = {},
+): Promise<void> {
+  const db = getDb();
+  const token = await createCoachSession(db, coach.id);
+  const cookies = [serializeCookie(SESSION_COOKIE, token, 30 * 24 * 60 * 60), clearSigninFlowCookie()];
+  const returnPath = readReturnPath(parseCookies(req.headers.cookie)[SIGNIN_RETURN_COOKIE]);
+  if (returnPath) cookies.push(clearCookie(SIGNIN_RETURN_COOKIE));
+  const startText = readStartText(req.headers.cookie);
+  if (startText) {
+    const result = await handleSetupMessage(db, coach, startText, 'web');
+    cookies.push(serializeStartCookieAfterSetup(startText, result.kind));
+    // Signed in: an invite link they opened has been used, or was not needed.
+    cookies.push(...clearInviteCookie(req));
+    res.setHeader('Set-Cookie', cookies);
+    const error = result.kind === 'cap' ? '&e=cap' : result.kind === 'error' ? '&e=read' : '';
+    res.redirect(303, `/app/schedule?setup=1${error}`);
+    return;
+  }
+  cookies.push(...clearInviteCookie(req));
+  res.setHeader('Set-Cookie', cookies);
+  if (returnPath) {
+    res.redirect(303, returnPath);
+    return;
+  }
+  res.redirect(303, opts.linked ? '/app/schedule?linked=1' : '/app/schedule');
+}
+
 // One box: an email gets a code by email (works anywhere); a US or Canadian
 // mobile gets a text code. Text codes reach only +1 numbers (SPEC.md §10).
-function renderContactForm(value = '', error?: string, saved = false) {
-  return page(
-    'Sign in',
-    html`<h1>Coachatron</h1>
-      <p class="muted">${saved ? "Saved. Now your email or mobile. We'll send a code, then show your week." : 'Sign in or sign up with your email or mobile number.'}</p>
+// `notice` is the line for a person who opened a coach's invite link that
+// can let them in (inviteNotice); it stands in for the invite-only line.
+function renderContactForm(value = '', error?: string, saved = false, notice: SafeHtml | null = null) {
+  return signInPage(
+    'Sign in or sign up',
+    html`<h1>Sign in or sign up</h1>
+      <p class="muted">${saved ? "Saved. We'll send a code, then show your week." : 'No password — we email or text you a one-time code.'}</p>
+      ${notice ?? (coachInvitesOn() ? html`<p class="muted">${INVITE_ONLY_PAGE}.</p>` : raw(''))}
       <form method="post" action="/signin/otp">
-        <label for="contact">Email or mobile number</label>
-        <input id="contact" name="contact" type="text" inputmode="email" autocomplete="username" autocapitalize="off" spellcheck="false" placeholder="you@example.com or (555) 555-0100" value="${value}" required />
-        ${oneTimeCodeNote()}
+        <label for="contact">Email or phone</label>
+        <input id="contact" name="contact" type="text" inputmode="email" autocomplete="username" autocapitalize="off" spellcheck="false" placeholder="you@example.com or +1 555 555 0100" value="${value}" required />
+        <p id="contact-hint" class="muted sms-once" aria-live="polite"></p>
         ${smsConsentCheckbox()}
         <button type="submit">Send code</button>
       </form>
-      ${error ? html`<p class="error">${error}</p>` : raw('')}`,
+      ${error ? html`<p class="error">${error}</p>` : raw('')}
+      ${CONTACT_HINT_SCRIPT}`,
   );
 }
 
 const NOT_TEXTABLE = 'We text only US and Canadian mobile numbers. Use your email instead.';
+/** A second mobile typed where a mobile sign-up asks for an email. */
+const SECOND_MOBILE_NOT_TAKEN = 'You signed in with a mobile already. Enter an email here, or skip for now.';
 /** Code checks: the longest of their windows is an hour. */
 const TOO_MANY_TRIES = 'Too many tries. Try again in an hour.';
 /** Code requests from one address: the longest window is a day. */
@@ -240,11 +384,24 @@ const RELAY_BUSY = "We can't send codes right now. Try again in a few minutes.";
  * texts to people not signed in): email still works. */
 const TEXTS_BUSY = "We can't text codes right now. Try again later, or use your email instead.";
 const SEND_FAILED = "We couldn't send a code just now. Try again in a minute.";
+const CODE_INCOMPLETE = 'Enter all 6 digits.';
+const CODE_WRONG = "That code didn't work. Check it, or send a new code.";
+const CODE_EXPIRED = 'That code has expired. Send a new code.';
+const CODE_USED_UP = 'Too many wrong tries. Send a new code.';
+/** Code requests by people one coach's invite link lets in, from every
+ * address together (INVITE_CODE_LIMITS): the longest window is a day. */
+const TOO_MANY_INVITE_CODES = 'Too many codes asked for with this invite link. Try again later.';
+
 const CODE_ERRORS: Record<Exclude<OtpCheck, { ok: true }>['reason'], string> = {
-  wrong: 'Invalid or expired code.',
-  none: 'Invalid or expired code.',
-  'used-up': 'That code had too many wrong tries. Go back and ask for a new one.',
+  wrong: CODE_WRONG,
+  none: CODE_WRONG,
+  expired: CODE_EXPIRED,
+  'used-up': CODE_USED_UP,
 };
+
+function signInContactLabel(contact: Contact): string {
+  return contact.kind === 'email' ? contact.email : displayPhone(contact.phone);
+}
 
 function optedOutAtSignIn(): string {
   return optedOutNotice('first, or use your email');
@@ -293,6 +450,37 @@ async function sendCode(
   return outcome;
 }
 
+/** Asked before every sign-in code sent for someone who is not signed in:
+ * what to answer instead of sending it, or null when it may go.
+ *
+ * `byInvite`: this person has no account and the list does not let them
+ * in, so only a coach's invite link lets them ask (SPEC.md §9.6). Callers
+ * settle that from the list, never from whether the request carries the
+ * link's cookie, which a request made by hand can leave out. With no link
+ * that can still let someone in, the answer is the sign-up gate's own
+ * words and nothing is counted.
+ *
+ * Every other request counts against the address it comes from. One a
+ * link lets through also counts for the coach whose link it is, from
+ * every address together, so a link that reached the wrong hands cannot
+ * use up the texts the app keeps for everyone who is not signed in. */
+async function codeRequestRefusal(
+  db: DbClient,
+  req: Request,
+  invite: FoundInvite | null,
+  byInvite: boolean,
+): Promise<{ status: number; error: string } | null> {
+  if (byInvite) {
+    const refusal = inviteRefusal(invite);
+    if (refusal) return { status: 422, error: refusal };
+  }
+  if (!(await takeRequest(db, SIGNIN_CODE_LIMITS, clientKey(req)))) return { status: 429, error: TOO_MANY_CODE_REQUESTS };
+  if (byInvite && invite && !(await takeRequest(db, INVITE_CODE_LIMITS, inviteCodeKey(invite.inviterId)))) {
+    return { status: 429, error: TOO_MANY_INVITE_CODES };
+  }
+  return null;
+}
+
 /** Counts one code check for this address, and for this phone or email
  * while it has a live code. With no code out there is nothing to guess,
  * so checks alone never hold back the next code asked for. */
@@ -325,16 +513,21 @@ function contactField(body: unknown): string {
   return field(body, 'contact') || field(body, 'to') || field(body, 'phone');
 }
 
-coachRouter.get('/signin', (req, res) => {
-  res.status(200).send(renderContactForm('', undefined, Boolean(readStartText(req.headers.cookie))));
+// The database is read here only for a visitor who carries an invite link's
+// cookie (visitorInvite); for everyone else the page needs none.
+coachRouter.get('/signin', async (req, res) => {
+  const notice = inviteNotice(await visitorInvite(req));
+  res.status(200).send(renderContactForm('', undefined, Boolean(readStartText(req.headers.cookie)), notice));
 });
 
 coachRouter.post('/signin/otp', async (req, res) => {
   const saved = Boolean(readStartText(req.headers.cookie));
   const rawContact = contactField(req.body);
   const contact = parseContact(rawContact);
+  // A coach's invite link this person opened, if it still works.
+  const invite = await visitorInvite(req);
   const again = (status: number, error: string) => {
-    res.status(status).send(renderContactForm(rawContact, error, saved));
+    res.status(status).send(renderContactForm(rawContact, error, saved, inviteNotice(invite)));
   };
   if (!contact) {
     again(422, 'Enter an email address or a mobile number.');
@@ -345,8 +538,13 @@ coachRouter.post('/signin/otp', async (req, res) => {
     return;
   }
   const db = getDb();
-  if (!(await takeRequest(db, SIGNIN_CODE_LIMITS, clientKey(req)))) {
-    again(429, TOO_MANY_CODE_REQUESTS);
+  const existing = await findCoachByContact(db, contact);
+  // Not a coach yet and not on the list: only an invite link lets this
+  // person ask for a code, and only while it can still let someone in. That
+  // is settled here, before a code is sent.
+  const refused = await codeRequestRefusal(db, req, invite, !existing && !isInvited(contact));
+  if (refused) {
+    again(refused.status, refused.error);
     return;
   }
   if (contact.kind === 'phone' && (await isOptedOut(db, contact.phone))) {
@@ -356,13 +554,25 @@ coachRouter.post('/signin/otp', async (req, res) => {
   // The code is one text the person asked for; the box only covers the
   // texts after it, so leaving it unchecked never blocks signing in. It is
   // recorded once the code proves the number belongs to whoever ticked it.
+  const resend = field(req.body, 'resend') === '1';
+  if (resend && !(await takeRequest(db, SIGNIN_RESEND_LIMITS, contactKey(contact)))) {
+    const consentQ =
+      contact.kind === 'phone' && smsConsentChecked(req.body) ? '&sms_consent=1' : '';
+    res.status(429).send(
+      renderVerifyForm(contact, {}, 'Wait about a minute before sending another code.', smsConsentChecked(req.body), { resendBlocked: true }),
+    );
+    return;
+  }
   const outcome = await sendCode(db, contact, {
     coachId: null,
     smsConsent: contact.kind === 'phone' && smsConsentChecked(req.body),
     visitor: true,
   });
   if (outcome === 'sent') {
-    res.redirect(303, `/signin/verify?to=${encodeURIComponent(contactValue(contact))}`);
+    const consentQ =
+      contact.kind === 'phone' && smsConsentChecked(req.body) ? '&sms_consent=1' : '';
+  const sentQ = resend ? '&sent=1' : '';
+    res.redirect(303, `/signin/verify?to=${encodeURIComponent(contactValue(contact))}${consentQ}${sentQ}`);
     return;
   }
   if (outcome === 'capped') {
@@ -376,14 +586,18 @@ coachRouter.post('/signin/otp', async (req, res) => {
   }
 });
 
-coachRouter.get('/signin/verify', (req, res) => {
+coachRouter.get('/signin/verify', async (req, res) => {
   const to = typeof req.query.to === 'string' ? req.query.to : typeof req.query.phone === 'string' ? req.query.phone : '';
   const contact = parseContact(to);
   if (!contact) {
     res.redirect(303, '/signin');
     return;
   }
-  res.status(200).send(renderVerifyForm(contact, {}));
+  const smsConsent = req.query.sms_consent === '1';
+  const sent = req.query.sent === '1';
+  const db = getDb();
+  const resendBlocked = await isOverLimit(db, SIGNIN_RESEND_LIMITS, contactKey(contact));
+  res.status(200).send(renderVerifyForm(contact, {}, undefined, smsConsent, { sent, resendBlocked }));
 });
 
 // The browser knows the coach's timezone; a typed IANA name was a
@@ -392,120 +606,539 @@ const TZ_SCRIPT = raw(
   `<script>try{var t=document.getElementById('tz');if(t&&!t.value)t.value=Intl.DateTimeFormat().resolvedOptions().timeZone||''}catch(e){}</script>`,
 );
 
+type VerifyChrome = { sent?: boolean; resendBlocked?: boolean };
+
 function renderVerifyForm(
   contact: Contact,
-  values: { code?: string; name?: string; email?: string; tz?: string },
+  values: { code?: string },
   error?: string,
+  smsConsent = false,
+  chrome: VerifyChrome = {},
 ) {
   const to = contactValue(contact);
-  return page(
-    'Verify',
+  const label = signInContactLabel(contact);
+  const consentField = contact.kind === 'phone' && smsConsent ? html`<input type="hidden" name="sms_consent" value="1" />` : raw('');
+  const resendDisabled = chrome.resendBlocked ? ' disabled' : '';
+  return signInPage(
+    'Enter your code',
     html`<h1>Enter your code</h1>
-      <p class="muted">We ${contact.kind === 'email' ? 'emailed' : 'texted'} a 6-digit code to ${to}.${contact.kind === 'email' ? ' Check spam if it is not there in a minute.' : ''}</p>
+      <p class="muted">Enter the 6-digit code we ${contact.kind === 'email' ? 'emailed' : 'texted'} to ${label}. It works for ${OTP_TTL_MINUTES} minutes.${contact.kind === 'email' ? ' Check spam if it is not there in a minute.' : ''}</p>
       <form method="post" action="/signin/verify">
         <input type="hidden" name="to" value="${to}" />
-        <label for="code">Code</label>
-        <input id="code" name="code" inputmode="numeric" autocomplete="one-time-code" value="${values.code ?? ''}" required />
-
-        <p class="muted">New here? Just your name. Everything else can wait.</p>
-        <label for="name">Your name</label>
-        <input id="name" name="name" autocomplete="name" value="${values.name ?? ''}" />
-        ${contact.kind === 'phone'
-          ? html`<label for="email">Email (optional)</label>
-              <input id="email" name="email" type="email" autocomplete="email" value="${values.email ?? ''}" />`
-          : raw('')}
-        <input id="tz" name="tz" type="hidden" value="${values.tz ?? ''}" />
-
+        ${consentField}
+        <label for="code">6-digit code</label>
+        <input id="code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" value="${values.code ?? ''}" required />
+        ${error ? html`<p class="error" role="alert">${error}</p>` : raw('')}
         <button type="submit">Continue</button>
       </form>
-      ${error ? raw(`<p class="error">${error}</p>`) : raw('')}
+      ${chrome.sent ? html`<p class="signin-sent">Code sent.</p>` : raw('')}
+      <div class="signin-actions">
+        <form method="post" action="/signin/otp">
+          <input type="hidden" name="contact" value="${to}" />
+          <input type="hidden" name="resend" value="1" />
+          ${consentField}
+          <button type="submit" class="text-link"${resendDisabled}>Send a new code</button>
+        </form>
+        ${chrome.resendBlocked ? html`<p class="muted sms-once">Wait about a minute before sending another code.</p>` : raw('')}
+        <a class="text-link" href="/signin">Use a different email or phone</a>
+      </div>
+      ${VERIFY_CODE_SCRIPT}`,
+  );
+}
+
+/** `notice`: the invite notice as on the sign-in page, with the field that
+ * says which notice this form showed (inviteOnForm). */
+function renderProfileForm(
+  pending: SigninPending,
+  values: { name?: string; extra?: string; tz?: string },
+  error?: string,
+  notice: InviteOnForm | null = null,
+) {
+  const wantsEmail = pending.primary.kind === 'phone';
+  const hint = wantsEmail ? 'Adding your email lets you sign in with either one.' : 'Adding your mobile lets you sign in with either one.';
+  const extraLabel = wantsEmail ? 'Email (optional)' : 'Mobile (optional, US or Canada)';
+  const extraType = wantsEmail ? 'email' : 'tel';
+  const extraName = 'extra';
+  return signInPage(
+    'Finish signing up',
+    html`<h1>Almost done</h1>
+      ${notice?.line ?? raw('')}
+      <p class="muted">${hint}</p>
+      <form method="post" action="/signin/profile">
+        <label for="name">Your name</label>
+        <input id="name" name="name" autocomplete="name" value="${values.name ?? pending.name ?? ''}" required />
+        <label for="${extraName}">${extraLabel}</label>
+        <input id="${extraName}" name="${extraName}" type="${extraType}" autocomplete="${wantsEmail ? 'email' : 'tel'}" value="${values.extra ?? ''}" />
+        ${wantsEmail ? raw('') : smsConsentCheckbox()}
+        <input id="tz" name="tz" type="hidden" value="${values.tz ?? ''}" />${notice?.field ?? raw('')}
+        <button type="submit">Continue</button>
+        ${wantsEmail ? html`<button type="submit" class="ghost" name="skip" value="1">Skip for now</button>` : raw('')}
+      </form>
+      ${error ? html`<p class="error">${error}</p>` : raw('')}
       ${TZ_SCRIPT}`,
+    { backHref: `/signin/verify?to=${encodeURIComponent(contactValue(pending.primary))}${pending.smsConsent ? '&sms_consent=1' : ''}` },
+  );
+}
+
+function renderLinkForm(pending: SigninPending, values: { code?: string }, error?: string, sent = false) {
+  const target = pending.linkTarget!;
+  const label = contactValue(target);
+  const explain =
+    target.kind === 'email'
+      ? 'That email already has an account.'
+      : 'That mobile number already has an account.';
+  return signInPage(
+    'Link to your account',
+    html`<h1>Link your sign-in</h1>
+      <p class="muted">${explain} Enter the code we ${sent || target.kind === 'email' ? 'emailed' : 'texted'} to ${label} to show it is yours. Then we will add ${contactValue(pending.primary)} to that account.</p>
+      ${sent
+        ? html`<form method="post" action="/signin/link/verify">
+            <label for="code">Code</label>
+            <input id="code" name="code" inputmode="numeric" autocomplete="one-time-code" value="${values.code ?? ''}" required />
+            <button type="submit">Link and continue</button>
+          </form>`
+        : html`<form method="post" action="/signin/link">
+            <button type="submit">Send me a code</button>
+          </form>`}
+      ${error ? html`<p class="error">${error}</p>` : raw('')}
+      <div class="signin-actions">
+        <a class="action ghost" href="/signin/profile">Use a different email or phone</a>
+      </div>`,
+    { backHref: '/signin/profile' },
   );
 }
 
 coachRouter.post('/signin/verify', async (req, res) => {
   const contact = parseContact(contactField(req.body));
   const code = field(req.body, 'code');
-  const name = field(req.body, 'name');
-  const email = field(req.body, 'email');
-  const tz = field(req.body, 'tz');
   if (!contact) {
     res.redirect(303, '/signin');
+    return;
+  }
+  const smsConsent = field(req.body, 'sms_consent') === '1';
+  if (!/^\d{6}$/.test(code)) {
+    res.status(422).send(renderVerifyForm(contact, { code }, CODE_INCOMPLETE, smsConsent));
     return;
   }
 
   const db = getDb();
   if (!(await takeCodeCheck(db, req, contact))) {
-    res.status(429).send(renderVerifyForm(contact, { code, name, email, tz }, TOO_MANY_TRIES));
+    res.status(429).send(renderVerifyForm(contact, { code }, TOO_MANY_TRIES, smsConsent));
     return;
   }
   const check = await checkOtp(db, contact, code);
   if (!check.ok) {
-    res.status(401).send(renderVerifyForm(contact, { code, name, email, tz }, CODE_ERRORS[check.reason]));
+    res.status(401).send(renderVerifyForm(contact, { code }, CODE_ERRORS[check.reason], smsConsent));
     return;
   }
   const otpId = check.id;
 
-  let coach: CoachRow | null = await findCoachByContact(db, contact);
-  if (!coach) {
-    // An email that only sits, unproved, on an account that signs in by
-    // text does not open that account.
-    const unproved = contact.kind === 'email' && (await findCoachHoldingEmail(db, contact.email)) !== null;
-    if (!name) {
-      res
-        .status(422)
-        .send(
-          renderVerifyForm(
-            contact,
-            { code, name, email, tz },
-            unproved
-              ? "That email isn't confirmed on an account yet. Sign in with your mobile, or enter your name to start a new account."
-              : 'Enter your name.',
-          ),
-        );
-      return;
-    }
-    // An optional email given on a phone join must not belong to another
-    // coach, and stays unproved until a code sent to it is entered.
-    const extraEmail = contact.kind === 'phone' ? normalizeEmail(email) : null;
-    const holder = extraEmail ? await findCoachHoldingEmail(db, extraEmail) : null;
-    if (holder) {
-      res.status(422).send(renderVerifyForm(contact, { code, name, email, tz }, emailTakenNotice(holder)));
-      return;
-    }
+  const coach: CoachRow | null = await findCoachByContact(db, contact);
+  if (coach) {
     if (!(await consumeOtp(db, otpId))) {
-      res.status(401).send(renderVerifyForm(contact, { code, name, email, tz }, CODE_ERRORS.none));
+      res.status(401).send(renderVerifyForm(contact, { code }, CODE_ERRORS.none, smsConsent));
       return;
     }
-    if (unproved) await releaseUnprovedEmail(db, contactValue(contact));
+    if (contact.kind === 'phone' && check.smsConsent) await recordCodeConsent(db, req, contact.phone, '/signin/otp');
+    await finishSignIn(req, res, coach);
+    return;
+  }
+
+  if (!(await consumeOtp(db, otpId))) {
+    res.status(401).send(renderVerifyForm(contact, { code }, CODE_ERRORS.none, smsConsent));
+    return;
+  }
+
+  const pending: SigninPending = {
+    primary: contact,
+    smsConsent: check.smsConsent,
+    mode: 'profile',
+  };
+  res.setHeader('Set-Cookie', setSigninFlowCookie(pending));
+  res.redirect(303, '/signin/profile');
+});
+
+/** `notice`: the invite notice as on the sign-in page, with the field that
+ * says which notice this form showed (inviteOnForm). */
+function renderConfirmPhoneForm(pending: SigninPending, values: { code?: string }, error?: string, notice: InviteOnForm | null = null) {
+  const phone = pending.confirmPhone!;
+  return signInPage(
+    'Confirm your mobile',
+    html`<h1>Confirm your mobile</h1>
+      ${notice?.line ?? raw('')}
+      <p class="muted">Enter the 6-digit code we texted to ${phone}.</p>
+      <form method="post" action="/signin/confirm-phone">${notice?.field ?? raw('')}
+        <label for="code">Code</label>
+        <input id="code" name="code" inputmode="numeric" autocomplete="one-time-code" value="${values.code ?? ''}" required />
+        <button type="submit">Continue</button>
+      </form>
+      ${error ? html`<p class="error">${error}</p>` : raw('')}
+      <div class="signin-actions">
+        <a class="action ghost" href="/signin/profile">Back</a>
+      </div>`,
+    { backHref: '/signin/profile' },
+  );
+}
+
+coachRouter.get('/signin/confirm-phone', async (req, res) => {
+  const pending = readPending(req);
+  if (!pending?.confirmPhone || !pending.name) {
+    res.redirect(303, '/signin/profile');
+    return;
+  }
+  res.status(200).send(renderConfirmPhoneForm(pending, {}, undefined, inviteOnForm(req, await visitorInvite(req), 'confirm')));
+});
+
+coachRouter.post('/signin/confirm-phone', async (req, res) => {
+  const pending = readPending(req);
+  if (!pending?.confirmPhone || !pending.name) {
+    res.redirect(303, '/signin/profile');
+    return;
+  }
+  const code = field(req.body, 'code');
+  const db = getDb();
+  const invite = await visitorInvite(req);
+  const notice = inviteOnForm(req, invite, 'confirm');
+  const phoneContact: Contact = { kind: 'phone', phone: pending.confirmPhone };
+  if (!(await takeCodeCheck(db, req, phoneContact))) {
+    res.status(429).send(renderConfirmPhoneForm(pending, { code }, TOO_MANY_TRIES, notice));
+    return;
+  }
+  const check = await checkOtp(db, phoneContact, code);
+  if (!check.ok) {
+    res.status(401).send(renderConfirmPhoneForm(pending, { code }, CODE_ERRORS[check.reason], notice));
+    return;
+  }
+  if (!(await consumeOtp(db, check.id))) {
+    res.status(401).send(renderConfirmPhoneForm(pending, { code }, CODE_ERRORS.none, notice));
+    return;
+  }
+  if (
+    !signupAllowed(
+      pending.confirmPhone,
+      pending.primary.kind === 'email' ? pending.primary.email : '',
+    )
+  ) {
+    // Not on the list: an invite link that can still let someone in does.
+    const refusal = inviteRefusal(invite);
+    if (refusal) {
+      res.status(422).send(renderConfirmPhoneForm(pending, {}, refusal, notice));
+      return;
+    }
+  }
+  // The email this person proved may sit unproved on another account, typed
+  // there and never confirmed. It comes off that account first, as it does
+  // when the sign-up ends on the profile form, so the account can be made.
+  if (pending.primary.kind === 'email') await releaseUnprovedEmail(db, pending.primary.email);
+  let coach: CoachRow;
+  try {
     coach = await createCoach(db, {
-      phone: contact.kind === 'phone' ? contact.phone : null,
-      email: contact.kind === 'email' ? contact.email : (extraEmail ?? ''),
-      emailVerified: contact.kind === 'email',
+      phone: pending.confirmPhone,
+      email: pending.primary.kind === 'email' ? pending.primary.email : '',
+      emailVerified: pending.primary.kind === 'email',
+      name: pending.name,
+      tz: isValidTimeZone(pending.tz ?? '') ? pending.tz! : DEFAULT_TZ,
+      // Recorded only when the form named the coach who invited them, with
+      // the notice that form showed.
+      invite: signUpInvite(req, invite),
+    });
+  } catch (err) {
+    // The link let in its last coach between the check above and here.
+    if (!(err instanceof CoachInviteRequired)) throw err;
+    res.status(422).send(renderConfirmPhoneForm(pending, {}, err.message));
+    return;
+  }
+  if (check.smsConsent) await recordCodeConsent(db, req, pending.confirmPhone, '/signin/profile');
+  await finishSignIn(req, res, coach);
+});
+
+coachRouter.get('/signin/profile', async (req, res) => {
+  const pending = readPending(req);
+  if (!pending || pending.mode !== 'profile') {
+    res.redirect(303, '/signin');
+    return;
+  }
+  res.status(200).send(renderProfileForm(pending, {}, undefined, inviteOnForm(req, await visitorInvite(req), 'profile')));
+});
+
+async function attachPrimaryToExisting(
+  db: DbClient,
+  coachId: number,
+  pending: SigninPending,
+): Promise<'ok' | 'taken'> {
+  if (pending.primary.kind === 'phone') return setCoachPhone(db, coachId, pending.primary.phone);
+  return setCoachEmailVerified(db, coachId, pending.primary.email);
+}
+
+coachRouter.post('/signin/profile', async (req, res) => {
+  const pending = readPending(req);
+  if (!pending || pending.mode !== 'profile') {
+    res.redirect(303, '/signin');
+    return;
+  }
+  const name = field(req.body, 'name');
+  const tz = field(req.body, 'tz');
+  const skip = field(req.body, 'skip') === '1';
+  const rawExtra = skip ? '' : field(req.body, 'extra');
+  const values = { name, extra: rawExtra, tz };
+  // A coach's invite link this person opened, if it still works.
+  const invite = await visitorInvite(req);
+  const again = (status: number, error: string) => {
+    res.status(status).send(renderProfileForm(pending, values, error, inviteOnForm(req, invite, 'profile')));
+  };
+
+  if (!name) {
+    again(422, 'Enter your name.');
+    return;
+  }
+
+  const db = getDb();
+  let extraEmail: string | null = null;
+  let extraPhone: string | null = null;
+  if (rawExtra) {
+    const extra = parseContact(rawExtra);
+    if (!extra) {
+      again(422, 'Enter a valid email or US/Canadian mobile number.');
+      return;
+    }
+    if (extra.kind === 'phone') {
+      if (!canText(extra.phone)) {
+        again(422, NOT_TEXTABLE);
+        return;
+      }
+      extraPhone = extra.phone;
+    } else {
+      extraEmail = extra.email;
+    }
+  }
+
+  if (extraEmail) {
+    const holder = await findCoachHoldingEmail(db, extraEmail);
+    if (holder) {
+      if (!holder.email_verified) {
+        again(422, emailTakenNotice(holder));
+        return;
+      }
+      const linkPending: SigninPending = {
+        ...pending,
+        mode: 'link',
+        name,
+        extra: rawExtra,
+        coachId: holder.id,
+        linkTarget: { kind: 'email', email: extraEmail },
+      };
+      res.setHeader('Set-Cookie', setSigninFlowCookie(linkPending));
+      res.redirect(303, '/signin/link');
+      return;
+    }
+  }
+
+  if (extraPhone) {
+    const holder = await findCoachByPhone(db, extraPhone);
+    if (holder) {
+      const linkPending: SigninPending = {
+        ...pending,
+        mode: 'link',
+        name,
+        tz,
+        extra: rawExtra,
+        coachId: holder.id,
+        linkTarget: { kind: 'phone', phone: extraPhone },
+      };
+      res.setHeader('Set-Cookie', setSigninFlowCookie(linkPending));
+      res.redirect(303, '/signin/link');
+      return;
+    }
+    if (pending.primary.kind === 'email') {
+      if (!smsConsentChecked(req.body)) {
+        again(422, 'Check the box to receive texts, or skip adding a mobile for now.');
+        return;
+      }
+      // The text below is one more sign-in code. When the list does not let
+      // this person sign up, only an invite link does, so the text is
+      // settled the way their first code was at /signin/otp: by the list,
+      // whether or not this request still carries the link's cookie.
+      const refused = await codeRequestRefusal(db, req, invite, !signupAllowed(extraPhone, pending.primary.email));
+      if (refused) {
+        again(refused.status, refused.error);
+        return;
+      }
+      if (await isOptedOut(db, extraPhone)) {
+        again(422, optedOutAtSignIn());
+        return;
+      }
+      const sent = await sendCode(db, { kind: 'phone', phone: extraPhone }, { coachId: null, smsConsent: true, visitor: true });
+      if (sent !== 'sent') {
+        const err =
+          sent === 'capped'
+            ? 'Too many codes for this number today. Try again tomorrow.'
+            : sent === 'busy'
+              ? TEXTS_BUSY
+              : SEND_FAILED;
+        again(sent === 'failed' ? 502 : 429, err);
+        return;
+      }
+      const next: SigninPending = { ...pending, name, tz, confirmPhone: extraPhone, smsConsent: true };
+      res.setHeader('Set-Cookie', setSigninFlowCookie(next));
+      res.redirect(303, '/signin/confirm-phone');
+      return;
+    }
+    // They signed in with a mobile, and this second one has no account to
+    // link to. The form asks for an email here: a second number is not
+    // kept, and nothing has shown it is theirs, so it is not taken and no
+    // consent to texts is recorded for it.
+    res.status(422).send(renderProfileForm(pending, values, SECOND_MOBILE_NOT_TAKEN));
+    return;
+  }
+
+  const unproved =
+    pending.primary.kind === 'email' &&
+    (await findCoachHoldingEmail(db, pending.primary.email)) !== null;
+  if (unproved && pending.primary.kind === 'email') {
+    await releaseUnprovedEmail(db, pending.primary.email);
+  }
+
+  // The list is asked about the phone or email their code proved, and
+  // nothing else. An email typed on this form stays unproved, so it does
+  // not put them on the list.
+  if (!isInvited(pending.primary)) {
+    // Not on the list: an invite link that can still let someone in does.
+    const refusal = inviteRefusal(invite);
+    if (refusal) {
+      again(422, refusal);
+      return;
+    }
+  }
+  let coach: CoachRow;
+  try {
+    coach = await createCoach(db, {
+      phone: pending.primary.kind === 'phone' ? pending.primary.phone : extraPhone,
+      email: pending.primary.kind === 'email' ? pending.primary.email : (extraEmail ?? ''),
+      emailVerified: pending.primary.kind === 'email',
       name,
       tz: isValidTimeZone(tz) ? tz : DEFAULT_TZ,
+      // Recorded only when the form named the coach who invited them, with
+      // the notice that form showed.
+      invite: signUpInvite(req, invite),
     });
-  } else if (!(await consumeOtp(db, otpId))) {
-    res.status(401).send(renderVerifyForm(contact, { code, name, email, tz }, CODE_ERRORS.none));
+  } catch (err) {
+    // The link let in its last coach between the check above and here.
+    if (!(err instanceof CoachInviteRequired)) throw err;
+    res.status(422).send(renderProfileForm(pending, values, err.message));
     return;
   }
-  if (contact.kind === 'phone' && check.smsConsent) await recordCodeConsent(db, req, contact.phone, '/signin/otp');
 
-  const token = await createCoachSession(db, coach.id);
-  const cookies = [serializeCookie(SESSION_COOKIE, token, 30 * 24 * 60 * 60)];
-  const startText = readStartText(req.headers.cookie);
-  if (startText) {
-    const result = await handleSetupMessage(db, coach, startText, 'web');
-    if (result.kind === 'draft') {
-      cookies.push(clearCookie(START_COOKIE));
-    }
-    res.setHeader('Set-Cookie', cookies);
-    const error = result.kind === 'cap' ? '&e=cap' : result.kind === 'error' ? '&e=read' : '';
-    res.redirect(303, `/app/schedule?setup=1${error}`);
+  // Consent to texts is recorded only for the number a code proved.
+  // A mobile typed here and not yet confirmed by text does not get consent.
+  if (pending.primary.kind === 'phone' && pending.smsConsent) {
+    await recordCodeConsent(db, req, pending.primary.phone, '/signin/otp');
+  }
+
+  await finishSignIn(req, res, coach);
+});
+
+coachRouter.get('/signin/link', async (req, res) => {
+  const pending = readPending(req);
+  if (!pending || pending.mode !== 'link' || !pending.linkTarget || !pending.coachId) {
+    res.redirect(303, '/signin');
     return;
   }
-  res.setHeader('Set-Cookie', cookies);
-  res.redirect(303, '/app/schedule');
+  const sent = await hasLiveOtp(getDb(), pending.linkTarget);
+  res.status(200).send(renderLinkForm(pending, {}, undefined, sent));
+});
+
+coachRouter.post('/signin/link', async (req, res) => {
+  const pending = readPending(req);
+  if (!pending || pending.mode !== 'link' || !pending.linkTarget || !pending.coachId) {
+    res.redirect(303, '/signin');
+    return;
+  }
+  const db = getDb();
+  const target = pending.linkTarget;
+  // This code goes to a phone or email on a coach's account, asked for by
+  // a person who has proved only the one they came in with. When the list
+  // does not let that one in, an invite link is what got them this far, so
+  // the code is settled the way their first one was at /signin/otp.
+  const refused = await codeRequestRefusal(db, req, await visitorInvite(req), !isInvited(pending.primary));
+  if (refused) {
+    res.status(refused.status).send(renderLinkForm(pending, {}, refused.error));
+    return;
+  }
+  if (target.kind === 'phone' && (await isOptedOut(db, target.phone))) {
+    res.status(422).send(renderLinkForm(pending, {}, optedOutAtSignIn()));
+    return;
+  }
+  const outcome = await sendCode(db, target, {
+    coachId: pending.coachId,
+    smsConsent: target.kind === 'phone',
+    visitor: true,
+    text:
+      target.kind === 'phone'
+        ? (code) => `Coachatron: your code to link this mobile is ${code}. Expires in 10 minutes.`
+        : undefined,
+  });
+  if (outcome === 'sent') {
+    res.redirect(303, '/signin/link');
+    return;
+  }
+  const err =
+    outcome === 'capped'
+      ? `Too many codes for ${target.kind === 'email' ? 'this email' : 'this number'} today. Try again tomorrow.`
+      : outcome === 'busy'
+        ? target.kind === 'phone'
+          ? TEXTS_BUSY
+          : RELAY_BUSY
+        : SEND_FAILED;
+  const status = outcome === 'failed' ? 502 : 429;
+  res.status(status).send(renderLinkForm(pending, {}, err, false));
+});
+
+coachRouter.post('/signin/link/verify', async (req, res) => {
+  const pending = readPending(req);
+  if (!pending || pending.mode !== 'link' || !pending.linkTarget || !pending.coachId) {
+    res.redirect(303, '/signin');
+    return;
+  }
+  const code = field(req.body, 'code');
+  const db = getDb();
+  const target = pending.linkTarget;
+  if (!(await takeCodeCheck(db, req, target))) {
+    res.status(429).send(renderLinkForm(pending, { code }, TOO_MANY_TRIES, true));
+    return;
+  }
+  const check = await checkOtp(db, target, code);
+  if (!check.ok) {
+    res.status(401).send(renderLinkForm(pending, { code }, CODE_ERRORS[check.reason], true));
+    return;
+  }
+  if (!(await consumeOtp(db, check.id))) {
+    res.status(401).send(renderLinkForm(pending, { code }, CODE_ERRORS.none, true));
+    return;
+  }
+
+  const coach = await findCoachById(db, pending.coachId);
+  if (!coach) {
+    res.setHeader('Set-Cookie', clearSigninFlowCookie());
+    res.redirect(303, '/signin');
+    return;
+  }
+
+  const attach = await attachPrimaryToExisting(db, coach.id, pending);
+  if (attach === 'taken') {
+    res.status(422).send(renderLinkForm(pending, { code }, 'That account already uses this sign-in. Try a different contact.'));
+    return;
+  }
+
+  if (pending.primary.kind === 'phone' && pending.smsConsent) {
+    await recordCodeConsent(db, req, pending.primary.phone, '/signin/otp');
+  }
+
+  const refreshed = await findCoachById(db, coach.id);
+  if (!refreshed) {
+    res.redirect(303, '/signin');
+    return;
+  }
+  await finishSignIn(req, res, refreshed, { linked: true });
 });
 
 // Sign out: ends this browser's session on the server and clears the cookie.
@@ -526,7 +1159,7 @@ function renderPaymentsLinkPage(token: string, coachName: string) {
   return page(
     'Set up payments',
     html`<h1>Set up payments</h1>
-      <p class="muted">Signs you in as ${coachName} and opens payments, so parents can pay you when they book.</p>
+      <p class="muted">Signs you in as ${coachName} and opens payments, so clients can pay you when they book.</p>
       <form method="post" action="/p/${token}">
         <button type="submit">Continue</button>
       </form>`,
@@ -544,7 +1177,7 @@ function paymentsLinkDonePage() {
 
 async function answerUsedPaymentsLink(req: Request, res: Response): Promise<void> {
   if (await signedInCoachId(req)) {
-    res.redirect(303, '/app/money');
+    res.redirect(303, '/app/payments');
     return;
   }
   res.status(410).send(paymentsLinkDonePage());
@@ -570,7 +1203,7 @@ coachRouter.post('/p/:token', async (req, res) => {
   }
   const token = await createCoachSession(db, coachId);
   res.setHeader('Set-Cookie', serializeCookie(SESSION_COOKIE, token, 30 * 24 * 60 * 60));
-  res.redirect(303, '/app/money');
+  res.redirect(303, '/app/payments');
 });
 
 // ---- Screen 4: session types ----
@@ -583,21 +1216,190 @@ type SessionTypeFields = {
   backupPayCents: number | null;
 };
 
-function parseSessionTypeBody(body: Record<string, unknown>): SessionTypeFields | null {
-  const name = field(body, 'name');
-  const durationMin = wholeNumber(field(body, 'duration_min'), LIMITS.durationMin);
-  const capacity = wholeNumber(field(body, 'capacity'), LIMITS.capacity);
-  const priceCents = dollarsToCents(field(body, 'price_dollars'), LIMITS.priceCents);
-  const backupPayRaw = field(body, 'backup_pay_dollars');
-  const backupPayCents = backupPayRaw ? dollarsToCents(backupPayRaw, LIMITS.backupPayCents) : null;
-  if (!name || durationMin === null || capacity === null || priceCents === null || (backupPayRaw && backupPayCents === null)) {
-    return null;
-  }
-  return { name, durationMin, capacity, priceCents, backupPayCents };
+type SessionTypeFormValues = {
+  name?: string;
+  durationMin?: number | string;
+  capacity?: number | string;
+  priceDollars?: number | string;
+  backupPayDollars?: number | string;
+};
+
+type SessionTypeFieldErrors = Partial<
+  Record<'name' | 'duration_min' | 'capacity' | 'price_dollars' | 'backup_pay_dollars' | '_form', string>
+>;
+
+const SESSION_TYPE_NAME_UNIQUE = 'session_type_name_unique';
+
+function uniqueViolation(err: unknown): string | null {
+  if (typeof err !== 'object' || err === null || (err as { code?: unknown }).code !== '23505') return null;
+  const constraint = (err as { constraint?: unknown }).constraint;
+  return typeof constraint === 'string' ? constraint : '';
 }
 
-/** The form's message when a number is missing or out of range. */
-const SESSION_TYPE_RANGES = `Fill in every field: ${LIMITS.durationMin.min}–${LIMITS.durationMin.max} minutes, ${LIMITS.capacity.min}–${LIMITS.capacity.max} athletes, and a price up to ${formatCoachDollars(LIMITS.priceCents.max)}.`;
+function formatTypeSpots(capacity: number): string {
+  return capacity === 1 ? 'one-on-one' : `up to ${capacity} spots`;
+}
+
+function formatTypeLengthLine(duration: number, capacity: number): string {
+  return `${duration} min · ${formatTypeSpots(capacity)}`;
+}
+
+function formatTypePriceLine(priceCents: number, capacity: number): string {
+  const price = formatCoachDollars(priceCents);
+  return capacity === 1 ? `${price} per session` : `${price} per person`;
+}
+
+function formatTypeMeta(duration: number, capacity: number, priceCents: number): string {
+  return `${formatTypeLengthLine(duration, capacity)} · ${formatTypePriceLine(priceCents, capacity)}`;
+}
+
+function renderTypeWeeklyChips(slots: Array<{ weekday: number; time_local: string }>): SafeHtml {
+  if (slots.length === 0) {
+    return html`<p class="muted">No weekly times yet</p>`;
+  }
+  const groups = new Map<string, number[]>();
+  for (const slot of slots) {
+    const days = groups.get(slot.time_local) ?? [];
+    days.push(slot.weekday);
+    groups.set(slot.time_local, days);
+  }
+  const chips = [...groups.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([time, days]) => {
+      const dayStr = [...new Set(days)].sort((x, y) => x - y).map((d) => WEEKDAY_LABELS[d]).join(', ');
+      return html`<li class="weekly-chip weekly-chip-readonly"><span>${dayStr} · ${formatClock(time)}</span></li>`;
+    });
+  return html`<ul class="weekly-chips" aria-label="Weekly times">${chips}</ul>`;
+}
+
+function readSessionTypeBody(
+  body: Record<string, unknown>,
+  opts?: { defaultDurationMin?: number },
+): { fields: SessionTypeFields | null; errors: SessionTypeFieldErrors; values: SessionTypeFormValues } {
+  const errors: SessionTypeFieldErrors = {};
+  const name = field(body, 'name');
+  if (!name) errors.name = 'Give the session a name.';
+
+  const durationRaw = field(body, 'duration_min');
+  let durationMin: number | null = null;
+  if (!durationRaw && opts?.defaultDurationMin != null) {
+    durationMin = opts.defaultDurationMin;
+  } else if (!durationRaw) {
+    errors.duration_min = `Use ${LIMITS.durationMin.min}–${LIMITS.durationMin.max} minutes.`;
+  } else {
+    durationMin = wholeNumber(durationRaw, LIMITS.durationMin);
+    if (durationMin === null) errors.duration_min = `Use ${LIMITS.durationMin.min}–${LIMITS.durationMin.max} minutes.`;
+  }
+
+  const capacityRaw = field(body, 'capacity');
+  const capacity = wholeNumber(capacityRaw, LIMITS.capacity);
+  if (capacity === null) {
+    errors.capacity = `Use ${LIMITS.capacity.min}–${LIMITS.capacity.max} spots. 1 means one-on-one.`;
+  }
+
+  const priceRaw = field(body, 'price_dollars');
+  const priceCents = dollarsToCents(priceRaw, LIMITS.priceCents);
+  if (priceCents === null) {
+    errors.price_dollars = `Enter a price from ${formatCoachDollars(LIMITS.priceCents.min)} to ${formatCoachDollars(LIMITS.priceCents.max)} per person.`;
+  }
+
+  const backupPayRaw = field(body, 'backup_pay_dollars');
+  const backupPayCents = backupPayRaw ? dollarsToCents(backupPayRaw, LIMITS.backupPayCents) : null;
+  if (backupPayRaw && backupPayCents === null) {
+    errors.backup_pay_dollars = `Enter an amount up to ${formatCoachDollars(LIMITS.backupPayCents.max)}.`;
+  }
+
+  const values: SessionTypeFormValues = {
+    name,
+    durationMin: durationMin ?? durationRaw,
+    capacity: capacity ?? capacityRaw,
+    priceDollars: priceRaw,
+    backupPayDollars: backupPayRaw,
+  };
+
+  const fields =
+    name && durationMin !== null && capacity !== null && priceCents !== null && Object.keys(errors).length === 0
+      ? { name, durationMin, capacity, priceCents, backupPayCents }
+      : null;
+
+  return { fields, errors, values };
+}
+
+type SessionTypeRow = {
+  id: number;
+  name: string;
+  duration_min: number;
+  capacity: number;
+  price_cents: number;
+  backup_pay_cents: number | null;
+};
+
+type SessionTypesViewState = {
+  createdId?: number;
+  openCreate?: boolean;
+  create?: { values: SessionTypeFormValues; errors: SessionTypeFieldErrors };
+  openEditId?: number;
+  edit?: { typeId: number; values: SessionTypeFormValues; errors: SessionTypeFieldErrors };
+  deleteBlockedId?: number;
+};
+
+async function loadActiveSessionTypes(db: DbClient, coachId: number): Promise<SessionTypeRow[]> {
+  const types = await db.query<SessionTypeRow>(
+    'select id, name, duration_min, capacity, price_cents, backup_pay_cents from session_type where coach_id = $1 and active = true order by id',
+    [coachId],
+  );
+  return types.rows;
+}
+
+async function loadWeeklySlotsByType(
+  db: DbClient,
+  typeIds: number[],
+): Promise<Map<number, Array<{ weekday: number; time_local: string }>>> {
+  const map = new Map<number, Array<{ weekday: number; time_local: string }>>();
+  if (typeIds.length === 0) return map;
+  const result = await db.query<{ session_type_id: number; weekday: number; time_local: string }>(
+    `select session_type_id, weekday, time_local from weekly_slot
+     where active = true and session_type_id = any($1::int[])
+     order by session_type_id, weekday, time_local`,
+    [typeIds],
+  );
+  for (const row of result.rows) {
+    const list = map.get(row.session_type_id) ?? [];
+    list.push({ weekday: row.weekday, time_local: row.time_local });
+    map.set(row.session_type_id, list);
+  }
+  return map;
+}
+
+async function sessionTypeNameTaken(db: DbClient, coachId: number, name: string, exceptId?: number): Promise<boolean> {
+  const result = await db.query<{ id: number }>(
+    `select id from session_type
+     where coach_id = $1 and active = true and lower(btrim(name)) = lower(btrim($2))
+       and ($3::int is null or id <> $3)
+     limit 1`,
+    [coachId, name, exceptId ?? null],
+  );
+  return result.rows.length > 0;
+}
+
+async function sessionTypeHasFutureBookings(db: DbClient, coachId: number, typeId: number): Promise<boolean> {
+  const result = await db.query<{ exists: boolean }>(
+    `select exists(
+       select 1 from session s
+       join session_type st on st.id = s.session_type_id
+       join booking b on b.session_id = s.id and ${takesSpotSql('b')}
+       where st.id = $1 and st.coach_id = $2
+         and s.status = 'scheduled' and s.starts_at_utc > now()
+     ) as exists`,
+    [typeId, coachId],
+  );
+  return result.rows[0]?.exists ?? false;
+}
+
+function fieldError(errors: SessionTypeFieldErrors | undefined, key: keyof SessionTypeFieldErrors): SafeHtml {
+  const message = errors?.[key];
+  return message ? html`<p class="error setup-field-error">${message}</p>` : raw('');
+}
 
 /** The future session of this type with the most spots taken, when that is
  * more than the new capacity. Sessions given their own capacity (a backup
@@ -627,101 +1429,259 @@ async function sessionAboveCapacity(
 function renderSessionTypeForm(
   action: string,
   submitLabel: string,
-  values?: Partial<SessionTypeFields> & { priceDollars?: number; backupPayDollars?: number },
+  opts: {
+    idPrefix: string;
+    mode: 'create' | 'edit';
+    values?: SessionTypeFormValues & { priceCents?: number; backupPayCents?: number | null };
+    errors?: SessionTypeFieldErrors;
+    cancelHref: string;
+  },
 ) {
-  const priceDollars = values?.priceDollars ?? (values?.priceCents != null ? values.priceCents / 100 : undefined);
+  const { idPrefix, mode, values, errors, cancelHref } = opts;
+  const priceDollars =
+    values?.priceDollars ??
+    (values?.priceCents != null ? values.priceCents / 100 : undefined);
   const backupPayDollars =
-    values?.backupPayDollars ?? (values?.backupPayCents != null ? values.backupPayCents / 100 : undefined);
-  return html`<form method="post" action="${action}">
-    <label for="name">Session name</label>
-    <input id="name" name="name" required placeholder="e.g. Group training" value="${values?.name ?? ''}" />
-    <label for="duration_min">Duration (minutes)</label>
-    <input id="duration_min" name="duration_min" type="number" min="${LIMITS.durationMin.min}" max="${LIMITS.durationMin.max}" required value="${values?.durationMin ?? ''}" />
-    <label for="capacity">Capacity</label>
-    <input id="capacity" name="capacity" type="number" min="${LIMITS.capacity.min}" max="${LIMITS.capacity.max}" required value="${values?.capacity ?? ''}" />
-    <label for="price_dollars">Price (dollars)</label>
-    <input id="price_dollars" name="price_dollars" type="number" min="0.01" max="${LIMITS.priceCents.max / 100}" step="0.01" required value="${priceDollars ?? ''}" />
-    <label for="backup_pay_dollars">Backup coach pays (dollars, optional)</label>
-    <input id="backup_pay_dollars" name="backup_pay_dollars" type="number" min="0" max="${LIMITS.backupPayCents.max / 100}" step="0.01" value="${backupPayDollars ?? ''}" />
-    <button type="submit">${submitLabel}</button>
+    values?.backupPayDollars ??
+    (values?.backupPayCents != null && values.backupPayCents != null ? values.backupPayCents / 100 : undefined);
+  const durationDefault = mode === 'create' && values?.durationMin === undefined ? 60 : values?.durationMin;
+  const formExtras =
+    mode === 'create'
+      ? raw(' onsubmit="const b=this.querySelector(\'button[type=submit]\');if(b){b.disabled=true;b.textContent=\'Saving…\';}"')
+      : raw('');
+  return html`<form method="post" action="${action}"${formExtras}>
+    <label for="${idPrefix}name">Session name</label>
+    <input id="${idPrefix}name" name="name" required placeholder="e.g. Group training" value="${values?.name ?? ''}" />
+    ${fieldError(errors, 'name')}
+    <label for="${idPrefix}duration_min">Duration (minutes)</label>
+    <input id="${idPrefix}duration_min" name="duration_min" type="number" inputmode="numeric" min="${LIMITS.durationMin.min}" max="${LIMITS.durationMin.max}" value="${durationDefault ?? ''}" />
+    ${fieldError(errors, 'duration_min')}
+    <label for="${idPrefix}capacity">Spots</label>
+    <input id="${idPrefix}capacity" name="capacity" type="number" inputmode="numeric" min="${LIMITS.capacity.min}" max="${LIMITS.capacity.max}" required placeholder="e.g. 5" value="${values?.capacity ?? ''}" />
+    <p class="muted">1 means one-on-one.</p>
+    ${fieldError(errors, 'capacity')}
+    <label for="${idPrefix}price_dollars">Price per person (dollars)</label>
+    <input id="${idPrefix}price_dollars" name="price_dollars" type="number" inputmode="decimal" min="${(LIMITS.priceCents.min / 100).toFixed(2)}" max="${LIMITS.priceCents.max / 100}" step="0.01" required value="${priceDollars ?? ''}" />
+    ${fieldError(errors, 'price_dollars')}
+    <details class="type-optional">
+      <summary>Backup coach pay (optional)</summary>
+      <p class="muted">If a session fills and you open a second group, this is what you pay a roster backup coach to run it.</p>
+      <label for="${idPrefix}backup_pay_dollars">Amount (dollars)</label>
+      <input id="${idPrefix}backup_pay_dollars" name="backup_pay_dollars" type="number" inputmode="decimal" min="0" max="${LIMITS.backupPayCents.max / 100}" step="0.01" value="${backupPayDollars ?? ''}" />
+      ${fieldError(errors, 'backup_pay_dollars')}
+    </details>
+  ${errors?._form ? html`<p class="error">${errors._form}</p>` : raw('')}
+    <div class="btn-row">
+      <button type="submit">${submitLabel}</button>
+      <a class="action ghost" href="${cancelHref}">Cancel</a>
+    </div>
   </form>`;
 }
 
-coachRouter.get('/app/session-types', requireAuth, async (_req, res) => {
+async function renderSessionTypesPage(
+  db: DbClient,
+  coachId: number,
+  coach: CoachRow,
+  state: SessionTypesViewState = {},
+): Promise<string> {
+  const types = await loadActiveSessionTypes(db, coachId);
+  const slotsByType = await loadWeeklySlotsByType(
+    db,
+    types.map((t) => t.id),
+  );
+  const created = state.createdId ? types.find((t) => t.id === state.createdId) : undefined;
+  const createdBanner =
+    created
+      ? html`<div class="card">
+          <p><strong>${created.name} added.</strong> Add weekly times so it shows on your schedule.</p>
+          <a class="action" href="/app/session-types/${created.id}/generate-week">Add weekly times</a>
+        </div>`
+      : raw('');
+
+  const typeCards = types.map((t) => {
+    const slots = slotsByType.get(t.id) ?? [];
+    const editing = state.openEditId === t.id && state.edit?.typeId === t.id;
+    const editValues =
+      editing && state.edit
+        ? {
+            ...state.edit.values,
+            priceCents: undefined,
+          }
+        : {
+            name: t.name,
+            durationMin: t.duration_min,
+            capacity: t.capacity,
+            priceCents: t.price_cents,
+            backupPayCents: t.backup_pay_cents,
+          };
+    const editErrors = editing && state.edit ? state.edit.errors : undefined;
+    return html`<div class="card">
+      <strong>${t.name}</strong>
+      <div class="meta"><span>${formatTypeLengthLine(t.duration_min, t.capacity)}</span></div>
+      <div class="meta"><span>${formatTypePriceLine(t.price_cents, t.capacity)}</span></div>
+      ${renderTypeWeeklyChips(slots)}
+      ${t.backup_pay_cents ? html`<div class="meta"><span>Backup coach pays ${formatCoachDollars(t.backup_pay_cents)}</span></div>` : raw('')}
+      ${state.deleteBlockedId === t.id
+        ? html`<p class="error">This type still has upcoming sessions with bookings. Cancel those sessions first, then remove the type.</p>`
+        : raw('')}
+      <div class="btn-row type-card-actions">
+        <details class="type-edit"${editing ? raw(' open') : raw('')}>
+          <summary class="action ghost">Edit details</summary>
+          ${renderSessionTypeForm(`/app/session-types/${t.id}/edit`, 'Save changes', {
+            idPrefix: `edit-${t.id}-`,
+            mode: 'edit',
+            values: editValues,
+            errors: editErrors,
+            cancelHref: '/app/session-types',
+          })}
+          <p class="muted"><a href="/app/session-types/${t.id}/edit#locations">Saved locations</a></p>
+        </details>
+        <a class="action ghost" href="/app/session-types/${t.id}/generate-week">Set weekly times</a>
+      </div>
+      <div class="type-card-footer">
+        <details class="type-delete">
+          <summary class="type-delete-trigger">Delete</summary>
+          <div class="type-delete-confirm">
+            <p class="muted">Delete ${t.name}? Its weekly times and upcoming sessions without bookings will be removed. Sessions that already have bookings are not deleted.</p>
+            <div class="btn-row">
+              <form method="post" action="/app/session-types/${t.id}/delete">
+                <button type="submit" class="danger">Delete</button>
+              </form>
+              <a class="action ghost" href="/app/session-types">Keep it</a>
+            </div>
+          </div>
+        </details>
+      </div>
+    </div>`;
+  });
+
+  const createOpen = state.openCreate ?? false;
+  const createValues = state.create?.values ?? { durationMin: 60 };
+  const createErrors = state.create?.errors;
+
+  return page(
+    'Session types',
+    html`${coachAppHeader(coach, 'types')}
+      <h1>Session types</h1>
+      ${createdBanner}
+      ${typeCards}
+      <details class="type-create"${createOpen ? raw(' open') : raw('')}>
+        <summary>+ New session type</summary>
+        ${renderSessionTypeForm('/app/session-types', 'Create session type', {
+          idPrefix: 'create-',
+          mode: 'create',
+          values: createValues,
+          errors: createErrors,
+          cancelHref: '/app/session-types',
+        })}
+      </details>`,
+  );
+}
+
+async function sendSessionTypesPage(
+  res: Response,
+  coachId: number,
+  status: number,
+  state: SessionTypesViewState = {},
+): Promise<void> {
   const db = getDb();
+  const coach = res.locals.coach as CoachRow;
+  res.status(status).send(await renderSessionTypesPage(db, coachId, coach, state));
+}
+
+function renderAccountPage(coach: CoachRow): string {
+  const emailLine = coach.email.trim()
+    ? html`<p><strong>Email:</strong> ${coach.email}${coach.email_verified ? raw('') : html` <span class="muted">(not confirmed)</span>`}</p>`
+    : html`<p class="muted">No email on this account.</p>`;
+  const phoneLine = coach.phone
+    ? html`<p><strong>Mobile:</strong> ${coach.phone}</p>`
+    : html`<p class="muted">No mobile on this account yet.</p>`;
+  return page(
+    'Account',
+    html`${coachAppHeader(coach, 'schedule')}
+      <h1>Account</h1>
+      <div class="card">
+        <p><strong>Name:</strong> ${coach.name}</p>
+        ${emailLine}
+        ${phoneLine}
+        <p><strong>Time zone:</strong> ${coach.tz}</p>
+      </div>
+      <p class="muted"><a href="/app/schedule">Manage sign-in contacts on Schedule</a></p>
+      <p><a class="action ghost" href="/app/schedule">Back to Schedule</a></p>`,
+  );
+}
+
+coachRouter.get('/app/account', requireAuth, (req, res) => {
+  const coach = res.locals.coach as CoachRow;
+  res.status(200).send(renderAccountPage(coach));
+});
+
+coachRouter.get('/app/session-types', requireAuth, async (_req, res) => {
   const coachId = res.locals.coachId as number;
-  const types = await db.query<{
-    id: number;
-    name: string;
-    duration_min: number;
-    capacity: number;
-    price_cents: number;
-    backup_pay_cents: number | null;
-  }>(
-    'select id, name, duration_min, capacity, price_cents, backup_pay_cents from session_type where coach_id = $1 order by id',
-    [coachId],
-  );
-  res.status(200).send(
-    page(
-      'Session types',
-      html`${coachNav('types')}
-        <h1>Session types</h1>
-        ${types.rows.map(
-          (t) =>
-            html`<div class="card">
-              <strong>${t.name}</strong>
-              <div class="meta">
-                <span>${t.duration_min} min · ${t.capacity} athletes · ${formatCoachDollars(t.price_cents)}</span>
-              </div>
-              ${t.backup_pay_cents ? html`<div class="meta"><span>Backup coach pays ${formatCoachDollars(t.backup_pay_cents)}</span></div>` : raw('')}
-              <div class="btn-row">
-                <a class="action ghost" href="/app/session-types/${t.id}/edit">Edit</a>
-                <a class="action" href="/app/session-types/${t.id}/generate-week">Weekly times ›</a>
-              </div>
-            </div>`,
-        )}
-        ${renderSessionTypeForm('/app/session-types', 'Create session type')}`,
-    ),
-  );
+  const createdRaw = typeof _req.query.created === 'string' ? rowId(_req.query.created) : null;
+  await sendSessionTypesPage(res, coachId, 200, createdRaw ? { createdId: createdRaw } : {});
 });
 
 coachRouter.post('/app/session-types', requireAuth, async (req, res) => {
   const coachId = res.locals.coachId as number;
-  const parsed = parseSessionTypeBody(req.body as Record<string, unknown>);
-  if (!parsed) {
-    res.status(422).send(
-      page(
-        'Session types',
-        html`<h1>Session types</h1>
-          <p class="error">${SESSION_TYPE_RANGES}</p>
-          <a class="action" href="/app/session-types">Back</a>`,
-      ),
-    );
+  const body = req.body as Record<string, unknown>;
+  const read = readSessionTypeBody(body, { defaultDurationMin: 60 });
+  if (!read.fields) {
+    await sendSessionTypesPage(res, coachId, 422, {
+      openCreate: true,
+      create: { values: read.values, errors: read.errors },
+    });
     return;
   }
-
   const db = getDb();
-  await db.query(
-    `insert into session_type (coach_id, name, duration_min, capacity, price_cents, backup_pay_cents, active)
-     values ($1, $2, $3, $4, $5, $6, true)`,
-    [coachId, parsed.name, parsed.durationMin, parsed.capacity, parsed.priceCents, parsed.backupPayCents || null],
-  );
-  res.redirect(303, '/app/session-types');
+  if (await sessionTypeNameTaken(db, coachId, read.fields.name)) {
+    await sendSessionTypesPage(res, coachId, 422, {
+      openCreate: true,
+      create: {
+        values: read.values,
+        errors: { name: 'You already have a session type with this name.' },
+      },
+    });
+    return;
+  }
+  let inserted: { id: number };
+  try {
+    const row = await db.query<{ id: number }>(
+      `insert into session_type (coach_id, name, duration_min, capacity, price_cents, backup_pay_cents, active)
+       values ($1, $2, $3, $4, $5, $6, true)
+       returning id`,
+      [
+        coachId,
+        read.fields.name,
+        read.fields.durationMin,
+        read.fields.capacity,
+        read.fields.priceCents,
+        read.fields.backupPayCents || null,
+      ],
+    );
+    inserted = row.rows[0];
+  } catch (err) {
+    if (uniqueViolation(err) === SESSION_TYPE_NAME_UNIQUE) {
+      await sendSessionTypesPage(res, coachId, 422, {
+        openCreate: true,
+        create: {
+          values: read.values,
+          errors: { name: 'You already have a session type with this name.' },
+        },
+      });
+      return;
+    }
+    throw err;
+  }
+  res.redirect(303, `/app/session-types?created=${inserted.id}`);
 });
 
 coachRouter.get('/app/session-types/:id/edit', requireAuth, async (req, res) => {
   const db = getDb();
   const coachId = res.locals.coachId as number;
   const typeId = Number(req.params.id);
-  const typeRows = await db.query<{
-    id: number;
-    name: string;
-    duration_min: number;
-    capacity: number;
-    price_cents: number;
-    backup_pay_cents: number | null;
-  }>(
-    'select id, name, duration_min, capacity, price_cents, backup_pay_cents from session_type where id = $1 and coach_id = $2',
+  const typeRows = await db.query<SessionTypeRow>(
+    'select id, name, duration_min, capacity, price_cents, backup_pay_cents from session_type where id = $1 and coach_id = $2 and active = true',
     [typeId, coachId],
   );
   if (typeRows.rows.length === 0) {
@@ -731,18 +1691,12 @@ coachRouter.get('/app/session-types/:id/edit', requireAuth, async (req, res) => 
   const t = typeRows.rows[0];
   res.status(200).send(
     page(
-      'Edit session type',
-      html`${coachNav('types')}
-        <h1>Edit session type</h1>
-        ${renderSessionTypeForm(`/app/session-types/${typeId}/edit`, 'Save changes', {
-          name: t.name,
-          durationMin: t.duration_min,
-          capacity: t.capacity,
-          priceCents: t.price_cents,
-          backupPayCents: t.backup_pay_cents,
-        })}
-        ${await typeLocationsSection(db, typeId, req.query)}
-        <a class="action ghost" href="/app/session-types">Back</a>`,
+      'Locations',
+      html`${coachAppHeader(res.locals.coach as CoachRow, 'types')}
+        <h1>${t.name}</h1>
+        <p class="muted">${formatTypeMeta(t.duration_min, t.capacity, t.price_cents)}</p>
+        <p class="muted"><a href="/app/session-types">Back to session types</a></p>
+        ${await typeLocationsSection(db, typeId, req.query)}`,
     ),
   );
 });
@@ -750,50 +1704,96 @@ coachRouter.get('/app/session-types/:id/edit', requireAuth, async (req, res) => 
 coachRouter.post('/app/session-types/:id/edit', requireAuth, async (req, res) => {
   const coachId = res.locals.coachId as number;
   const typeId = Number(req.params.id);
-  const parsed = parseSessionTypeBody(req.body as Record<string, unknown>);
-  if (!parsed) {
-    res.status(422).send(
-      page(
-        'Edit session type',
-        html`<h1>Edit session type</h1>
-          <p class="error">${SESSION_TYPE_RANGES}</p>
-          <a class="action" href="/app/session-types/${typeId}/edit">Back</a>`,
-      ),
-    );
+  const body = req.body as Record<string, unknown>;
+  const read = readSessionTypeBody(body);
+  if (!read.fields) {
+    await sendSessionTypesPage(res, coachId, 422, {
+      openEditId: typeId,
+      edit: { typeId, values: read.values, errors: read.errors },
+    });
     return;
   }
   const db = getDb();
-  const crowded = await sessionAboveCapacity(db, coachId, typeId, parsed.capacity);
-  if (crowded) {
-    res.status(422).send(
-      page(
-        'Edit session type',
-        html`<h1>Edit session type</h1>
-          <p class="error">${formatLocal(crowded.starts_at_utc, crowded.tz)} already has ${crowded.taken} booked. Set the capacity to at least ${crowded.taken}, or cancel that session first.</p>
-          <a class="action" href="/app/session-types/${typeId}/edit">Back</a>`,
-      ),
-    );
+  if (await sessionTypeNameTaken(db, coachId, read.fields.name, typeId)) {
+    await sendSessionTypesPage(res, coachId, 422, {
+      openEditId: typeId,
+      edit: {
+        typeId,
+        values: read.values,
+        errors: { name: 'You already have a session type with this name.' },
+      },
+    });
     return;
   }
-  const updated = await db.query<{ id: number }>(
-    `update session_type
-     set name = $1, duration_min = $2, capacity = $3, price_cents = $4, backup_pay_cents = $5
-     where id = $6 and coach_id = $7
-     returning id`,
-    [
-      parsed.name,
-      parsed.durationMin,
-      parsed.capacity,
-      parsed.priceCents,
-      parsed.backupPayCents || null,
-      typeId,
-      coachId,
-    ],
+  const crowded = await sessionAboveCapacity(db, coachId, typeId, read.fields.capacity);
+  if (crowded) {
+    await sendSessionTypesPage(res, coachId, 422, {
+      openEditId: typeId,
+      edit: {
+        typeId,
+        values: read.values,
+        errors: {
+          capacity: `${formatLocal(crowded.starts_at_utc, crowded.tz)} already has ${crowded.taken} booked. Set spots to at least ${crowded.taken}, or cancel that session first.`,
+        },
+      },
+    });
+    return;
+  }
+  try {
+    const updated = await db.query<{ id: number }>(
+      `update session_type
+       set name = $1, duration_min = $2, capacity = $3, price_cents = $4, backup_pay_cents = $5
+       where id = $6 and coach_id = $7 and active = true
+       returning id`,
+      [
+        read.fields.name,
+        read.fields.durationMin,
+        read.fields.capacity,
+        read.fields.priceCents,
+        read.fields.backupPayCents || null,
+        typeId,
+        coachId,
+      ],
+    );
+    if (updated.rows.length === 0) {
+      res.status(404).send(page('Not found', html`<h1>Not found</h1>`));
+      return;
+    }
+  } catch (err) {
+    if (uniqueViolation(err) === SESSION_TYPE_NAME_UNIQUE) {
+      await sendSessionTypesPage(res, coachId, 422, {
+        openEditId: typeId,
+        edit: {
+          typeId,
+          values: read.values,
+          errors: { name: 'You already have a session type with this name.' },
+        },
+      });
+      return;
+    }
+    throw err;
+  }
+  res.redirect(303, '/app/session-types');
+});
+
+coachRouter.post('/app/session-types/:id/delete', requireAuth, async (req, res) => {
+  const coachId = res.locals.coachId as number;
+  const typeId = Number(req.params.id);
+  const db = getDb();
+  const owned = await db.query<{ id: number }>(
+    'select id from session_type where id = $1 and coach_id = $2 and active = true',
+    [typeId, coachId],
   );
-  if (updated.rows.length === 0) {
+  if (owned.rows.length === 0) {
     res.status(404).send(page('Not found', html`<h1>Not found</h1>`));
     return;
   }
+  if (await sessionTypeHasFutureBookings(db, coachId, typeId)) {
+    await sendSessionTypesPage(res, coachId, 422, { deleteBlockedId: typeId });
+    return;
+  }
+  await clearTypeSchedule(db, typeId, new Date());
+  await db.query('update session_type set active = false where id = $1 and coach_id = $2', [typeId, coachId]);
   res.redirect(303, '/app/session-types');
 });
 
@@ -816,46 +1816,200 @@ coachRouter.get('/app/session-types/:id/generate-week', requireAuth, async (req,
     return;
   }
   const kept = typeof req.query.kept === 'string' ? Number(req.query.kept) : 0;
-  res.status(200).send(renderWeeklyTimes(typeRows.rows[0], await listWeeklySlots(db, typeId), kept, undefined, await weeklyPlaceFields(db, typeId)));
+  const addedLabels =
+    typeof req.query.labels === 'string'
+      ? req.query.labels
+          .split(';')
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : [];
+  const coach = res.locals.coach as CoachRow;
+  res.status(200).send(
+    renderWeeklyTimes(
+      coach,
+      typeRows.rows[0],
+      await listWeeklySlots(db, typeId),
+      kept,
+      addedLabels,
+      undefined,
+      await weeklyPlaceFields(db, typeId),
+    ),
+  );
 });
 
+const WEEKLY_TIMES_ADD_SCRIPT = raw(`<script>(function(){
+var form=document.getElementById('weekly-times-form');
+if(!form)return;
+var btn=form.querySelector('button[type=submit]');
+function dayFlag(i){
+var id='weekday-day-flag-'+i;
+var el=form.querySelector('#'+id);
+if(!el){
+el=document.createElement('input');
+el.type='hidden';
+el.className='weekday-day-flag';
+el.id=id;
+el.value='1';
+form.appendChild(el);
+}
+return el;
+}
+function dayActive(i){
+var day=form.querySelector('input[name="day_'+i+'"]:not([disabled])');
+if(day&&day.checked)return true;
+var box=form.querySelector('.weekday-times[data-day="'+i+'"]');
+if(!box||box.getAttribute('data-has-saved')!=='1')return false;
+var times=box.querySelectorAll('input[type="time"]');
+for(var t=0;t<times.length;t+=1){if(times[t].value)return true;}
+return false;
+}
+function countNew(){
+var n=0;
+for(var i=0;i<7;i+=1){
+if(!dayActive(i))continue;
+var box=form.querySelector('.weekday-times[data-day="'+i+'"]');
+if(!box)continue;
+var flag=box.getAttribute('data-has-saved')==='1'?dayFlag(i):null;
+if(flag)flag.name='day_'+i;
+else flag=null;
+var seen={};
+var times=box.querySelectorAll('input[type="time"][name^="time_'+i+'"]');
+for(var j=0;j<times.length;j+=1){
+var tm=times[j];
+if(!tm.value||seen[tm.value])continue;
+seen[tm.value]=1;n+=1;
+}
+if(flag&&n<1)flag.removeAttribute('name');
+}
+return n;
+}
+function sync(){
+var n=countNew();
+if(!btn)return;
+if(n<1){btn.disabled=true;btn.textContent='Tick a day to add times';}
+else{btn.disabled=false;btn.textContent='Add times';}
+}
+form.addEventListener('change',sync);
+form.addEventListener('input',sync);
+form.addEventListener('click',sync);
+sync();
+})();</script>`);
+
+function weeklyAddedConfirmation(labels: string[]): string {
+  if (labels.length === 0) return '';
+  if (labels.length === 1) return `Added ${labels[0]}.`;
+  return `Added ${labels.join(', ')}.`;
+}
+
 function renderWeeklyTimes(
+  coach: CoachRow,
   type: { id: number; name: string; duration_min: number; capacity: number; price_cents: number },
   slots: Array<{ id: number; weekday: number; time_local: string; location_text: string | null }>,
   kept: number,
+  addedLabels: string[] = [],
   error?: string,
   where: SafeHtml = raw(''),
 ) {
-  const typeLine = `${type.name} · ${type.duration_min} min · ${type.capacity} athletes · ${formatCoachDollars(type.price_cents)}`;
+  const slotsByWeekday = new Map<number, typeof slots>();
+  for (const slot of slots) {
+    const onDay = slotsByWeekday.get(slot.weekday) ?? [];
+    onDay.push(slot);
+    slotsByWeekday.set(slot.weekday, onDay);
+  }
+  const addedNote = weeklyAddedConfirmation(addedLabels);
   return page(
     'Weekly times',
-    html`${coachNav('types')}
+    html`${coachAppHeader(coach, 'types')}
+      <a class="screen-back" href="/app/session-types">‹ Session types</a>
       <h1>Weekly times</h1>
-      <p class="muted">${typeLine}. Sessions stay on your calendar 8 weeks ahead.</p>
+      <p class="weekly-type-name"><strong>${type.name}</strong></p>
+      <p class="muted">${formatTypeMeta(type.duration_min, type.capacity, type.price_cents)}</p>
+      <p class="muted weekly-policy-note">Sessions are created 8 weeks ahead and kept up to date. Existing bookings are never changed.</p>
+      ${addedNote
+        ? html`<div class="card weekly-added-note"><p><strong>${addedNote}</strong></p></div>`
+        : raw('')}
       ${kept > 0
         ? html`<p class="muted">${kept} upcoming ${kept === 1 ? 'session has' : 'sessions have'} bookings and stayed. Cancel ${kept === 1 ? 'it' : 'them'} from the schedule if you need to.</p>`
         : raw('')}
-      ${slots.map(
-        (slot) => html`<div class="card">
-          <div class="row">
-            <span>${WEEKDAY_LABELS[slot.weekday]} ${formatClock(slot.time_local)}${slot.location_text ? ` · ${slot.location_text}` : ''}</span>
-            <form method="post" action="/app/session-types/${type.id}/slots/${slot.id}/remove">
-              <button type="submit" class="ghost">Remove</button>
-            </form>
-          </div>
-        </div>`,
-      )}
-      <form method="post" action="/app/session-types/${type.id}/generate-week">
-        ${WEEKDAY_LABELS.map(
-          (label, i) =>
-            html`<label><input type="checkbox" name="day_${i}" value="1" /> ${label}
-              <input type="time" name="time_${i}" aria-label="${label} start time" /></label>`,
-        )}
+      ${slots.length > 0
+        ? html`<ul class="weekly-chips" aria-label="Current weekly times">
+            ${slots.map(
+              (slot) => html`<li class="weekly-chip">
+                <span>${slotLabel(slot)}${slot.location_text ? ` · ${slot.location_text}` : ''}</span>
+                <a href="/app/session-types/${type.id}/slots/${slot.id}/remove" aria-label="Remove ${slotLabel(slot)}">×</a>
+              </li>`,
+            )}
+          </ul>`
+        : raw('')}
+      <form id="weekly-times-form" method="post" action="/app/session-types/${type.id}/generate-week">
+        <p class="muted">Tick each day you run it, then pick its start time.</p>
+        ${WEEKDAY_LABELS.map((label, i) => {
+          const existing = slotsByWeekday.get(i) ?? [];
+          const hasSaved = existing.length > 0;
+          return html`<div class="weekday-row${hasSaved ? ' weekday-row--has-saved' : ''}">
+              ${hasSaved
+                ? html`<input type="checkbox" checked disabled class="weekday-existing-check" id="weekday-${type.id}-${i}" aria-label="${label} (already saved)" />`
+                : html`<input type="checkbox" name="day_${i}" value="1" id="weekday-${type.id}-${i}" />`}
+              <label class="weekday-name" for="weekday-${type.id}-${i}">${label}</label>
+              <div class="weekday-times" data-day="${i}" data-label="${label}"${hasSaved ? raw(' data-has-saved="1"') : raw('')}>
+                ${hasSaved
+                  ? existing.map(
+                      (slot) =>
+                        html`<div class="weekday-time weekday-time--saved"><span class="weekday-saved-time">${formatClock(slot.time_local)}</span></div>`,
+                    )
+                  : html`<div class="weekday-time"><input type="time" name="time_${i}" aria-label="${label} start time" /></div>`}
+                <button type="button" class="ghost weekday-add"${hasSaved ? raw('') : raw(' hidden')}>+ Add another time</button>
+              </div>
+            </div>`;
+        })}
         ${where}
-        <button type="submit">Add weekly times</button>
+        <button type="submit" disabled>Tick a day to add times</button>
       </form>
-      ${error ? html`<p class="error">${error}</p>` : raw('')}`,
+      ${error ? html`<p class="error">${error}</p>` : raw('')}
+      ${WEEKLY_TIMES_SCRIPT}
+      ${WEEKLY_TIMES_ADD_SCRIPT}`,
   );
+}
+
+function slotLabel(slot: { weekday: number; time_local: string }): string {
+  return `${WEEKDAY_LABELS[slot.weekday]} ${formatClock(slot.time_local)}`;
+}
+
+// "+ Add another time" needs script; without it each day still takes one time.
+const WEEKLY_TIMES_SCRIPT = raw(`<script>
+document.querySelectorAll('.weekday-times').forEach(function (box) {
+  var day = box.getAttribute('data-day'), label = box.getAttribute('data-label'), n = 0;
+  var add = box.querySelector('.weekday-add');
+  add.hidden = false;
+  add.addEventListener('click', function () {
+    n += 1;
+    var row = document.createElement('div');
+    row.className = 'weekday-time';
+    var input = document.createElement('input');
+    input.type = 'time';
+    input.name = 'time_' + day + '_' + n;
+    input.setAttribute('aria-label', label + ' another start time');
+    var remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'ghost weekday-remove';
+    remove.textContent = 'Remove';
+    remove.addEventListener('click', function () { row.remove(); });
+    row.appendChild(input);
+    row.appendChild(remove);
+    box.insertBefore(row, add);
+    input.focus();
+  });
+});
+</script>`);
+
+/** A ticked day's times: time_N, then any extra time_N_M the page added. */
+function dayTimes(body: Record<string, unknown>, weekday: number): string[] {
+  const extra = Object.keys(body)
+    .map((key) => new RegExp(`^time_${weekday}_(\\d{1,3})$`).exec(key))
+    .filter((m): m is RegExpExecArray => m !== null)
+    .sort((a, b) => Number(a[1]) - Number(b[1]))
+    .map((m) => field(body, m[0]));
+  return [field(body, `time_${weekday}`), ...extra].filter((t) => t !== '');
 }
 
 coachRouter.post('/app/session-types/:id/generate-week', requireAuth, async (req, res) => {
@@ -885,22 +2039,26 @@ coachRouter.post('/app/session-types/:id/generate-week', requireAuth, async (req
   const locationText = place.ok ? place.text : null;
   const current = await listWeeklySlots(db, typeId);
   const where = await weeklyPlaceFields(db, typeId);
-  const refuse = (message: string) => res.status(422).send(renderWeeklyTimes(typeRows.rows[0], current, 0, message, where));
+  const coach = res.locals.coach as CoachRow;
+  const refuse = (message: string) =>
+    res.status(422).send(renderWeeklyTimes(coach, typeRows.rows[0], current, 0, [], message, where));
   if (!place.ok) {
     refuse(place.error);
     return;
   }
   const slots: WeeklySlot[] = [];
   for (let i = 0; i < 7; i += 1) {
-    const checked = field(body, `day_${i}`) === '1';
-    const raw = field(body, `time_${i}`);
-    if (!checked || !raw) continue;
-    const timeLocal = clockTime(raw);
-    if (!timeLocal) {
-      refuse(`${WEEKDAY_LABELS[i]}: use a time from 00:00 to 23:59.`);
-      return;
+    if (field(body, `day_${i}`) !== '1') continue;
+    for (const raw of dayTimes(body, i)) {
+      const timeLocal = clockTime(raw);
+      if (!timeLocal) {
+        refuse(`${WEEKDAY_LABELS[i]}: use a time from 00:00 to 23:59.`);
+        return;
+      }
+      if (!slots.some((s) => s.weekday === i && s.timeLocal === timeLocal)) {
+        slots.push({ weekday: i, timeLocal, locationText, locationId: place.locationId });
+      }
     }
-    slots.push({ weekday: i, timeLocal, locationText, locationId: place.locationId });
   }
 
   if (slots.length === 0) {
@@ -922,12 +2080,52 @@ coachRouter.post('/app/session-types/:id/generate-week', requireAuth, async (req
     refuse(`${which} ${are}, so nothing was added.`);
     return;
   }
+  const repeats = current.filter((c) => slots.some((s) => s.weekday === c.weekday && s.timeLocal === c.time_local));
+  if (repeats.length > 0) {
+    const which = repeats.map(slotLabel).join(', ');
+    refuse(`${which} ${repeats.length === 1 ? 'is already a weekly time' : 'are already weekly times'}, so nothing was added.`);
+    return;
+  }
 
-  const saved = await createWeeklySlots(db, typeId, tz, slots, new Date());
-  const coach = await findCoachById(db, coachId);
+  await createWeeklySlots(db, typeId, tz, slots, new Date());
   if (coach) await notePublished(db, coach);
-  // A new place the type had no room to save is explained on this screen.
-  res.redirect(303, keptOwnPlace(saved) ? `/app/session-types/${typeId}/generate-week` : '/app/schedule');
+  const labels = slots.map((s) => slotLabel({ weekday: s.weekday, time_local: s.timeLocal }));
+  const qs = new URLSearchParams({ added: String(slots.length), labels: labels.join('; ') });
+  res.redirect(303, `/app/session-types/${typeId}/generate-week?${qs.toString()}`);
+});
+
+coachRouter.get('/app/session-types/:id/slots/:slotId/remove', requireAuth, async (req, res) => {
+  const db = getDb();
+  const coachId = res.locals.coachId as number;
+  const typeId = Number(req.params.id);
+  const slotId = Number(req.params.slotId);
+  const found = await db.query<{ weekday: number; time_local: string; location_text: string | null; name: string }>(
+    `select ws.weekday, ws.time_local, ws.location_text, st.name
+     from weekly_slot ws
+     join session_type st on st.id = ws.session_type_id
+     where ws.id = $1 and ws.session_type_id = $2 and st.coach_id = $3 and ws.active = true`,
+    [slotId, typeId, coachId],
+  );
+  if (found.rows.length === 0) {
+    res.status(404).send(page('Not found', html`<h1>Not found</h1>`));
+    return;
+  }
+  const slot = found.rows[0];
+  res.status(200).send(
+    page(
+      'Remove weekly time',
+      html`${coachAppHeader(res.locals.coach as CoachRow, 'types')}
+        <h1>Remove weekly time?</h1>
+        <p>Stop running ${slot.name} on <strong>${slotLabel(slot)}${slot.location_text ? ` at ${slot.location_text}` : ''}</strong>?</p>
+        <p class="muted">Upcoming sessions at this time with nobody booked are cancelled. Sessions that already have bookings stay on your schedule, and nobody is texted. Cancel those one at a time from the schedule if you need to.</p>
+        <form method="post" action="/app/session-types/${typeId}/slots/${slotId}/remove">
+          <div class="btn-row">
+            <button type="submit">Remove weekly time</button>
+            <a class="action ghost" href="/app/session-types/${typeId}/generate-week">Keep it</a>
+          </div>
+        </form>`,
+    ),
+  );
 });
 
 coachRouter.post('/app/session-types/:id/slots/:slotId/remove', requireAuth, async (req, res) => {
@@ -952,7 +2150,7 @@ mountLocationRoutes(coachRouter, requireAuth);
 // screen: a coach with nothing on the calendar sees "Tell me your week".
 
 const SETUP_NOTICES: Record<string, string> = {
-  read: "I couldn't read that. Try again, or set up with a form instead.",
+  read: "I couldn't read that. Fix or add detail in the box below and tap Set it up again, or set up with a form instead.",
   cap: "That's all the reading I can do today. Set up with a form instead for now.",
   stale: 'That setup already went live or was cleared.',
 };
@@ -960,6 +2158,9 @@ const SETUP_NOTICES: Record<string, string> = {
 // Every time says am or pm: a bare hour is read as pm (src/domain/setup.ts).
 const SETUP_EXAMPLE =
   'Keeper group Tuesdays and Thursdays at 6pm at Field 3, an hour, 8 kids, $35. Backup coach gets $80. Privates Saturday at 9am, 10am and 11am, 45 minutes, $70. 10-pack for $300.';
+
+const SETUP_DISCARD_CONFIRM =
+  "return confirm('Start over clears this draft. Your published schedule stays. Continue?')";
 
 function renderSetupScreen(
   coach: CoachRow,
@@ -970,15 +2171,17 @@ function renderSetupScreen(
 ) {
   const questions = draft?.questions ?? [];
   const ready = draft !== null && questions.length === 0;
-  const label = !draft ? 'Tell me your week' : questions.length > 0 ? questions[0] : 'Change anything? Just say it.';
+  const label = !draft ? 'Describe your week' : questions.length > 0 ? questions[0] : 'Change anything? Just say it.';
   const submit = !draft ? 'Set it up' : questions.length > 0 ? 'Answer' : 'Update';
   return page(
-    'Set up',
-    html`${coachNav('schedule')}
-      <h1>${draft ? "Here's your week" : 'Tell me your week'}</h1>
-      ${notice ? html`<p class="error">${notice}</p>` : raw('')}
+    'Edit schedule',
+    html`${coachAppHeader(coach, 'schedule')}
+      <h1>Edit schedule</h1>
+      ${hasSchedule
+        ? html`<p class="muted">Set it up adds to your current schedule. Tap Publish when the preview looks right.</p>`
+        : raw('')}
       ${draft
-        ? renderSetupPreview(draft.plan, coach)
+        ? renderSetupPreview(draft.plan, coach, new Date(), draft.warnings)
         : html`<p class="muted">Tap the mic on your keyboard and talk. Say what you coach, how long, how many athletes, the price, and your days and times.</p>`}
       ${questions.length > 0
         ? html`<ul class="setup-questions">${questions.map((q) => html`<li>${q}</li>`)}</ul>`
@@ -989,20 +2192,21 @@ function renderSetupScreen(
             <button type="submit">Publish</button>
           </form>`
         : raw('')}
-      <form method="post" action="/app/setup">
+      <form id="setup-form" method="post" action="/app/setup">
         <label for="setup-text">${label}</label>
         <textarea id="setup-text" name="text" rows="6" required placeholder="${SETUP_EXAMPLE}">${startText}</textarea>
+        ${notice ? html`<p class="error setup-field-error">${notice}</p>` : raw('')}
         <button type="submit"${ready ? raw(' class="ghost"') : raw('')}>${submit}</button>
       </form>
       ${draft
-        ? html`<form method="post" action="/app/setup/discard">
+        ? html`<form method="post" action="/app/setup/discard"${hasSchedule ? raw(` onsubmit="${SETUP_DISCARD_CONFIRM}"`) : raw('')}>
             <input type="hidden" name="id" value="${draft.id}" />
             <button type="submit" class="ghost">Start over</button>
           </form>`
         : raw('')}
       <p class="muted">
         ${hasSchedule
-          ? html`<a href="/app/schedule">Back to the schedule</a>`
+          ? html`<a href="/app/schedule">Back to the schedule</a> · <a href="/app/session-types">Set up with a form instead</a>`
           : html`Rather use forms? <a href="/app/session-types">Set up with a form instead</a>.`}
       </p>`,
   );
@@ -1020,38 +2224,170 @@ const COPY_LINK_SCRIPT =
 /** The words for each payments step, the same on Schedule and Money. */
 const CONNECT_PAYMENTS = 'Connect payments';
 const FINISH_CONNECTING_PAYMENTS = 'Finish connecting payments';
-const TEST_ONLY_PAYMENTS = 'This payment account takes test payments only, so parents cannot book paid sessions yet.';
+const TEST_ONLY_PAYMENTS = 'This payment account takes test payments only, so clients cannot book paid sessions yet.';
+const PAYMENTS_SCREEN = '/app/payments';
 
-/** Schedule's line and link for a coach who cannot take payments yet. */
-function paymentsStepCard(step: PaymentsStep) {
+/** Top-of-schedule notice when parents cannot pay yet. */
+function renderPaymentsBanner(step: PaymentsStep) {
   if (step === 'test-only') {
-    return html`<p class="muted">${TEST_ONLY_PAYMENTS}</p>
-      <a class="action" href="/app/money">See payments</a>`;
+    return html`<div class="payments-banner" role="status">
+      <p><strong>Clients can't book yet</strong></p>
+      <p class="muted">${TEST_ONLY_PAYMENTS}</p>
+      <a class="action" href="${PAYMENTS_SCREEN}">See payments</a>
+    </div>`;
   }
-  return html`<p class="muted">Parents can't book until payments are set up.</p>
-    <a class="action" href="/app/money">${step === 'finish' ? FINISH_CONNECTING_PAYMENTS : CONNECT_PAYMENTS}</a>`;
+  return html`<div class="payments-banner" role="status">
+    <p><strong>Clients can't book yet</strong></p>
+    <p class="muted">Finish connecting payments to open your booking page.</p>
+    <a class="action" href="${PAYMENTS_SCREEN}">${step === 'finish' ? FINISH_CONNECTING_PAYMENTS : CONNECT_PAYMENTS}</a>
+  </div>`;
 }
+
+type PageLinkOpts = {
+  main: 'share' | PaymentsStep | 'none';
+  justPublished?: boolean;
+  layout?: 'card' | 'compact';
+  sharingOpen?: boolean;
+  paymentsInCard?: boolean;
+};
 
 /** The coach's page link, always in view on Schedule and Money: one box to
  * select or copy, and a way to text it. On Schedule the main action is
  * sharing it, or, until payments work, the next payments step. Money has
  * its own. */
-function renderPageLinkCard(coach: CoachRow, opts: { main: 'share' | PaymentsStep | 'none'; justPublished?: boolean }) {
+function renderPublicPageEditCard(coach: CoachRow, error?: string): SafeHtml {
+  return html`<details class="public-page-edit" id="public-page"${error ? raw(' open') : raw('')}>
+    <summary>Edit page description</summary>
+    <p class="muted">Parents see this on ${coachPageUrl(coach.handle).replace(/^https?:\/\//, '')}.</p>
+    <form method="post" action="/app/schedule/public-page">
+      <label for="public_bio">What you teach and who it is for</label>
+      <textarea id="public_bio" name="public_bio" maxlength="${PUBLIC_PAGE_LIMITS.bioChars}" rows="3">${coach.public_bio ?? ''}</textarea>
+      <label for="sessions_place">Where sessions happen (online or a place)</label>
+      <input id="sessions_place" name="sessions_place" maxlength="${PUBLIC_PAGE_LIMITS.placeChars}" value="${coach.sessions_place ?? ''}" />
+      <button type="submit">Save</button>
+    </form>
+    ${error ? html`<p class="error">${error}</p>` : raw('')}
+  </details>`;
+}
+
+function renderPageLinkCard(coach: CoachRow, opts: PageLinkOpts) {
+  const sharingOpen = opts.sharingOpen ?? true;
   const link = coachPageUrl(coach.handle);
+  const linkLabel = link.replace(/^https?:\/\//, '');
   const share = `sms:?&body=${encodeURIComponent(`Book with me: ${link}`)}`;
+  const copyBtn = sharingOpen
+    ? html`<button type="button" class="ghost" onclick="${COPY_LINK_SCRIPT}">Copy link</button>`
+    : html`<button type="button" class="ghost" disabled>Copy link</button>`;
+  const shareCtrl = sharingOpen
+    ? html`<a class="action ghost" href="${share}">Share</a>`
+    : html`<span class="action ghost" aria-disabled="true">Share</span>`;
+  const shareNote = !sharingOpen
+    ? html`<p class="muted page-link-share-note">${
+        opts.main === 'test-only' ? TEST_ONLY_PAYMENTS : 'Available once payments are connected.'
+      }</p>`
+    : raw('');
   return html`<div class="card page-link">
-    ${opts.justPublished
-      ? html`<p><strong>You're live.</strong> Parents book at ${link.replace(/^https?:\/\//, '')}</p>`
-      : raw('')}
-    <label for="page-link">Your page</label>
-    <input id="page-link" type="text" readonly value="${link}" onfocus="this.select()" />
+    ${opts.justPublished ? html`<p><strong>You're live.</strong> Clients book at ${linkLabel}</p>` : raw('')}
+    <h2 class="schedule-card-title">Your booking page</h2>
+    <p class="page-link-url">${linkLabel}</p>
+    <input id="page-link" class="page-link-copy-src" type="text" readonly value="${link}" tabindex="-1" aria-hidden="true" />
     <div class="btn-row">
-      <button type="button" class="ghost" onclick="${COPY_LINK_SCRIPT}">Copy link</button>
-      <a class="action${opts.main === 'share' ? '' : ' ghost'}" href="${share}">Share your link</a>
+      ${copyBtn}
+      ${shareCtrl}
     </div>
-    ${opts.main === 'share' || opts.main === 'none' ? raw('') : paymentsStepCard(opts.main)}
+    ${shareNote}
   </div>`;
 }
+
+type ScheduleSessionRow = {
+  id: number;
+  starts_at_utc: string;
+  tz: string;
+  name: string;
+  capacity: number;
+  price_cents: number;
+  duration_min: number;
+  booked: string;
+  holding: string;
+};
+
+function renderScheduleSession(s: ScheduleSessionRow): SafeHtml {
+  const booked = Number(s.booked);
+  const holding = Number(s.holding);
+  return html`<a class="card session-card" href="/app/sessions/${s.id}">
+    <div class="session-card-row">
+      <div class="session-card-main">
+        <span class="session-when">${formatTimeRange(s.starts_at_utc, s.duration_min, s.tz)}</span>
+        <strong>${s.name}</strong>
+        <p class="session-price">${schedulePriceLabel(s.price_cents, s.capacity)}</p>
+      </div>
+      <div class="session-card-aside">
+        <span class="spots-pill">${spotsBookedLabel(booked, s.capacity, holding)}</span>
+        <span class="session-chevron" aria-hidden="true">›</span>
+      </div>
+    </div>
+  </a>`;
+}
+
+function renderScheduleSessions(rows: ScheduleSessionRow[]): SafeHtml {
+  if (rows.length === 0) {
+    return html`<p class="muted">No sessions this week.</p>`;
+  }
+  const groups = new Map<string, ScheduleSessionRow[]>();
+  for (const s of rows) {
+    const key = formatDayHeading(s.starts_at_utc, s.tz);
+    const list = groups.get(key) ?? [];
+    list.push(s);
+    groups.set(key, list);
+  }
+  return html`${[...groups.entries()].map(
+    ([day, items]) => html`<h2 class="schedule-day-heading">${day}</h2>${items.map((s) => renderScheduleSession(s))}`,
+  )}`;
+}
+
+function renderScheduleEditPanel(): SafeHtml {
+  return html`<div class="schedule-edit-wrap">
+    <details class="schedule-edit">
+      <summary class="action ghost">Edit schedule</summary>
+      <div class="schedule-edit-panel">
+        <form method="post" action="/app/schedule/ask" onsubmit="this.querySelector('button[type=submit]').disabled=true;this.querySelector('button[type=submit]').textContent='Working…';">
+          <label for="ask">Quick change</label>
+          <input id="ask" name="text" type="text" placeholder="Cancel tomorrow, or add Saturday 9am" />
+          <button type="submit">Send</button>
+        </form>
+        <p class="muted"><a href="/app/schedule?setup=1">Describe a whole new week</a></p>
+      </div>
+    </details>
+  </div>`;
+}
+
+coachRouter.post('/app/schedule/public-page', requireAuth, async (req, res) => {
+  const db = getDb();
+  const coachId = res.locals.coachId as number;
+  const coach = await findCoachById(db, coachId);
+  if (!coach) {
+    res.redirect(303, '/signin');
+    return;
+  }
+  const bioRaw = typeof req.body.public_bio === 'string' ? req.body.public_bio.trim() : '';
+  const placeRaw = typeof req.body.sessions_place === 'string' ? req.body.sessions_place.trim() : '';
+  if (bioRaw.length > PUBLIC_PAGE_LIMITS.bioChars || placeRaw.length > PUBLIC_PAGE_LIMITS.placeChars) {
+    res.status(422).send(
+      page(
+        'Schedule',
+        html`${coachAppHeader(coach, 'schedule')}
+          <h1>Coming up</h1>
+          ${renderPublicPageEditCard(coach, 'Keep the description shorter.')}`,
+      ),
+    );
+    return;
+  }
+  await updateCoachPublicPage(db, coachId, {
+    publicBio: bioRaw === '' ? null : bioRaw,
+    sessionsPlace: placeRaw === '' ? null : placeRaw,
+  });
+  res.redirect(303, '/app/schedule');
+});
 
 coachRouter.get('/app/schedule', requireAuth, async (req, res) => {
   const db = getDb();
@@ -1066,52 +2402,51 @@ coachRouter.get('/app/schedule', requireAuth, async (req, res) => {
     const code = typeof req.query.e === 'string' ? req.query.e : '';
     const notice = Object.hasOwn(SETUP_NOTICES, code) ? SETUP_NOTICES[code] : null;
     const draft = await getOpenDraft(db, coachId, new Date());
-    const startText = draft ? '' : readStartText(req.headers.cookie);
+    const startText = draft && !notice ? '' : readStartText(req.headers.cookie);
     res.status(200).send(renderSetupScreen(coach, draft, notice, hasSchedule, startText));
     return;
   }
+  const sharingOpen = await paymentsOpen(db, coach);
+  const paymentsStepNow = sharingOpen ? null : await paymentsStep(db, coach.id);
+  const paymentsBanner = paymentsStepNow ? renderPaymentsBanner(paymentsStepNow) : raw('');
   const live = renderPageLinkCard(coach, {
-    main: (await paymentsOpen(db, coach)) ? 'share' : await paymentsStep(db, coach.id),
+    main: sharingOpen ? 'share' : paymentsStepNow!,
     justPublished: req.query.published === '1',
+    sharingOpen,
   });
   const askCard = renderAskCard(await pendingAskForCoach(db, coachId));
   const cascadeCards = renderRunningCascades(await runningCascadesForCoach(db, coachId));
   const phoneState = typeof req.query.phone === 'string' ? req.query.phone : '';
   const phoneCard = coach.phone
-    ? phoneState === 'done'
-      ? html`<p class="muted">Texts about your sessions will go to ${coach.phone}.</p>`
-      : (await hasActiveConsent(db, coach.phone))
-        ? raw('')
-        : renderTextsOnCard(phoneState)
+    ? (await isOptedOut(db, coach.phone))
+      ? renderTextsStoppedCard()
+      : phoneState === 'done'
+        ? html`<p class="muted">Texts about your sessions will go to ${coach.phone}.</p>`
+        : (await hasActiveConsent(db, coach.phone))
+          ? raw('')
+          : coach.texts_consent_prompt_dismissed_at
+            ? raw('')
+            : renderTextsOnCard(phoneState)
     : renderAddPhoneCard(
         typeof req.query.phone === 'string' ? req.query.phone : '',
         typeof req.query.to === 'string' ? req.query.to : '',
       );
   const emailCard = renderConfirmEmailCard(coach, typeof req.query.email === 'string' ? req.query.email : '');
-  const sessions = await db.query<{
-    id: number;
-    starts_at_utc: string;
-    tz: string;
-    name: string;
-    capacity: number;
-    price_cents: number;
-    duration_min: number;
-    booked: string;
-    holding: string;
-  }>(
-    // Counted as Session detail counts them: sold bookings (booked,
-    // attended, no-show) as booked, and parents still paying, while their
-    // hold stands, apart from them.
+  const now = new Date();
+  const weekOffset = req.query.week === '1' ? 1 : 0;
+  const weekLabel = weekOffset === 1 ? 'Next week' : 'This week';
+  const { from: weekFrom, to: weekTo } = weekWindowUtc(now, coach.tz, weekOffset);
+  const rangeFrom = weekFrom > now ? weekFrom : now;
+  const sessions = await db.query<ScheduleSessionRow>(
     `select s.id, s.starts_at_utc, s.tz, st.name, coalesce(s.capacity_override, st.capacity) as capacity, st.price_cents,
             st.duration_min,
             (select count(*) from booking b where b.session_id = s.id and ${soldSql('b')})::text as booked,
             (select count(*) from booking b where b.session_id = s.id and ${liveHoldSql('b')})::text as holding
      from session s
      join session_type st on st.id = s.session_type_id
-     where st.coach_id = $1 and s.status = 'scheduled' and s.starts_at_utc > now()
-     order by s.starts_at_utc
-     limit 50`,
-    [coachId],
+     where st.coach_id = $1 and s.status = 'scheduled' and s.starts_at_utc >= $2 and s.starts_at_utc < $3
+     order by s.starts_at_utc`,
+  [coachId, rangeFrom.toISOString(), weekTo.toISOString()],
   );
 
   const assistant = await loadScheduleAssistant(db, coachId);
@@ -1121,20 +2456,20 @@ coachRouter.get('/app/schedule', requireAuth, async (req, res) => {
     page(
       'Schedule',
       html`<div class="screen-main">
-          ${coachNav('schedule')}
-          <h1>Coming up</h1>
-          ${live}
+          ${coachAppHeader(coach, 'schedule')}
+          ${paymentsBanner}
+          <h1>${weekLabel}</h1>
           ${req.query.published === '1' ? await ownPlacesNote(db, coachId) : raw('')}
           ${askCard}
           ${cascadeCards}
-          ${phoneCard}
-          ${emailCard}
-          <p><a class="action ghost" href="/app/schedule?setup=1">Add more by talking</a></p>
+          ${req.query.linked === '1' ? html`<p class="muted">That contact was added to your account. You can sign in with either one.</p>` : raw('')}
           ${assistant.reply
             ? html`<div class="card ask-reply">
+                ${assistant.livePendingId ? html`<p><strong>Proposed change</strong></p>` : raw('')}
                 <p>${assistant.reply.body}</p>
                 ${assistant.livePendingId
-                  ? html`<form class="btn-row" method="post" action="/app/schedule/confirm">
+                  ? html`<p class="muted">Nothing changes until you choose.</p>
+                      <form class="btn-row" method="post" action="/app/schedule/confirm">
                       <input type="hidden" name="id" value="${assistant.livePendingId}" />
                       <button type="submit" name="answer" value="yes">Yes</button>
                       <button type="submit" name="answer" value="no" class="ghost">No</button>
@@ -1142,25 +2477,20 @@ coachRouter.get('/app/schedule', requireAuth, async (req, res) => {
                   : raw('')}
               </div>`
             : raw('')}
-          ${sessions.rows.length === 0
+          ${sessions.rows.length === 0 && !hasSchedule
             ? html`<p class="muted">No sessions yet. Add a session type and its weekly times.</p>
                 <a class="action" href="/app/session-types">Session types</a>`
-            : sessions.rows.map(
-                (s) =>
-                  html`<a class="card" href="/app/sessions/${s.id}">
-                    <strong>${formatLocal(s.starts_at_utc, s.tz)}</strong>
-                    <div class="meta"><span>${formatTimeRange(s.starts_at_utc, s.duration_min, s.tz)} · ${s.name} · ${s.booked} of ${s.capacity} spots booked${Number(s.holding) > 0 ? ` · ${s.holding} holding` : ''} · ${formatCoachDollars(s.price_cents)}</span></div>
-                  </a>`,
-              )}
+            : renderScheduleSessions(sessions.rows)}
+          ${weekOffset === 0
+            ? html`<p><a class="action ghost" href="/app/schedule?week=1">Show next week</a></p>`
+            : html`<p><a class="action ghost" href="/app/schedule">Back to this week</a></p>`}
+          ${live}
           ${calendar}
+          ${renderPublicPageEditCard(coach)}
+          ${phoneCard}
+          ${emailCard}
         </div>
-        <div class="schedule-ask">
-          <form method="post" action="/app/schedule/ask" onsubmit="this.querySelector('button[type=submit]').disabled=true;this.querySelector('button[type=submit]').textContent='Working…';">
-            <label for="ask">Tell me what to change</label>
-            <input id="ask" name="text" type="text" placeholder="Text the week. &quot;who's at 6pm&quot; or &quot;cancel tomorrow&quot;" />
-            <button type="submit">Send</button>
-          </form>
-        </div>`,
+        ${renderScheduleEditPanel()}`,
     ),
   );
 });
@@ -1235,15 +2565,27 @@ function phoneNotice(state: string): string | null {
 /** For a coach who signed in with a mobile but left the box unchecked: the
  * same box, to turn on texts when a session fills. Until then those go by
  * email when there is one, and always wait on this screen. */
+/** A coach who texted STOP (or cancel/end/quit): the box cannot turn
+ * texts back on while the carrier still blocks them. */
+function renderTextsStoppedCard() {
+  return html`<div class="card">
+    <p class="muted">${optedOutNotice('to get texts about your sessions')}</p>
+  </div>`;
+}
+
 function renderTextsOnCard(state: string) {
   const notice = state === 'consent' ? PHONE_NOTICES.consent : null;
   return html`<div class="card">
     <p class="muted">Get a text when a session fills, and run your week by text.</p>
-    <form method="post" action="/app/phone/consent">
+    <form method="post" action="/app/phone/consent" class="sms-consent-gated">
       ${smsConsentCheckbox()}
-      <button type="submit" class="ghost">Turn on texts</button>
+      <button type="submit" class="ghost" disabled>Turn on texts</button>
+    </form>
+    <form method="post" action="/app/phone/consent/dismiss">
+      <button type="submit" class="ghost">Not now</button>
     </form>
     ${notice ? html`<p class="error">${notice}</p>` : raw('')}
+    <script>${raw(SMS_CONSENT_GATED_SUBMIT_SCRIPT)}</script>
   </div>`;
 }
 
@@ -1290,12 +2632,13 @@ const EMAIL_NOTICES: Record<string, string> = {
  * it a way to sign in. Until then only the mobile signs in. */
 function renderConfirmEmailCard(coach: CoachRow, state: string) {
   if (state === 'done' && coach.email_verified) {
-    return html`<p class="muted">You can sign in with ${coach.email} too.</p>`;
+    return html`<p class="muted"><strong>Email confirmed.</strong> You can sign in with ${coach.email} too.</p>`;
   }
   if (!coach.email || coach.email_verified) return raw('');
   const notice = Object.hasOwn(EMAIL_NOTICES, state) ? EMAIL_NOTICES[state] : null;
   if (state === 'sent' || state === 'wrong' || state === 'slow') {
     return html`<div class="card">
+      <h2 class="schedule-card-title">Also sign in with your email</h2>
       <p>We emailed a code to ${coach.email}.</p>
       <form method="post" action="/app/email/verify">
         <label for="email-code">Code</label>
@@ -1306,10 +2649,13 @@ function renderConfirmEmailCard(coach: CoachRow, state: string) {
     </div>`;
   }
   return html`<div class="card">
-    <p class="muted">Confirm ${coach.email} to sign in with it too.</p>
-    <form method="post" action="/app/email">
-      <button type="submit" class="ghost">Email me a code</button>
-    </form>
+    <h2 class="schedule-card-title">Also sign in with your email</h2>
+    <div class="email-signin-row">
+      <p class="muted">Confirm ${coach.email} with a code to use it as a second way in.</p>
+      <form method="post" action="/app/email">
+        <button type="submit" class="ghost">Email me a code</button>
+      </form>
+    </div>
     ${notice ? html`<p class="error">${notice}</p>` : raw('')}
   </div>`;
 }
@@ -1408,9 +2754,25 @@ coachRouter.post('/app/phone/consent', requireAuth, async (req, res) => {
     res.redirect(303, '/app/schedule?phone=consent');
     return;
   }
+  if (await isOptedOut(db, coach.phone)) {
+    res.redirect(303, '/app/schedule?phone=stopped');
+    return;
+  }
   // The coach's own number, proved when it was added to the account.
   await recordConsent(db, coach.phone, '/app/phone/consent', { ...consentMeta(req), numberVerified: true });
   res.redirect(303, '/app/schedule?phone=done');
+});
+
+coachRouter.post('/app/phone/consent/dismiss', requireAuth, async (req, res) => {
+  const db = getDb();
+  const coachId = res.locals.coachId as number;
+  const coach = await findCoachById(db, coachId);
+  if (!coach?.phone || (await hasActiveConsent(db, coach.phone))) {
+    res.redirect(303, '/app/schedule');
+    return;
+  }
+  await dismissTextsConsentPrompt(db, coachId);
+  res.redirect(303, '/app/schedule');
 });
 
 coachRouter.post('/app/phone/verify', requireAuth, async (req, res) => {
@@ -1457,6 +2819,7 @@ coachRouter.post('/app/setup', requireAuth, async (req, res) => {
     return;
   }
   const result = await handleSetupMessage(db, coach, text, 'web');
+  res.setHeader('Set-Cookie', serializeStartCookieAfterSetup(text, result.kind));
   const error = result.kind === 'cap' ? '&e=cap' : result.kind === 'error' ? '&e=read' : '';
   res.redirect(303, `/app/schedule?setup=1${error}`);
 });
@@ -1566,18 +2929,24 @@ coachRouter.get('/app/sessions/:id', requireAuth, async (req, res) => {
     }
   }
   
+  const listingRow = await db.query<{ hide_from_public: boolean; listing_note: string | null }>(
+    'select hide_from_public, listing_note from session where id = $1',
+    [sessionId],
+  );
+  const listing = listingRow.rows[0];
   const reach = session.status === 'cancelled' ? await cancelReach(db, sessionId) : null;
   const confirmId = Number(typeof req.query.refund === 'string' ? req.query.refund : '');
   const confirm =
     Number.isInteger(confirmId) && confirmId > 0 && bookings.rows.some((b) => b.id === confirmId)
       ? await checkRefund(db, coachId, { bookingId: confirmId })
       : null;
+  const confirmFeeLowered = await refundFeeLowered(db, confirm);
   const notice = refundNotice(req.query.notice);
 
   res.status(200).send(
     page(
       session.name,
-      html`${coachNav('schedule')}
+      html`${coachAppHeader(res.locals.coach as CoachRow, 'schedule')}
         <h1>${session.name}</h1>
         <p class="muted">${formatLocal(session.starts_at_utc, session.tz)}</p>
         ${notice ? html`<div class="card"><p>${notice}</p></div>` : raw('')}
@@ -1585,6 +2954,7 @@ coachRouter.get('/app/sessions/:id', requireAuth, async (req, res) => {
           ? renderRefundConfirm(confirm, {
               action: `/app/sessions/${sessionId}/bookings/${confirmId}/refund`,
               keepHref: `/app/sessions/${sessionId}`,
+              feeLowered: confirmFeeLowered,
             })
           : raw('')}
         ${reach ? renderCancelReach(reach) : raw('')}
@@ -1624,6 +2994,15 @@ coachRouter.get('/app/sessions/:id', requireAuth, async (req, res) => {
             </ul>`}
         
         ${await sessionPlaceSection(db, coachId, sessionId, req.query)}
+        ${session.status === 'scheduled' && new Date(session.starts_at_utc) >= new Date()
+          ? html`<h2>Public page</h2>
+              <form method="post" action="/app/sessions/${sessionId}/listing">
+                <label><input type="checkbox" name="hide_from_public" value="1"${listing?.hide_from_public ? raw(' checked') : raw('')} /> Hide from your booking page</label>
+                <label for="listing_note">Note for parents on this date (optional)</label>
+                <input id="listing_note" name="listing_note" maxlength="80" value="${listing?.listing_note ?? ''}" placeholder="e.g. Holiday — no session" />
+                <button type="submit" class="ghost">Save listing</button>
+              </form>`
+          : raw('')}
         <h2>Action</h2>
         ${session.status === 'scheduled' && new Date(session.starts_at_utc) >= new Date()
           ? html`<a class="action" href="/app/sessions/${sessionId}/cancel">Cancel session</a>`
@@ -1632,6 +3011,29 @@ coachRouter.get('/app/sessions/:id', requireAuth, async (req, res) => {
         <a class="action" href="/app/schedule">Back to schedule</a>`,
     ),
   );
+});
+
+coachRouter.post('/app/sessions/:id/listing', requireAuth, async (req, res) => {
+  const db = getDb();
+  const coachId = res.locals.coachId as number;
+  const sessionId = Number(req.params.id);
+  const session = await loadSessionForCoach(db, coachId, sessionId);
+  if (!session) {
+    res.status(404).send(page('Not found', html`<h1>Not found</h1>`));
+    return;
+  }
+  const hide = field(req.body, 'hide_from_public') === '1';
+  const noteRaw = field(req.body, 'listing_note').trim();
+  if (noteRaw.length > 80) {
+    res.redirect(303, `/app/sessions/${sessionId}`);
+    return;
+  }
+  await db.query('update session set hide_from_public = $2, listing_note = $3 where id = $1', [
+    sessionId,
+    hide,
+    noteRaw === '' ? null : noteRaw,
+  ]);
+  res.redirect(303, `/app/sessions/${sessionId}`);
 });
 
 interface MoveRow {
@@ -1667,7 +3069,7 @@ async function sessionMoves(db: DbClient, sessionId: number): Promise<{ out: Mov
 }
 
 function movedHereNote(from: MoveRow | undefined) {
-  return from ? html`<p class="muted">Moved here by the parent from ${formatLocal(from.starts_at_utc, from.tz)}.</p>` : raw('');
+  return from ? html`<p class="muted">Moved here by the client from ${formatLocal(from.starts_at_utc, from.tz)}.</p>` : raw('');
 }
 
 /** Bookings that were sold and still hold their spot: "Booked (N)" on
@@ -1745,7 +3147,14 @@ function renderBookingPayment(
 function creditPurchaseLink(block: Extract<RefundBlock, { kind: 'paid_with_credit' }>) {
   return block.purchaseBookingId === null
     ? raw('')
-    : html`<a class="action ghost" href="/app/money?refund=b${block.purchaseBookingId}#refund">See the payment the credit came from</a>`;
+    : html`<a class="action ghost" href="${PAYMENTS_SCREEN}?refund=b${block.purchaseBookingId}#refund">See the payment the credit came from</a>`;
+}
+
+/** Whether the payment a refund confirmation is about was charged less than
+ * the standard fee. A payment that cannot be refunded here shows no fee
+ * sentence, so nothing is read for it. */
+async function refundFeeLowered(db: DbClient, check: Refundability | null): Promise<boolean> {
+  return check !== null && check.ok && (await paymentFeeWasReduced(db, check.plan.paymentRef));
 }
 
 const PLAN_KIND: Record<string, string> = {
@@ -1757,7 +3166,12 @@ const PLAN_KIND: Record<string, string> = {
 
 /** The step before a refund is sent (screens 3 and 7): what it refunds and
  * what else it changes, or why this payment cannot be refunded here. */
-function renderRefundConfirm(check: Refundability, opts: { action: string; keepHref: string; hidden?: Record<string, string> }) {
+function renderRefundConfirm(
+  check: Refundability,
+  /** `feeLowered`: Coachatron took less than its standard fee from this
+   * payment (SPEC.md §9.6), so the confirmation does not name the rate. */
+  opts: { action: string; keepHref: string; hidden?: Record<string, string>; feeLowered?: boolean },
+) {
   if (!check.ok) {
     return html`<div class="card" id="refund">
       <p><strong>Refund</strong></p>
@@ -1768,7 +3182,7 @@ function renderRefundConfirm(check: Refundability, opts: { action: string; keepH
   }
   const plan = check.plan;
   const amount = plan.amountCents === null ? 'this payment' : formatCoachDollars(plan.amountCents);
-  const who = plan.athleteName ?? 'the parent';
+  const who = plan.athleteName ?? 'the client';
   const what =
     plan.sessionName && plan.startsAtUtc && plan.tz
       ? `${who} · ${PLAN_KIND[plan.kind]} · ${plan.sessionName}, ${formatLocal(plan.startsAtUtc, plan.tz)}`
@@ -1791,11 +3205,12 @@ function renderRefundConfirm(check: Refundability, opts: { action: string; keepH
     effects.push(`The ${plan.creditsWithdrawn} unused session ${plan.creditsWithdrawn === 1 ? 'credit' : 'credits'} it bought ${plan.creditsWithdrawn === 1 ? 'is' : 'are'} withdrawn.`);
   }
   if (plan.kind === 'kept-payment') effects.push('This payment booked nothing, so nothing else changes.');
-  effects.push(`The whole ${amount} goes back to the card it came from. Coachatron's ${APP_FEE_BPS / 100}% fee is returned with it; Stripe keeps its card processing fee.`);
+  const feeReturned = opts.feeLowered ? "Coachatron's fee on this payment is returned with it" : `Coachatron's ${platformFeePercent()} fee is returned with it`;
+  effects.push(`The whole ${amount} goes back to the card it came from. ${feeReturned}; Stripe keeps its card processing fee.`);
   effects.push(
     plan.reachable
-      ? 'The parent is told by text if they chose texts, and by email if they gave one.'
-      : 'We have no way to reach this parent, so please tell them yourself.',
+      ? 'The client is told by text if they chose texts, and by email if they gave one.'
+      : 'We have no way to reach this client, so please tell them yourself.',
   );
   return html`<div class="card" id="refund">
     <p><strong>Refund ${amount}?</strong></p>
@@ -1838,7 +3253,7 @@ const UNREACHED_REASON: Record<CancelReach['unreached'][number]['reason'], strin
 /** The cancel's confirmation on screen 3: how many parents were texted or
  * emailed, and who still needs to be told by the coach. */
 function renderCancelReach(reach: CancelReach) {
-  const parents = reach.athletesTotal === 1 ? 'parent' : 'parents';
+  const parents = reach.athletesTotal === 1 ? 'client' : 'clients';
   const credits = reach.creditsReturned === 1 ? 'credit' : 'credits';
   if (reach.athletesTotal === 0) return html`<div class="card cancel-reach"><p><strong>Cancelled.</strong></p></div>`;
   return html`<div class="card cancel-reach">
@@ -1946,11 +3361,11 @@ coachRouter.get('/app/sessions/:id/cancel', requireAuth, async (req, res) => {
   res.status(200).send(
     page(
       'Cancel session',
-      html`${coachNav('schedule')}
+      html`${coachAppHeader(res.locals.coach as CoachRow, 'schedule')}
         <h1>Cancel session</h1>
         <p>Cancel ${when}? ${preview.textable} ${preview.textable === 1 ? 'athlete' : 'athletes'} will get a text.</p>
         ${untextable > 0
-          ? html`<p class="muted">${untextable} ${untextable === 1 ? 'parent has' : 'parents have'} not opted in to texts${preview.emailable > 0
+          ? html`<p class="muted">${untextable} ${untextable === 1 ? 'client has' : 'clients have'} not opted in to texts${preview.emailable > 0
               ? `; ${preview.emailable} will get an email instead`
               : ''}. You'll see who to contact after you cancel.</p>`
           : raw('')}
@@ -1993,170 +3408,7 @@ coachRouter.post('/app/sessions/:id/cancel', requireAuth, async (req, res) => {
   res.redirect(303, `/app/sessions/${sessionId}`);
 });
 
-// ---- Screen 5: pricing (packages and plans) ----
-
-/** The booking policy on the Pricing screen (SPEC.md §9.5): what each
- * rule does now, and a form to change the two numbers. */
-function renderPolicySection(policy: BookingPolicy, error?: string) {
-  const hours = policy.cancelWindowHours;
-  const window = hours === 0 ? 'up to the start' : `more than ${hours} ${hours === 1 ? 'hour' : 'hours'} before a session`;
-  const children = policy.childrenPerBooking;
-  return html`<h2 id="policy">Booking policy</h2>
-    <div class="card policy">
-      <p><strong>No-show:</strong> the booking's credit is used. You can give it back on the session's screen.</p>
-      <p><strong>Cancelling:</strong> a parent who cancels ${window} gets their credit back (${cancelGivesSummary(policy)}).${hours === 0
-        ? ''
-        : ` Inside ${hours} ${hours === 1 ? 'hour' : 'hours'} it counts as a no-show, and you can give it back.`}</p>
-      <p><strong>Children:</strong> a parent can book up to ${children} ${children === 1 ? 'child' : 'children'} at once. Each takes a spot and uses a credit or a drop-in.</p>
-      <p class="muted">${cardRefundsNote(policy)}</p>
-    </div>
-    <details${error ? raw(' open') : raw('')}>
-      <summary>Change the policy</summary>
-      <form method="post" action="/app/pricing/policy">
-        <label for="cancel_window_hours">Cancellation window (hours before a session)</label>
-        <input id="cancel_window_hours" name="cancel_window_hours" type="number" min="0" max="${MAX_CANCEL_WINDOW_HOURS}" required value="${hours}" />
-        <label for="children_per_booking">Children per booking</label>
-        <input id="children_per_booking" name="children_per_booking" type="number" min="1" max="${MAX_CHILDREN_PER_BOOKING}" required value="${children}" />
-        ${cancelGivesField(policy)}
-        <button type="submit">Save policy</button>
-      </form>
-      ${error ? html`<p class="error">${error}</p>` : raw('')}
-    </details>`;
-}
-
-coachRouter.get('/app/pricing', requireAuth, async (_req, res) => {
-  const db = getDb();
-  const coachId = res.locals.coachId as number;
-  const packagesList = await getPackagesForCoach(db, coachId);
-  const plansList = await getPlansForCoach(db, coachId);
-  const policy = await getBookingPolicy(db, coachId);
-
-  res.status(200).send(
-    page(
-      'Pricing',
-      html`${coachNav('pricing')}
-        <h1>Pricing & credits</h1>
-        <h2>Session packages</h2>
-        ${packagesList.length === 0
-          ? html`<p class="muted">No packages yet.</p>`
-          : packagesList.map((p) => {
-              const expiry = p.expires_days ? ` · Expires after ${p.expires_days} days` : '';
-              return html`<div class="card">${p.name} · ${formatCoachDollars(p.price_cents)}${expiry}</div>`;
-            })}
-        <details>
-          <summary>+ New package</summary>
-          <form method="post" action="/app/pricing/package">
-            <label for="pkg_name">Package name</label>
-            <input id="pkg_name" name="name" required placeholder="e.g. 10-session pack" />
-            <label for="pkg_credits">Number of sessions</label>
-            <input id="pkg_credits" name="credits" type="number" min="${LIMITS.credits.min}" max="${LIMITS.credits.max}" required placeholder="e.g. 10" />
-            <label for="pkg_price_dollars">Price (dollars)</label>
-            <input id="pkg_price_dollars" name="price_dollars" type="number" min="0.01" max="${LIMITS.priceCents.max / 100}" step="0.01" required placeholder="e.g. 150" />
-            <label for="pkg_expires_days">Expires after days (optional)</label>
-            <input id="pkg_expires_days" name="expires_days" type="number" min="${LIMITS.expiresDays.min}" max="${LIMITS.expiresDays.max}" placeholder="e.g. 60" />
-            <button type="submit">Create package</button>
-          </form>
-        </details>
-
-        <h2>One-time packs</h2>
-        <p class="muted">Charged once. The sessions do not expire.</p>
-        ${plansList.length === 0
-          ? html`<p class="muted">No one-time packs yet.</p>`
-          : plansList.map(
-              (p) =>
-                html`<div class="card">${p.name} · ${formatCoachDollars(p.price_cents)} · ${p.credits_per_month} ${p.credits_per_month === 1 ? 'session' : 'sessions'}, one-time</div>`,
-            )}
-        <details>
-          <summary>+ New one-time pack</summary>
-          <form method="post" action="/app/pricing/plan">
-            <label for="plan_name">Pack name</label>
-            <input id="plan_name" name="name" required placeholder="e.g. 4-session pack" />
-            <label for="plan_price_dollars">Price (dollars)</label>
-            <input id="plan_price_dollars" name="price_dollars" type="number" min="0.01" max="${LIMITS.priceCents.max / 100}" step="0.01" required placeholder="e.g. 120" />
-            <label for="plan_credits">Sessions in the pack</label>
-            <input id="plan_credits" name="credits_per_month" type="number" min="${LIMITS.credits.min}" max="${LIMITS.credits.max}" required placeholder="e.g. 4" />
-            <button type="submit">Create pack</button>
-          </form>
-        </details>
-        ${renderPolicySection(policy)}`,
-    ),
-  );
-});
-
-coachRouter.post('/app/pricing/policy', requireAuth, async (req, res) => {
-  const db = getDb();
-  const coachId = res.locals.coachId as number;
-  const policy = parseBookingPolicy(
-    field(req.body, 'cancel_window_hours'),
-    field(req.body, 'children_per_booking'),
-    field(req.body, 'cancel_gives'),
-  );
-  if (!policy) {
-    res.status(422).send(
-      page(
-        'Pricing',
-        html`${coachNav('pricing')}
-          <h1>Pricing & credits</h1>
-          ${renderPolicySection(
-            await getBookingPolicy(db, coachId),
-            `Use a window of 0 to ${MAX_CANCEL_WINDOW_HOURS} hours and 1 to ${MAX_CHILDREN_PER_BOOKING} children.`,
-          )}
-          <a class="action ghost" href="/app/pricing">Back</a>`,
-      ),
-    );
-    return;
-  }
-  await setBookingPolicy(db, coachId, policy);
-  res.redirect(303, '/app/pricing#policy');
-});
-
-coachRouter.post('/app/pricing/package', requireAuth, async (req, res) => {
-  const db = getDb();
-  const coachId = res.locals.coachId as number;
-  const name = field(req.body, 'name');
-  const credits = wholeNumber(field(req.body, 'credits'), LIMITS.credits);
-  const priceCents = dollarsToCents(field(req.body, 'price_dollars'), LIMITS.priceCents);
-  const expiresDaysRaw = field(req.body, 'expires_days');
-  const expiresDays = expiresDaysRaw ? wholeNumber(expiresDaysRaw, LIMITS.expiresDays) : undefined;
-
-  if (!name || credits === null || priceCents === null || expiresDays === null) {
-    res.status(422).send(
-      page(
-        'Pricing',
-        html`<h1>Pricing & credits</h1>
-          <p class="error">Fill in the package: ${LIMITS.credits.min}–${LIMITS.credits.max} sessions, a price up to ${formatCoachDollars(LIMITS.priceCents.max)}, and, if it expires, ${LIMITS.expiresDays.min}–${LIMITS.expiresDays.max} days.</p>
-          <a class="action" href="/app/pricing">Back</a>`,
-      ),
-    );
-    return;
-  }
-
-  await createPackage(db, coachId, name, credits, priceCents, expiresDays);
-  res.redirect(303, '/app/pricing');
-});
-
-coachRouter.post('/app/pricing/plan', requireAuth, async (req, res) => {
-  const db = getDb();
-  const coachId = res.locals.coachId as number;
-  const name = field(req.body, 'name');
-  const priceCents = dollarsToCents(field(req.body, 'price_dollars'), LIMITS.priceCents);
-  const creditsPerMonth = wholeNumber(field(req.body, 'credits_per_month'), LIMITS.credits);
-
-  if (!name || creditsPerMonth === null || priceCents === null) {
-    res.status(422).send(
-      page(
-        'Pricing',
-        html`<h1>Pricing & credits</h1>
-          <p class="error">Fill in the pack: a price up to ${formatCoachDollars(LIMITS.priceCents.max)} and ${LIMITS.credits.min}–${LIMITS.credits.max} sessions.</p>
-          <a class="action" href="/app/pricing">Back</a>`,
-      ),
-    );
-    return;
-  }
-
-  await createPlan(db, coachId, name, priceCents, creditsPerMonth);
-  res.redirect(303, '/app/pricing');
-});
+registerPricingRoutes(coachRouter, requireAuth);
 
 // ---- Screen 6: roster (M4 overflow cascade) ----
 
@@ -2175,7 +3427,7 @@ coachRouter.get('/app/roster', requireAuth, async (_req, res) => {
   res.status(200).send(
     page(
       'Roster',
-      html`${coachNav('roster')}
+      html`${coachAppHeader(res.locals.coach as CoachRow, 'roster')}
         <h1>Overflow roster</h1>
         ${members.length === 0
           ? html`<p class="muted">No roster members yet.</p>`
@@ -2287,44 +3539,77 @@ const RETURN_NOTICES: Record<string, string> = {
   failed: 'Payments were not connected. Try again.',
 };
 
-function renderPaymentsCard(state: PaymentsState, notice: string | null, error: string | null) {
-  const feePercent = `${APP_FEE_BPS / 100}%`;
-  const body =
-    state.kind === 'connected'
-      ? html`<p><strong>Payments connected.</strong></p>
-          ${state.testOnly ? html`<p class="error">${TEST_ONLY_PAYMENTS}</p>` : raw('')}
-          <p class="muted">Athletes pay you directly. Coachatron keeps ${feePercent} of each payment.</p>
-          <p class="muted">
-            ${state.payoutsEnabled
-              ? 'Payouts go to your bank account.'
-              : 'Payouts are paused until your bank details are complete.'}
-          </p>
-          <form method="post" action="/app/money/payments">
-            <button type="submit">Update payout details</button>
-          </form>`
-      : state.kind === 'unavailable'
-        ? html`<p class="muted">Payments status is unavailable right now. Try again in a minute.</p>`
-        : state.kind === 'finish'
-          ? html`<p class="muted">Finish setting up your payment account so athletes can pay you.</p>
-              <form method="post" action="/app/money/payments">
-                <button type="submit">${FINISH_CONNECTING_PAYMENTS}</button>
-              </form>`
-          : html`<p class="muted">Connect a payment account so athletes can pay you when they book.</p>
-              <ul class="muted">
-                <li>You are the merchant. Payments settle to your own account; Coachatron never holds them.</li>
-                <li>Coachatron keeps ${feePercent} of each payment, on top of card processing.</li>
-                <li>You refund a payment here or on its session; Coachatron's fee is returned with the refund. A card dispute is charged to your payment account.</li>
-              </ul>
-              <form method="post" action="/app/money/payments">
-                <label><input type="checkbox" name="agree" value="1" /> I accept the Coachatron marketplace terms (${SELLER_AGREEMENT_VERSION}).</label>
-                <button type="submit">${CONNECT_PAYMENTS}</button>
-              </form>`;
-  return html`<h2>Payments</h2>
-    <div class="card">
+const PAYMENTS_CONNECT_PATH = '/app/money/payments';
+
+/** While a monthly cap is set (SPEC.md §9.3): what counts toward it so far
+ * this month, or that it is reached. */
+function renderFeeCapLine(standing: { capCents: number; countedCents: number } | null): SafeHtml {
+  if (!standing) return raw('');
+  const cap = formatCoachDollars(standing.capCents);
+  if (standing.countedCents >= standing.capCents) {
+    return html`
+          <p class="muted fee-cap-line">You reached ${cap} this month. Coachatron takes 1 cent a payment until next month. If we ever take more, the difference comes off your next fees.</p>`;
+  }
+  return html`
+          <p class="muted fee-cap-line">Coachatron's fee this month: ${formatCoachDollars(standing.countedCents)}. It never goes over ${cap}.</p>`;
+}
+
+function netAfterPlatformFee(grossCents: number): number {
+  return Math.round((grossCents * (10000 - platformFeeBps())) / 10000);
+}
+
+function sessionCreditsLabel(count: number): string {
+  return `${count} session credit${count === 1 ? '' : 's'}`;
+}
+
+function renderPaymentsPageTopBanner(state: PaymentsState, notice: string | null, error: string | null) {
+  if (state.kind !== 'start' && state.kind !== 'finish') return raw('');
+  const feePercent = platformFeePercent();
+  if (state.kind === 'finish') {
+    return html`<div class="payments-banner" role="status">
+        <p><strong>Clients can't book yet</strong></p>
+        <p class="payments-banner-lead">Finish connecting payments to open your booking page.</p>
+        ${notice ? html`<p>${notice}</p>` : raw('')}
+        <form method="post" action="${PAYMENTS_CONNECT_PATH}">
+          <button type="submit" class="action">${FINISH_CONNECTING_PAYMENTS}</button>
+        </form>
+        ${error ? html`<p class="error">${error}</p>` : raw('')}
+      </div>`;
+  }
+  return html`<div class="payments-banner" role="status">
+      <p><strong>Clients can't book yet</strong></p>
+      <p class="payments-banner-lead">Connect a payment account so clients can pay you when they book. Coachatron keeps ${feePercent} of each payment${platformFeeCapWords()}.</p>
       ${notice ? html`<p>${notice}</p>` : raw('')}
-      ${body}
+      <form method="post" action="${PAYMENTS_CONNECT_PATH}">
+        <label><input type="checkbox" name="agree" value="1" /> I accept the Coachatron marketplace terms (${SELLER_AGREEMENT_VERSION}).</label>
+        <button type="submit" class="action">${CONNECT_PAYMENTS}</button>
+      </form>
       ${error ? html`<p class="error">${error}</p>` : raw('')}
     </div>`;
+}
+
+function renderPaymentsStatusCompact(state: PaymentsState, notice: string | null, error: string | null) {
+  if (state.kind === 'connected') {
+    if (!notice && !error && !state.testOnly && state.payoutsEnabled) return raw('');
+    return html`<div class="card payments-banner">
+        ${notice ? html`<p>${notice}</p>` : raw('')}
+        ${state.testOnly ? html`<p class="error">${TEST_ONLY_PAYMENTS}</p>` : raw('')}
+        ${!state.payoutsEnabled
+          ? html`<p class="muted">Payouts are paused until your bank details are complete.</p>
+              <form method="post" action="${PAYMENTS_CONNECT_PATH}">
+                <button type="submit" class="ghost">Update payout details</button>
+              </form>`
+          : raw('')}
+        ${error ? html`<p class="error">${error}</p>` : raw('')}
+      </div>`;
+  }
+  if (state.kind === 'unavailable') {
+    return html`<div class="card payments-banner">
+        <p class="muted">Payments status is unavailable right now. Try again in a minute.</p>
+        ${error ? html`<p class="error">${error}</p>` : raw('')}
+      </div>`;
+  }
+  return raw('');
 }
 
 /** Payments that did not simply become a booking, and refunds that did not
@@ -2333,7 +3618,7 @@ function renderPaymentsCard(state: PaymentsState, notice: string | null, error: 
 function renderPaymentAttention(items: AttentionItem[], refunds: Map<string, RefundRow>, needing: RefundItem[]) {
   if (items.length === 0 && needing.length === 0) return raw('');
   return html`<h2>Payments to resolve</h2>
-    <p class="muted">These payments reached you but did not book as they stood, or a refund did not go through. Contact the parent to sort each one out, or refund it.</p>
+    <p class="muted">These payments reached you but did not book as they stood, or a refund did not go through. Contact the client to sort each one out, or refund it.</p>
     ${items.map((item) => {
       const refund = item.payment_ref ? refunds.get(item.payment_ref) : undefined;
       const amount = item.amount_cents === null ? 'amount unknown' : formatCoachDollars(item.amount_cents);
@@ -2346,7 +3631,7 @@ function renderPaymentAttention(items: AttentionItem[], refunds: Map<string, Ref
         <p>${describeAttention(item)}</p>
         ${refund ? html`<p class="muted">${describeRefund(refund)}</p>` : raw('')}
         ${item.payment_ref && (!refund || canTryAgain(refund))
-          ? html`<a class="action ghost" href="/app/money?refund=a${item.id}#refund">${refund ? 'Try the refund again' : `Refund ${amount}`}</a>`
+          ? html`<a class="action ghost" href="${PAYMENTS_SCREEN}?refund=a${item.id}#refund">${refund ? 'Try the refund again' : `Refund ${amount}`}</a>`
           : raw('')}
       </div>`;
     })}
@@ -2357,7 +3642,7 @@ function renderPaymentAttention(items: AttentionItem[], refunds: Map<string, Ref
         ${r.session_name && r.starts_at_utc && r.tz ? html`<p class="muted">${r.session_name} — ${formatLocal(r.starts_at_utc, r.tz)}</p>` : raw('')}
         <p>${describeRefund(r)}</p>
         ${canTryAgain(r) && r.booking_id !== null
-          ? html`<a class="action ghost" href="/app/money?refund=b${r.booking_id}#refund">Try the refund again</a>`
+          ? html`<a class="action ghost" href="${PAYMENTS_SCREEN}?refund=b${r.booking_id}#refund">Try the refund again</a>`
           : raw('')}
       </div>`,
     )}`;
@@ -2369,7 +3654,7 @@ const DISPUTE_STATE: Record<string, string> = { open: 'Open', won: 'Decided for 
 function renderDisputes(items: DisputeItem[]) {
   if (items.length === 0) return raw('');
   return html`<h2>Card disputes</h2>
-    <p class="muted">Stripe handles card disputes between a parent's bank and your payment account. Coachatron holds no funds and does not decide them.</p>
+    <p class="muted">Stripe handles card disputes between a client's bank and your payment account. Coachatron holds no funds and does not decide them.</p>
     ${items.map(
       (d) => html`<div class="card payment-dispute">
         <p><strong>${d.athlete_name ?? 'Unknown athlete'}</strong>${d.contact_phone ? html` · <a href="tel:${d.contact_phone}">${d.contact_phone}</a>` : raw('')}
@@ -2401,7 +3686,7 @@ function renderRecentPayments(items: PaymentItem[], refunds: Map<string, RefundR
       (p) => html`<div class="card recent-payment">
         <p><strong>${p.athlete_name}</strong> · ${formatCoachDollars(p.gross_cents)}</p>
         <p class="muted">${p.session_name} — ${formatLocal(p.starts_at_utc, p.tz)}</p>
-        ${renderBookingPayment(p, refunds, checks.get(p.booking_id) ?? null, `/app/money?refund=b${p.booking_id}#refund`)}
+        ${renderBookingPayment(p, refunds, checks.get(p.booking_id) ?? null, `${PAYMENTS_SCREEN}?refund=b${p.booking_id}#refund`)}
       </div>`,
     )}`;
 }
@@ -2414,14 +3699,22 @@ function parseRefundTarget(value: unknown): RefundTarget | null {
   return match[1] === 'b' ? { bookingId: id } : { attentionId: id };
 }
 
-async function renderMoney(
+async function renderPaymentsPage(
   res: Response,
   coach: CoachRow,
-  opts: { status?: number; notice?: string | null; error?: string | null; refund?: RefundTarget | null } = {},
+  /** `invite`: the page's ?invite= value, the state of the invite block. */
+  opts: { status?: number; notice?: string | null; error?: string | null; refund?: RefundTarget | null; invite?: unknown } = {},
 ) {
   const db = getDb();
   const summary = await summarizeMoney(db, coach.id, new Date());
   const payments = await loadPaymentsState(db, coach);
+  // After the line above, which saves what the relay says now about whether
+  // clients can pay this coach: the block reads that saved answer. Nothing,
+  // and no query, while invite links are off.
+  const invite = await inviteBlock(db, coach.id, opts.invite);
+  // For a coach who joined with a link before an invite could lower a fee:
+  // the card that asks them. Nothing, and no query, for everyone else.
+  const inviteAsk = await inviteNoticeCard(db, coach.id);
   const attention = await listPaymentAttention(db, coach.id);
   const refundList = await listRefunds(db, coach.id);
   const disputes = await listDisputes(db, coach.id);
@@ -2435,67 +3728,94 @@ async function renderMoney(
   const attentionRefs = new Set(attention.flatMap((a) => (a.payment_ref ? [a.payment_ref] : [])));
   const needing = refundList.filter((r) => needsAttention(r) && !attentionRefs.has(r.payment_ref));
   const confirm = opts.refund ? await checkRefund(db, coach.id, opts.refund) : null;
+  const confirmFeeLowered = await refundFeeLowered(db, confirm);
   const confirmTarget = opts.refund ? ('bookingId' in opts.refund ? `b${opts.refund.bookingId}` : `a${opts.refund.attentionId}`) : '';
 
-  // Format dollars for display
   const formatDollars = (cents: number) => `$${(cents / 100).toFixed(2)}`;
+  // What came off Coachatron's fee this week reached the coach as well.
+  const feeOffCents = summary.feeReducedThisWeekCents;
+  const receiveCents = netAfterPlatformFee(summary.collectedThisWeekCents) + feeOffCents;
+  const now = new Date();
+  const nextWeekNetCents = netAfterPlatformFee(summary.nextWeekCents);
+  const nextWeekDates = formatCoachWeekHeading(now, coach.tz, 1);
+  const { from: weekFrom, to: weekTo } = weekWindowUtc(now, coach.tz, 0);
+  const weekDates = formatWeekRangeLabel(weekFrom, weekTo, coach.tz);
+  const notice = opts.notice ?? null;
+  const error = opts.error ?? null;
+  const capLine = renderFeeCapLine(await monthCapStanding(db, coach.id, now));
 
   res.status(opts.status ?? 200).send(
     page(
-      'Money',
-      html`${coachNav('money')}
-        <h1>Money</h1>
-        ${confirm ? renderRefundConfirm(confirm, { action: '/app/money/refund', keepHref: '/app/money', hidden: { target: confirmTarget } }) : raw('')}
-        ${renderPaymentsCard(payments, opts.notice ?? null, opts.error ?? null)}
-        ${renderPaymentAttention(attention, refunds, needing)}
-        ${renderDisputes(disputes)}
-        ${renderPageLinkCard(coach, { main: 'none' })}
-        <h2>This week</h2>
-        <p class="money-figure">${formatDollars(summary.collectedThisWeekCents)}</p>
-        <p class="muted">Collected (gross): ${formatDollars(summary.collectedThisWeekCents)}</p>
-        <p class="muted"><strong>${summary.bookedThisWeekCount} sessions booked</strong> — Value: ${formatDollars(summary.bookedThisWeekCents)}</p>
-        ${summary.refundedThisWeekCount > 0
-          ? html`<p class="muted">Refunded: ${formatDollars(summary.refundedThisWeekCents)} (${summary.refundedThisWeekCount} ${summary.refundedThisWeekCount === 1 ? 'payment' : 'payments'}). Refunded bookings are not counted above.</p>`
-          : raw('')}
-        <h2>Credits</h2>
+      'Payments',
+      html`${coachAppHeader(coach, 'payments')}
+        <h1>Payments</h1>
+        ${confirm ? renderRefundConfirm(confirm, { action: '/app/payments/refund', keepHref: PAYMENTS_SCREEN, hidden: { target: confirmTarget }, feeLowered: confirmFeeLowered }) : raw('')}
+        ${renderPaymentsPageTopBanner(payments, notice, error)}${inviteAsk}
+        <h2>This week <span class="muted">· ${weekDates}</span></h2>
         <div class="card">
-          <p><strong>${summary.outstandingCreditCount} credits outstanding</strong></p>
+          <p class="muted money-card-hero-label">You receive, after fees</p>
+          <p class="money-figure">${formatDollars(receiveCents)}</p>${feeOffCents > 0 ? html`
+          <p class="muted">Includes ${formatDollars(feeOffCents)} off Coachatron's fee.</p>` : raw('')}
+          <div class="meta"><span>Paid by clients</span><span>${formatDollars(summary.collectedThisWeekCents)}</span></div>
+          <div class="meta"><span>Sessions booked</span><span>${summary.bookedThisWeekCount} · ${formatDollars(summary.bookedThisWeekCents)}</span></div>
+          ${summary.refundedThisWeekCount > 0
+            ? html`<p class="muted">Refunded: ${formatDollars(summary.refundedThisWeekCents)} (${summary.refundedThisWeekCount} ${summary.refundedThisWeekCount === 1 ? 'payment' : 'payments'}). Refunded bookings are not counted above.</p>`
+            : raw('')}
+          <p class="muted">${feeOffCents > 0 ? platformFeeDisclosureLowered() : platformFeeDisclosure()}</p>${capLine}
+        </div>
+        <h2>Session credits held by clients</h2>
+        <div class="card">
+          <p class="money-figure">${sessionCreditsLabel(summary.outstandingCreditCount)}</p>
+          <p class="muted">${SESSION_CREDITS_EXPLANATION}</p>
         </div>
         ${await renderOwedToAssistants(db, coach.id)}
-        <h2>Next week</h2>
+        <h2>If every spot next week is booked <span class="muted week-dates">${nextWeekDates}</span></h2>
         <div class="card">
-          <p><strong>${summary.nextWeekCount} sessions projected</strong></p>
-          <p class="muted">Value: ${formatDollars(summary.nextWeekCents)}</p>
+          <p class="muted">You receive, after fees</p>
+          <p class="money-figure">${summary.nextWeekCount} sessions · ${formatDollars(nextWeekNetCents)}</p>
+          <p class="muted">Based on your scheduled spots and session prices today. This is not money received.</p>
         </div>
+        ${renderPaymentAttention(attention, refunds, needing)}
+        ${renderDisputes(disputes)}
+        ${renderPaymentsStatusCompact(payments, notice, error)}
         ${renderRecentPayments(recent, refunds, checks)}
         ${renderRefunds(refundList.filter((r) => !needsAttention(r)))}
         ${renderDownloadBlock(coach.tz)}
-        <a class="action" href="/app/schedule">Back to schedule</a>
-        <form method="post" action="/signout">
-          <button type="submit" class="ghost">Sign out</button>
-        </form>`,
+        ${invite}`,
     ),
   );
 }
 
-// The payments and bookings downloads behind Money's Download block.
-coachRouter.use(moneyDownloadRouter(requireAuth));
-
-coachRouter.get('/app/money', requireAuth, async (req, res) => {
+async function sendPaymentsPage(req: Request, res: Response): Promise<void> {
   const coach = await findCoachById(getDb(), res.locals.coachId as number);
   if (!coach) {
     res.redirect(303, '/signin');
     return;
   }
   const returned = typeof req.query.seller === 'string' ? req.query.seller : '';
-  await renderMoney(res, coach, {
+  await renderPaymentsPage(res, coach, {
     notice: Object.hasOwn(RETURN_NOTICES, returned) ? RETURN_NOTICES[returned] : refundNotice(req.query.notice),
     refund: parseRefundTarget(req.query.refund),
+    invite: req.query.invite,
   });
+}
+
+// The payments and bookings downloads behind the Payments screen's Download block.
+coachRouter.use(moneyDownloadRouter(requireAuth));
+
+// The Payments screen's "Invite a coach to Coachatron" block: its form, and
+// the link a coach sends, which goes on to sign-in (src/routes/coachInvite.ts).
+coachRouter.use(coachInviteRoutes(requireAuth));
+
+coachRouter.get('/app/payments', requireAuth, sendPaymentsPage);
+
+coachRouter.get('/app/money', requireAuth, (req, res) => {
+  const query = req.url.includes('?') ? req.url.slice(req.url.indexOf('?')) : '';
+  res.redirect(303, `${PAYMENTS_SCREEN}${query}`);
 });
 
 /** The confirmed refund of a booking's payment or of a kept payment. */
-coachRouter.post('/app/money/refund', requireAuth, async (req, res) => {
+async function postPaymentsRefund(req: Request, res: Response): Promise<void> {
   const db = getDb();
   const coach = await findCoachById(db, res.locals.coachId as number);
   if (!coach) {
@@ -2509,13 +3829,16 @@ coachRouter.post('/app/money/refund', requireAuth, async (req, res) => {
   }
   const outcome = await requestRefund(db, coach, target);
   if (outcome.kind === 'blocked') {
-    res.redirect(303, `/app/money?refund=${field(req.body, 'target')}#refund`);
+    res.redirect(303, `${PAYMENTS_SCREEN}?refund=${field(req.body, 'target')}#refund`);
     return;
   }
-  res.redirect(303, `/app/money?notice=${refundOutcomeNotice(outcome)}`);
-});
+  res.redirect(303, `${PAYMENTS_SCREEN}?notice=${refundOutcomeNotice(outcome)}`);
+}
 
-coachRouter.post('/app/money/payments', requireAuth, async (req, res) => {
+coachRouter.post('/app/money/refund', requireAuth, postPaymentsRefund);
+coachRouter.post('/app/payments/refund', requireAuth, postPaymentsRefund);
+
+async function postPaymentsConnect(req: Request, res: Response): Promise<void> {
   const coach = await findCoachById(getDb(), res.locals.coachId as number);
   if (!coach) {
     res.redirect(303, '/signin');
@@ -2528,15 +3851,14 @@ coachRouter.post('/app/money/payments', requireAuth, async (req, res) => {
     await recordSellerStatus(db, coach, status);
     if (status?.agreementVersion !== SELLER_AGREEMENT_VERSION) {
       if (field(req.body, 'agree') !== '1') {
-        await renderMoney(res, coach, { status: 422, error: 'Check the box to accept the marketplace terms.' });
+        await renderPaymentsPage(res, coach, { status: 422, error: 'Check the box to accept the marketplace terms.' });
         return;
       }
       await acceptSellerAgreement(sellerKey, SELLER_AGREEMENT_VERSION);
     }
     await markPaymentsStarted(db, coach.id);
-    // What the app already knows, so the provider's form asks for less.
     const url = await startSellerOnboarding(sellerKey, {
-      returnUrl: `${appBaseUrl()}/app/money`,
+      returnUrl: `${appBaseUrl()}${PAYMENTS_SCREEN}`,
       email: coach.email,
       profile: {
         phone: coach.phone,
@@ -2547,8 +3869,11 @@ coachRouter.post('/app/money/payments', requireAuth, async (req, res) => {
     });
     res.redirect(303, url);
   } catch {
-    await renderMoney(res, coach, { status: 502, error: 'Payments could not start. Try again in a minute.' });
+    await renderPaymentsPage(res, coach, { status: 502, error: 'Payments could not start. Try again in a minute.' });
   }
-});
+}
+
+coachRouter.post('/app/money/payments', requireAuth, postPaymentsConnect);
+coachRouter.post('/app/payments/payments', requireAuth, postPaymentsConnect);
 
 export { requireAuth, formatLocal };

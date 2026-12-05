@@ -10,6 +10,9 @@ import { smsInboundRouter, smsStatusRouter } from './routes/webhooks.js';
 import { storeWebhookRouter } from './routes/store-webhook.js';
 import { siteRouter } from './routes/site.js';
 import { errorHandler, notFoundHandler } from './routes/errors.js';
+import { postAlert } from './lib/alerts.js';
+import { captureException, initSentry, runWatchedTick, setupSentryErrorHandler } from './lib/sentry.js';
+import { pathForLog } from './lib/headers.js';
 import { closeDb, getDb } from './db/client.js';
 import { runMigrations } from './db/migrate.js';
 import { runTick } from './jobs/tick.js';
@@ -20,6 +23,7 @@ import { wwwRedirect } from './lib/siteHost.js';
 const TICK_MS = 60_000;
 
 export function createApp() {
+  initSentry();
   const app = express();
   app.disable('x-powered-by');
   // Limits and consent records need the visitor's address, not the proxy's.
@@ -28,6 +32,16 @@ export function createApp() {
   // www.<APP_BASE_URL's host> is sent to APP_BASE_URL, before any body is
   // read; /health and every other host are answered here.
   app.use(wwwRedirect);
+  app.use('/webhooks', (req, res, next) => {
+    res.on('finish', () => {
+      if (res.statusCode === 401) {
+        postAlert('webhook_401', { path: pathForLog(req.originalUrl.split('?')[0]), status: 401 });
+      } else if (res.statusCode >= 500) {
+        postAlert('webhook_5xx', { path: pathForLog(req.originalUrl.split('?')[0]), status: res.statusCode });
+      }
+    });
+    next();
+  });
   app.use('/webhooks/store', express.raw({ type: '*/*' }), storeWebhookRouter);
   // Inbound texts are signed over the raw body, so keep it raw here.
   app.use('/webhooks/sms', express.raw({ type: '*/*' }), smsInboundRouter);
@@ -45,8 +59,10 @@ export function createApp() {
   app.use(publicRouter);
   app.use(mySessionsRouter);
   app.use(siteRouter);
-  // Last: any address no route answered, then any error on the way.
+  // Last: any address no route answered, then Sentry records a fault,
+  // then the branded error page.
   app.use(notFoundHandler);
+  setupSentryErrorHandler(app);
   app.use(errorHandler);
 
   return app;
@@ -150,6 +166,8 @@ async function main(): Promise<void> {
   // kill the whole server.
   process.on('unhandledRejection', (reason) => {
     console.error('Unhandled rejection (request may hang, but the process stays up):', reason);
+    captureException(reason);
+    postAlert('unhandled_rejection');
   });
 
   // One replica on Railway. Running more would need pg_try_advisory_lock
@@ -157,8 +175,7 @@ async function main(): Promise<void> {
   let running: Promise<void> | null = null;
   const tick = () => {
     if (running) return;
-    running = runTick(getDb(), new Date())
-      .then(() => undefined)
+    running = runWatchedTick(() => runTick(getDb(), new Date()))
       .catch((err) => console.error('tick failed:', err))
       .finally(() => {
         running = null;

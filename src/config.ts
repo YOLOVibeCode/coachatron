@@ -1,4 +1,44 @@
-export const APP_FEE_BPS = 500;
+/** Coachatron's fee on a payment when PLATFORM_FEE_BPS is unset: 2%
+ * (owner's decision, 2026-12-03; it was 5% before). */
+export const DEFAULT_PLATFORM_FEE_BPS = 200;
+
+/**
+ * Coachatron's fee on each payment, in basis points: the rate the relay's
+ * Connect row for this environment takes (`app_fee_bps`), which a signed
+ * buy link always charges. The two must agree, so they are changed
+ * together, environment by environment (docs/PLATFORM.md §1.1): the env
+ * var and the row within a minute of each other. Read at call time, so an
+ * environment moves without a deploy of code and tests can set it.
+ * Unset, blank, or not a whole number from 0 to 1000: the default.
+ */
+export function platformFeeBps(): number {
+  const raw = (process.env.PLATFORM_FEE_BPS ?? '').trim();
+  if (!/^\d{1,4}$/.test(raw)) return DEFAULT_PLATFORM_FEE_BPS;
+  const bps = Number(raw);
+  return bps <= 1000 ? bps : DEFAULT_PLATFORM_FEE_BPS;
+}
+
+/** The rate as a coach reads it: "2%", or "2.5%". */
+export function platformFeePercent(): string {
+  return `${platformFeeBps() / 100}%`;
+}
+
+/**
+ * The most Coachatron takes from one coach in a calendar month (in the
+ * coach's own time zone), in cents, from PLATFORM_FEE_CAP_CENTS: 7900 is
+ * $79 (owner's decision, 2026-12-03). Unset, blank, 0 or not a whole number
+ * of cents: no cap. Read at call time so tests can set it.
+ *
+ * A checkout that would pass it asks the relay for a lower fee
+ * (src/domain/feeCredit.ts), and a week after each month ends anything
+ * taken above it comes off the coach's next fees (settleMonthlyCaps).
+ */
+export function platformFeeCapCents(): number | null {
+  const raw = (process.env.PLATFORM_FEE_CAP_CENTS ?? '').trim();
+  if (!/^\d{1,7}$/.test(raw)) return null;
+  const cents = Number(raw);
+  return cents > 0 ? cents : null;
+}
 /** The marketplace terms the Money screen shows; must equal the relay Connect app's agreement_version. */
 export const SELLER_AGREEMENT_VERSION = 'v1';
 /** What a coach sells, for the payment provider's business profile. */
@@ -68,6 +108,71 @@ function envCount(name: string, fallback: number): number {
   const n = Number(raw);
   return raw !== '' && Number.isInteger(n) && n >= 0 ? n : fallback;
 }
+
+/** Coach invite links and the lower fee (SPEC.md §9.6), from
+ * COACH_INVITE_LINKS: unset, blank or any other value is 'off' (no link
+ * works and no coach sees the block), "on" turns the links on, and "credit"
+ * also lets an invite lower a fee: a payment to an invited coach gives the
+ * coach who invited them fee credit, an invited coach gets some of their
+ * own (src/domain/inviteCredit.ts), and a checkout takes a lower fee for a
+ * coach who holds fee credit (src/domain/feeCredit.ts). With "on" an invite
+ * changes no fee. Only new fee credit and new reservations look at
+ * "credit": recording a payment's fee and reading what was recorded do
+ * not. Read at call time so tests can set it. */
+export type CoachInviteStage = 'off' | 'on' | 'credit';
+
+export function coachInviteStage(): CoachInviteStage {
+  const raw = (process.env.COACH_INVITE_LINKS ?? '').trim().toLowerCase();
+  return raw === 'on' || raw === 'credit' ? raw : 'off';
+}
+
+/** One-tap invite by text (SPEC.md §9.6): a coach texts `refer` or
+ * `invite` and gets a link that opens their own Messages. Only while
+ * invite links are on, and only when COACH_INVITE_BY_TEXT is "on". Unset,
+ * those texts are handled as they are today and `/i/:code/send` is not
+ * found. Read at call time so tests can set it. I set no variable. */
+export function coachInviteByTextOn(): boolean {
+  return (process.env.COACH_INVITE_BY_TEXT ?? '').trim().toLowerCase() === 'on' && coachInviteStage() !== 'off';
+}
+
+/** How many sign-ups one coach's link lets in while sign-up is invite-only
+ * (COACH_INVITES is set). COACH_INVITE_LIMIT changes it; with 0 no link
+ * lets anyone in. Read at call time so tests can set it. */
+export function coachInviteLimit(): number {
+  return envCount('COACH_INVITE_LIMIT', 5);
+}
+
+/** The version of the invite rules a coach reads above "Get your invite
+ * link" while an invite changes no fee (COACH_INVITE_LINKS is "on"): four
+ * rules. Recorded on their link when they get or replace it. */
+export const INVITE_LINK_RULES_VERSION = 'links-1';
+/** The version of the invite rules once an invite can lower a fee
+ * (COACH_INVITE_LINKS is "credit"): five rules, and the version in the
+ * title of docs/legal/invite-rules.md. No payment gives fee credit to a
+ * coach who has not accepted it. */
+export const INVITE_RULES_VERSION = 'v1';
+/** The notice that tells an invited coach, before anything counts, that
+ * their client payments lower the fee of the coach who invited them. v1
+ * named 20% of Coachatron's fee; v2 names 25% (2026-12-03). A coach told v1
+ * keeps counting: the share only grew, for the coach who invited them, and
+ * the coach who was told pays the same. */
+export const INVITE_NOTICE_VERSION = 'v2';
+/** The notice for an invited coach who was told only about their own fee,
+ * because the coach who invited them already had as many coaches counting
+ * as may count. A coach told this way never counts. */
+export const INVITE_NOTICE_OWN_FEE_VERSION = 'v1-nofee';
+/** The share of the fee Coachatron took from a payment to an invited coach
+ * that becomes fee credit for the coach who invited them, in basis points:
+ * a quarter (owner's decision, 2026-12-03; it was 20% before). The sign-up
+ * notice names it, so a change to it is a new INVITE_NOTICE_VERSION and a
+ * change to docs/legal/invite-rules.md. */
+export const INVITE_CREDIT_BPS = 2500;
+/** How many days after the payment that fee credit can first be used. */
+export const INVITE_CREDIT_WAIT_DAYS = 7;
+/** What comes off Coachatron's own fee for a coach who was invited, in cents. */
+export const INVITE_WELCOME_CENTS = 1000;
+/** How many invited coaches count for one inviting coach at one time. */
+export const INVITE_COUNTED_MAX = 25;
 
 /** Sign-in codes per phone or email address in 24 hours. */
 export const OTP_DAILY_MAX_PER_CONTACT = 5;

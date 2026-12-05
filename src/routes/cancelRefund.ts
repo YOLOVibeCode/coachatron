@@ -1,5 +1,5 @@
 import type { DbClient } from '../db/client.js';
-import { APP_FEE_BPS } from '../config.js';
+import { platformFeePercent } from '../config.js';
 import { html, raw, type SafeHtml } from '../lib/html.js';
 import { formatCoachDollars, formatLocal } from '../lib/time.js';
 import { namesList } from '../domain/bookingMessages.js';
@@ -14,20 +14,37 @@ import { cancelPromise, type CancelRefundState, type InTimeCancel } from '../dom
 // ---- Pricing (screen 5): the coach's choice ----
 
 const CHOICES: Array<[CancelGives, string]> = [
-  ['credit', 'A session credit'],
+  ['credit', 'A credit for another session'],
   ['refund', 'A refund to their card'],
 ];
 
+export const CANCEL_GIVES_HINT_SCRIPT = raw(`<script>(function(){
+  var sel=document.getElementById('cancel_gives');
+  if(!sel)return;
+  function update(){
+    var v=sel.value;
+    document.querySelectorAll('.cancel-gives-hint').forEach(function(p){
+      p.hidden=p.getAttribute('data-gives')!==v;
+    });
+  }
+  sel.addEventListener('change',update);
+})();</script>`);
+
 /** The third field of the booking-policy form, next to the cancellation
- * window and the children limit. */
-export function cancelGivesField(policy: Pick<BookingPolicy, 'cancelGives'>): SafeHtml {
-  return html`<label for="cancel_gives">When a parent cancels in time</label>
+ * window and the people-per-booking limit. `feeLowered`: a payment to this
+ * coach that still stands was charged less than the standard fee (SPEC.md
+ * §9.6), so the note on refunds does not name the rate. */
+export function cancelGivesField(policy: Pick<BookingPolicy, 'cancelGives'>, opts: { feeLowered?: boolean } = {}): SafeHtml {
+  const fee = opts.feeLowered ? 'fee' : `${platformFeePercent()} fee`;
+  return html`<label for="cancel_gives">When a client cancels in time</label>
     <select id="cancel_gives" name="cancel_gives">
       ${CHOICES.map(([value, label]) =>
         value === policy.cancelGives ? html`<option value="${value}" selected>${label}</option>` : html`<option value="${value}">${label}</option>`,
       )}
     </select>
-    <p class="muted">For a session paid by card. A refund sends the whole payment back to the parent's card: Coachatron's ${APP_FEE_BPS / 100}% fee is returned with it, and Stripe keeps its card processing fee. Bookings already made keep the choice they were made under.</p>`;
+    <p class="muted cancel-gives-hint" data-gives="credit"${policy.cancelGives === 'credit' ? raw('') : raw(' hidden')}>The credit stays on the client's account for a future session.</p>
+    <p class="muted cancel-gives-hint" data-gives="refund"${policy.cancelGives === 'refund' ? raw('') : raw(' hidden')}>The full payment returns to the client's card, including Coachatron's ${fee}. The card company keeps its own processing fee.</p>
+    <p class="muted">Bookings already made keep the choice that was in place when they paid.</p>`;
 }
 
 /** What the policy card says a paid drop-in cancelled in time becomes. */
@@ -37,7 +54,7 @@ export function cancelGivesSummary(policy: Pick<BookingPolicy, 'cancelGives'>): 
 
 /** The card's closing line: how card refunds are made under the choice. */
 export function cardRefundsNote(policy: Pick<BookingPolicy, 'cancelGives'>): string {
-  const yours = "You can refund any payment yourself, from Money or the session's screen.";
+  const yours = "You can refund any payment yourself, from Payments or the session's screen.";
   return policy.cancelGives === 'refund'
     ? `A refund is of a whole payment: children paid for together are refunded once each of their bookings is cancelled in time, and until then a cancelled booking gets a session credit. ${yours}`
     : `Card refunds are separate. ${yours}`;

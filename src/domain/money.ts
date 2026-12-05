@@ -1,5 +1,6 @@
 import type { DbClient } from '../db/client.js';
-import { zonedTimeToUtc } from './scheduling.js';
+import { addWeeksUtc, startOfWeekUtc } from '../lib/week.js';
+import { feeWasReducedSql } from './feeCredit.js';
 
 export interface MoneySummary {
   bookedThisWeekCount: number;
@@ -12,63 +13,11 @@ export interface MoneySummary {
    * collected, whichever week its session is in. */
   refundedThisWeekCount: number;
   refundedThisWeekCents: number;
-}
-
-const WEEKDAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-
-interface LocalDateParts {
-  year: number;
-  month: number;
-  day: number;
-  weekday: number; // 0 = Sunday .. 6 = Saturday
-}
-
-/** Reads the calendar date (and weekday) that `date` falls on in `tz`,
- * using the same Intl.DateTimeFormat technique as scheduling.ts, so "this
- * week" and "next week" are computed in the coach's own timezone rather
- * than the server process's local time. */
-function localDateParts(date: Date, tz: string): LocalDateParts {
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: tz,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    weekday: 'short',
-  }).formatToParts(date);
-  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? '';
-  return {
-    year: Number(get('year')),
-    month: Number(get('month')),
-    day: Number(get('day')),
-    weekday: WEEKDAY_NAMES.indexOf(get('weekday')),
-  };
-}
-
-/** Adds `deltaDays` calendar days to a Y/M/D, using a fixed noon-UTC
- * anchor purely for the rollover arithmetic (month/year boundaries) — this
- * is calendar-date math, not wall-clock math, so it is not affected by any
- * timezone's DST transitions. */
-function addCalendarDays(year: number, month: number, day: number, deltaDays: number): { year: number; month: number; day: number } {
-  const anchor = new Date(Date.UTC(year, month - 1, day, 12));
-  anchor.setUTCDate(anchor.getUTCDate() + deltaDays);
-  return { year: anchor.getUTCFullYear(), month: anchor.getUTCMonth() + 1, day: anchor.getUTCDate() };
-}
-
-/** Midnight on the Monday of the week containing `date`, in `tz`, as a UTC
- * instant. Re-derives the correct UTC offset for that specific calendar
- * day (via zonedTimeToUtc) rather than assuming a fixed 24h/day, so it is
- * correct across a DST transition inside the week. */
-function startOfWeekUtc(date: Date, tz: string): Date {
-  const { year, month, day, weekday } = localDateParts(date, tz);
-  const daysSinceMonday = weekday === 0 ? 6 : weekday - 1;
-  const monday = addCalendarDays(year, month, day, -daysSinceMonday);
-  return zonedTimeToUtc(monday.year, monday.month, monday.day, 0, 0, tz);
-}
-
-function addWeeksUtc(weekStartUtc: Date, tz: string, weeks: number): Date {
-  const { year, month, day } = localDateParts(weekStartUtc, tz);
-  const shifted = addCalendarDays(year, month, day, weeks * 7);
-  return zonedTimeToUtc(shifted.year, shifted.month, shifted.day, 0, 0, tz);
+  /** How much less than the standard fee Coachatron took from the payments
+   * counted in collected, because the coach's fee credit (SPEC.md §9.6) or
+   * the monthly cap (§9.3) lowered it. Each payment once; 0 when none was
+   * lowered. */
+  feeReducedThisWeekCents: number;
 }
 
 interface SessionAggregate {
@@ -146,7 +95,7 @@ export async function summarizeMoney(db: DbClient, coachId: number, now: Date): 
   const nextWeekStart = addWeeksUtc(thisWeekStart, tz, 1);
   const weekAfterNextStart = addWeeksUtc(thisWeekStart, tz, 2);
 
-  const [booked, nextWeek, collected, outstanding, refunded] = await Promise.all([
+  const [booked, nextWeek, collected, outstanding, refunded, feeReduced] = await Promise.all([
     aggregateBookings(db, coachId, thisWeekStart, nextWeekStart),
     aggregateSessionSlots(db, coachId, nextWeekStart, weekAfterNextStart),
     // "Collected" is the actual gross amount charged (booking.gross_cents,
@@ -177,6 +126,26 @@ export async function summarizeMoney(db: DbClient, coachId: number, now: Date): 
        where coach_id = $1 and status = 'refunded' and refunded_at >= $2 and refunded_at < $3`,
       [coachId, thisWeekStart.toISOString(), nextWeekStart.toISOString()],
     ),
+    // What came off Coachatron's fee on the payments counted in collected,
+    // by fee credit or by the monthly cap: one row per payment, so a
+    // payment for several children counts once, and a refunded payment not
+    // at all.
+    db.query<{ total_cents: string }>(
+      `select coalesce(sum(k.use_cents + k.cap_off_cents), 0)::text as total_cents
+       from fee_checkout k
+       where k.coach_id = $1 and ${feeWasReducedSql('k')}
+         and not exists (select 1 from refund r where r.payment_ref = k.payment_ref and r.status = 'refunded')
+         and exists (
+           select 1 from booking b
+           join session s on s.id = b.session_id
+           join session_type st on st.id = s.session_type_id
+           where b.charge_id = k.payment_ref and st.coach_id = $1
+             and (b.status in ${EARNED_BOOKING_STATUSES} or ${keptAsCreditSql('b')})
+             and s.starts_at_utc >= $2
+             and s.starts_at_utc < $3
+         )`,
+      [coachId, thisWeekStart.toISOString(), nextWeekStart.toISOString()],
+    ),
   ]);
 
   return {
@@ -188,5 +157,6 @@ export async function summarizeMoney(db: DbClient, coachId: number, now: Date): 
     nextWeekCents: nextWeek.totalCents,
     refundedThisWeekCount: Number(refunded.rows[0]?.count ?? '0'),
     refundedThisWeekCents: Number(refunded.rows[0]?.total_cents ?? '0'),
+    feeReducedThisWeekCents: Number(feeReduced.rows[0]?.total_cents ?? '0'),
   };
 }

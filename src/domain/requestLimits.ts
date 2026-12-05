@@ -23,6 +23,9 @@ export const SIGNIN_CODE_LIMITS: LimitRule[] = [
   { bucket: 'code-ip-day', windowMs: DAY, max: 30 },
 ];
 
+/** At most one new sign-in code per contact per minute (resend from verify). */
+export const SIGNIN_RESEND_LIMITS: LimitRule[] = [{ bucket: 'code-resend-contact-1m', windowMs: MINUTE, max: 1 }];
+
 /** Sign-in code checks from one address. */
 export const CODE_CHECK_IP_LIMITS: LimitRule[] = [{ bucket: 'check-ip-10m', windowMs: 10 * MINUTE, max: 30 }];
 
@@ -69,6 +72,39 @@ export const BOOKING_MOVE_PER_BOOKING_LIMITS: LimitRule[] = [{ bucket: 'move-boo
 export function bookingMoveKey(bookingId: number): string {
   return `booking:${bookingId}`;
 }
+
+/** Checkouts the app asks the relay for itself, from one address: a
+ * checkout with a lower fee, or a rate reading (SPEC.md §9.6). Each one is a
+ * call to the relay and can keep some of a coach's fee credit reserved for
+ * up to 30 hours. Past these the parent pays through the signed buy link at
+ * the standard fee, so paying is never refused. A second tap on the same
+ * purchase reuses its checkout and is not counted. */
+export const FEE_CHECKOUT_LIMITS: LimitRule[] = [
+  { bucket: 'fee-checkout-ip-hour', windowMs: HOUR, max: 10 },
+  { bucket: 'fee-checkout-ip-day', windowMs: DAY, max: 30 },
+];
+
+/** The same checkouts, from one address for one coach (keyed by the coach
+ * and the address, see feeCheckoutCoachKey). Each booking form is a new
+ * booking, so without this one address could start one after another and
+ * reserve all of a coach's fee credit, and tell from the answers about how
+ * much there is. Past it the parent pays through the signed buy link at the
+ * standard fee and the coach's fee credit stays for later payments, so
+ * nothing is lost. A second tap on the same purchase reuses its checkout
+ * and is not counted here either. */
+export const FEE_CHECKOUT_COACH_LIMITS: LimitRule[] = [{ bucket: 'fee-checkout-coach-ip-day', windowMs: DAY, max: 2 }];
+
+/** The counter key for one address's checkouts with one coach: the coach's
+ * id, then the address. */
+export function feeCheckoutCoachKey(coachId: number, clientKey: string): string {
+  return `${coachId}:${clientKey}`;
+}
+
+/** A parent messaging a coach from the public page, from one address. */
+export const CLIENT_MESSAGE_LIMITS: LimitRule[] = [
+  { bucket: 'client-msg-ip-hour', windowMs: HOUR, max: 5 },
+  { bucket: 'client-msg-ip-day', windowMs: DAY, max: 15 },
+];
 
 /** The landing page's week box, from one address. */
 export const START_BOX_LIMITS: LimitRule[] = [{ bucket: 'start-ip-10m', windowMs: 10 * MINUTE, max: 30 }];

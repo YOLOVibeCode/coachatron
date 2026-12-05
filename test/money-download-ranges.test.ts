@@ -7,7 +7,7 @@ import { seedBookedSession, seedCoachWithSession, seedPackage, seedPlan } from '
 import { bookOnline, expireHolds } from './helpers/booking.js';
 import { coachCookie, postForm, quiet } from './helpers/refunds.js';
 import { bookAndPay, daysAroundNow, downloadRecords, sessionTypeName } from './helpers/csv.js';
-import { customRange, MAX_CUSTOM_DAYS, presetRange, resolveRange, type ExportRange } from '../src/domain/moneyExport.js';
+import { customRange, formatExportRangeSpan, MAX_CUSTOM_DAYS, presetRange, resolveRange, type ExportRange } from '../src/domain/moneyExport.js';
 import { recordPaidAt } from '../src/domain/paymentReceipt.js';
 import type { DbClient } from '../src/db/client.js';
 
@@ -50,6 +50,12 @@ test('this month, last month, this year and last year are read on the calendar o
   // The same moment is already 16 November, and another year's first day, east of UTC.
   assert.deepEqual(edges(presetRange('this-month', 'Asia/Tokyo', now)), ['2026-10-31T15:00:00.000Z', '2026-11-30T15:00:00.000Z', '2026-11', 'November 2026']);
   assert.deepEqual(edges(presetRange('this-year', 'Pacific/Auckland', new Date('2026-12-31T12:00:00Z')))?.slice(2), ['2027', '2027']);
+});
+
+test('formatExportRangeSpan names inclusive calendar days for presets', () => {
+  const now = new Date('2026-11-15T18:00:00Z');
+  assert.equal(formatExportRangeSpan(presetRange('this-month', CHICAGO, now), CHICAGO), 'Nov 1 – Nov 30, 2026');
+  assert.equal(formatExportRangeSpan(presetRange('this-year', CHICAGO, now), CHICAGO), 'Jan 1 – Dec 31, 2026');
 });
 
 test('custom dates run from the first day\'s midnight to the midnight after the last, whatever the clocks do that day', () => {
@@ -274,7 +280,7 @@ test('each state of a booking reads in plain words, with what paid for it, where
       await db.query('update coach set cancel_window_hours = 168 where id = $1', [seed.coach.id]);
       await cancel(await pay('Ed'));
       const fay = await pay('Fay');
-      assert.equal((await postForm(base, '/app/money/refund', cookie, { target: `b${fay}` })).headers.get('location'), '/app/money?notice=refund-refunded');
+      assert.equal((await postForm(base, '/app/money/refund', cookie, { target: `b${fay}` })).headers.get('location'), '/app/payments?notice=refund-refunded');
       const gia = await pay('Gia', 30000, { mode: 'package', package_id: String(packageId) });
       const hal = await pay('Hal', 12000, { mode: 'plan', plan_id: String(planId) });
       await seedBookedSession(db, seed.sessionId, 'Ivy', '+15551130098');

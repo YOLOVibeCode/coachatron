@@ -1,7 +1,8 @@
 import { Router, type Request, type Response } from 'express';
 import { getDb, type DbClient } from '../db/client.js';
-import { segmentCount, sendText, type SendOutcome } from '../domain/outbound.js';
+import { composeText, logTwimlReply, segmentCount, sendText, type OutboundText, type SendOutcome } from '../domain/outbound.js';
 import { findCoachByPhone, normalizePhone } from '../domain/auth.js';
+import { INVITE_ONLY_SMS, isInvited } from '../domain/invites.js';
 import { acceptOffer, answerAsk, declineOffer, hasOpenAsk, tellMemberClaimed } from '../domain/cascade.js';
 import { handleCoachMessage, keywordToken } from '../domain/assistant.js';
 import { getLivePending, logAssistant, releaseDailyReplySlot, takeDailyReplySlot } from '../domain/assistantPending.js';
@@ -131,11 +132,62 @@ function offerLink(token: string | null): string {
   return token ? `${APP_BASE_URL}/offer/${token}` : APP_BASE_URL;
 }
 
-async function replyOnce(db: DbClient, phone: string, body: string, now: Date): Promise<boolean> {
+/** Tries the send path and never throws: a failed reply must not 500 after
+ * the work already ran. */
+async function trySendReply(db: DbClient, msg: OutboundText, now: Date): Promise<SendOutcome | 'failed'> {
+  try {
+    return await sendText(db, msg, now);
+  } catch (err) {
+    console.error(
+      `sms inbound: ${msg.template} to ${msg.coachId != null ? `coach ${msg.coachId}` : 'a number'} failed:`,
+      err instanceof Error ? (err.stack ?? err.message) : err,
+    );
+    return 'failed';
+  }
+}
+
+type ReplyVia = 'relay' | 'twiml' | 'none';
+
+/** Sends `msg` and writes the webhook response. On a miss, and when
+ * `fallback` is set, the same words ride the TwiML so the coach still
+ * hears them. "I didn't catch that" passes fallback false, so a loop
+ * cannot use the second path. */
+async function deliverReply(
+  db: DbClient,
+  res: Response,
+  msg: OutboundText,
+  now: Date,
+  fallback: boolean,
+): Promise<ReplyVia> {
+  const outcome = await trySendReply(db, msg, now);
+  if (outcome === 'sent') {
+    twimlEmpty(res);
+    return 'relay';
+  }
+  if (fallback) {
+    const composed = composeText(msg.body, msg.template);
+    await logTwimlReply(db, msg, composed, now);
+    twimlMessage(res, composed);
+    return 'twiml';
+  }
+  twimlEmpty(res);
+  return 'none';
+}
+
+async function replyOnce(db: DbClient, res: Response, phone: string, body: string, now: Date): Promise<void> {
   const ok = await takeDailyReplySlot(db, phone, now);
-  if (!ok) return false;
-  await sendText(db, { to: phone, body: clipSms(body), coachId: null, template: 'auto-reply' }, now);
-  return true;
+  if (!ok) {
+    twimlEmpty(res);
+    return;
+  }
+  const via = await deliverReply(
+    db,
+    res,
+    { to: phone, body: clipSms(body), coachId: null, template: 'auto-reply' },
+    now,
+    true,
+  );
+  if (via === 'none') await releaseDailyReplySlot(db, phone, now);
 }
 
 /** The relay checks Twilio's own signature on every inbound text and
@@ -168,8 +220,28 @@ smsInboundRouter.post('/', async (req, res) => {
   const from = normalizePhone(fromRaw);
   const optOutType = formField(form, 'OptOutType');
 
-  if (!from || !body) {
-    res.status(400).send('Missing From or Body');
+  if (!from) {
+    res.status(400).send('Missing From');
+    return;
+  }
+  if (!body) {
+    const coachForEmpty = await findCoachByPhone(db, from);
+    if (coachForEmpty) {
+      await deliverReply(
+        db,
+        res,
+        {
+          to: from,
+          body: `I can only read words. Text what you need, or open ${APP_BASE_URL}/app/schedule`,
+          coachId: coachForEmpty.id,
+          template: 'assistant',
+        },
+        now,
+        true,
+      );
+      return;
+    }
+    twimlEmpty(res);
     return;
   }
 
@@ -217,9 +289,12 @@ smsInboundRouter.post('/', async (req, res) => {
     if (kw === 'Y') {
       // Someone else may have taken it a moment before. Whoever took it
       // hears it is theirs, with the details.
-      if (await acceptOffer(db, offer.id)) await tellMemberClaimed(db, offer.id);
-      else await replyOnce(db, from, OFFER_CLOSED_REPLY, now);
-      twimlEmpty(res);
+      if (await acceptOffer(db, offer.id)) {
+        await tellMemberClaimed(db, offer.id);
+        twimlEmpty(res);
+      } else {
+        await replyOnce(db, res, from, OFFER_CLOSED_REPLY, now);
+      }
       return;
     }
     if (kw === 'N') {
@@ -227,8 +302,7 @@ smsInboundRouter.post('/', async (req, res) => {
       twimlEmpty(res);
       return;
     }
-    await replyOnce(db, from, `Coachatron: reply Y or ${offerLink(offer.token)}`, now);
-    twimlEmpty(res);
+    await replyOnce(db, res, from, `Coachatron: reply Y or ${offerLink(offer.token)}`, now);
     return;
   }
 
@@ -247,21 +321,28 @@ smsInboundRouter.post('/', async (req, res) => {
       if (!(await getLivePending(db, coach.id, now))) {
         if (reply === 'N') {
           await answerAsk(db, coach.id, 'no');
+          twimlEmpty(res);
         } else {
-          await sendText(
+          await deliverReply(
             db,
+            res,
             { to: from, body: OVERFLOW_CHOICES_REPLY, coachId: coach.id, template: 'assistant' },
             now,
+            true,
           );
         }
-        twimlEmpty(res);
         return;
       }
     }
 
     const answer = await handleCoachMessage(db, coach, body, 'sms', now);
-    await sendText(db, { to: from, body: answer.text, coachId: coach.id, template: 'assistant' }, now);
-    twimlEmpty(res);
+    await deliverReply(
+      db,
+      res,
+      { to: from, body: answer.text, logBody: answer.logText, coachId: coach.id, template: 'assistant' },
+      now,
+      answer.kind !== 'unknown',
+    );
     return;
   }
 
@@ -272,49 +353,49 @@ smsInboundRouter.post('/', async (req, res) => {
     if (closed) {
       await replyOnce(
         db,
+        res,
         from,
         closed.state === 'accepted' ? `Coachatron: you took this one. Details: ${offerLink(closed.token)}` : OFFER_CLOSED_REPLY,
         now,
       );
-      twimlEmpty(res);
       return;
     }
   }
 
   if (await phoneHasBooking(db, from)) {
-    await replyOnce(db, from, `Coachatron: use your booking link at ${APP_BASE_URL}`, now);
-    twimlEmpty(res);
+    await replyOnce(db, res, from, `Coachatron: use your booking link at ${APP_BASE_URL}`, now);
     return;
   }
 
   const ok = await takeDailyReplySlot(db, from, now);
   if (ok) {
-    const token = await createStartLink(db, from, body, now);
-    let outcome: SendOutcome;
-    try {
-      outcome = await sendText(
-        db,
-        {
-          to: from,
-          body: `Got it. Tap to see your week and go live: ${APP_BASE_URL}/start/${token}`,
-          coachId: null,
-          template: 'auto-reply',
-          // A start link answers a number we do not know yet. It goes only
-          // to the number that texted, so it has a budget of its own rather
-          // than the web forms' visitor ceiling.
-          visitor: 'inbound-reply',
-        },
-        now,
-      );
-    } catch (err) {
-      await releaseDailyReplySlot(db, from, now);
-      throw err;
-    }
-    // Held by a ceiling, or the relay was busy: no link went out, so the
+    const invited = isInvited({ kind: 'phone', phone: from });
+    const token = invited ? await createStartLink(db, from, body, now) : null;
+    const via = await deliverReply(
+      db,
+      res,
+      {
+        to: from,
+        body: invited
+          ? `Got it. Tap to see your week and go live: ${APP_BASE_URL}/start/${token}`
+          : INVITE_ONLY_SMS,
+        coachId: null,
+        template: 'auto-reply',
+        // A start link answers a number we do not know yet. It goes only
+        // to the number that texted, so it has a budget of its own rather
+        // than the web forms' visitor ceiling. The invite-only reply uses
+        // the same budget so it stays one text a day.
+        visitor: 'inbound-reply',
+      },
+      now,
+      false,
+    );
+    // Held by a ceiling, or the relay was down: no link went out, so the
     // day's one reply is not used up and their next text can get it.
-    if (outcome === 'busy' || outcome === 'capped') await releaseDailyReplySlot(db, from, now);
+    if (via === 'none') await releaseDailyReplySlot(db, from, now);
+  } else {
+    twimlEmpty(res);
   }
-  twimlEmpty(res);
 });
 
 smsStatusRouter.post('/', async (req, res) => {

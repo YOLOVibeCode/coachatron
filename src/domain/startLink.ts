@@ -13,6 +13,12 @@ function tokenHash(token: string): string {
   return createHash('sha256').update(token).digest('hex');
 }
 
+/** True for text shaped like a start link's token, as createStartLink makes
+ * it: 16 random bytes in hex. Anything else names no start link. */
+export function isStartToken(value: unknown): value is string {
+  return typeof value === 'string' && /^[0-9a-f]{32}$/.test(value);
+}
+
 export async function createStartLink(
   db: DbClient,
   phone: string,
