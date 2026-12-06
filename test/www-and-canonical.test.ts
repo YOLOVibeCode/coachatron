@@ -227,6 +227,8 @@ test('the landing, legal and texting pages and a coach\'s page name their addres
         for (const [path, href] of [
           ['/', 'https://coachatron.com/'],
           ['/?utm_source=flyer', 'https://coachatron.com/'],
+          ['/make-it-pay', 'https://coachatron.com/make-it-pay'],
+          ['/make-it-pay?ref=home', 'https://coachatron.com/make-it-pay'],
           ['/terms', 'https://coachatron.com/terms'],
           ['/terms?ref=footer', 'https://coachatron.com/terms'],
           ['/privacy', 'https://coachatron.com/privacy'],
