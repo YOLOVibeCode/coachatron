@@ -12,6 +12,7 @@ import {
   START_TEXT_MAX_BYTES,
 } from "../src/lib/startCookie.js";
 import { APP_BASE_URL } from "../src/config.js";
+import { LANDING_WEEK_EXAMPLE } from "../src/lib/landingPreview.js";
 import { postSignedSms } from "./helpers/sms-webhook.js";
 
 const WEEK = {
@@ -157,6 +158,33 @@ test("the text line is hidden until COACHATRON_SMS_NUMBER is set", async () => {
       assert.match(body, /Copy number/);
       assert.match(body, /landing-sms-number/);
       assert.doesNotMatch(body, /Or text it to/);
+    });
+  } finally {
+    if (prev === undefined) delete process.env.COACHATRON_SMS_NUMBER;
+    else process.env.COACHATRON_SMS_NUMBER = prev;
+  }
+});
+
+test("landing hero QA regressions: CTA order, SMS touch target, preview demo, selectable slots", async () => {
+  const prev = process.env.COACHATRON_SMS_NUMBER;
+  process.env.COACHATRON_SMS_NUMBER = "+15551230000";
+  try {
+    await withServer(async (base) => {
+      const body = await (await fetch(`${base}/`)).text();
+      assert.match(
+        body,
+        /Set it up<\/button>[\s\S]*?class="form-alt"[\s\S]*?Set up with a form instead/,
+        "Prefer forms sits under Set it up",
+      );
+      const escapedExample = LANDING_WEEK_EXAMPLE.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      assert.match(body, new RegExp(`placeholder="${escapedExample}"`));
+      assert.match(body, /\.sms-number \{[\s\S]*min-height: var\(--touch-min\)/);
+      assert.match(body, /data-book-label="Book Thu 6:00pm"/);
+      assert.match(body, /data-book-label="Book Sat 9:00am"/);
+      assert.match(body, /class="card landing-slot on"/);
+      assert.match(body, /btn\.textContent=label/);
+      assert.doesNotMatch(body, /\.stage \{ display: none;/);
+      assert.match(body, /\.landing-slots \{[\s\S]*max-height: 11\.5rem/);
     });
   } finally {
     if (prev === undefined) delete process.env.COACHATRON_SMS_NUMBER;
