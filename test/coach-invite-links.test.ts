@@ -919,7 +919,7 @@ test('while sign-up is invite-only, a link lets a coach who is not on the list s
         assert.deepEqual(await inviterRows(db), [letIn('Riley Park', dana.id, true)]);
 
         // A mobile works the same way.
-        const texted = await form(base, '/signin/otp', { contact: '5558009001', sms_consent: '1' }, { cookie: invited });
+        const texted = await form(base, '/signin/otp', { contact: '+15558009001', sms_consent: '1' }, { cookie: invited });
         assert.equal(texted.status, 303);
         const byPhone = await signUpNewCoach(base, '+15558009001', textedCode(relay, '+15558009001'), 'Casey Reed', { skip: '1' }, invited);
         assert.equal(byPhone.status, 303);
@@ -1245,7 +1245,7 @@ test('only a phone or an email the person has proved puts them on the list: an e
           // The link lets a person whose mobile is not on the list ask for a
           // text code. Entering it leaves them at the profile step, holding
           // the sign-up cookie.
-          const asked = await form(base, '/signin/otp', { contact: '5558009101', sms_consent: '1' }, { cookie: holding(first) });
+          const asked = await form(base, '/signin/otp', { contact: '+15558009101', sms_consent: '1' }, { cookie: holding(first) });
           assert.equal(asked.status, 303);
           const verified = await postVerify(base, '+15558009101', textedCode(relay, '+15558009101'), holding(first));
           assert.equal(verified.headers.get('location'), '/signin/profile');

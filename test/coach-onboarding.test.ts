@@ -19,7 +19,7 @@ test('coach onboarding: OTP sign-in, session type, weekly schedule, public page'
       const otpRes = await fetch(`${base}/signin/otp`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ contact: '5551234567', sms_consent: '1' }),
+        body: JSON.stringify({ contact: '+15551234567', sms_consent: '1' }),
         redirect: 'manual',
       });
       assert.equal(otpRes.status, 303);

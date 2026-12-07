@@ -40,7 +40,7 @@ test('journey 1: coach signs in, creates a session type, generates a week, gets 
       const otpRes = await fetch(`${base}/signin/otp`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ contact: '5551110001', sms_consent: '1' }),
+        body: JSON.stringify({ contact: '+15551110001', sms_consent: '1' }),
         redirect: 'manual',
       });
       assert.equal(otpRes.status, 303);
@@ -224,7 +224,7 @@ test('journey 4: a new coach talks their week in and publishes it, three decisio
         await fetch(`${base}/signin/otp`, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ contact: '5550004444', sms_consent: '1' }),
+          body: JSON.stringify({ contact: '+15550004444', sms_consent: '1' }),
           redirect: 'manual',
         });
         const code = /code is (\d{6})/.exec(relay.sms.find((m) => m.to === '+15550004444')!.body)![1];

@@ -699,22 +699,28 @@ ${FEE_PICTURE_CSS}
   .coach-nav a[aria-current="page"] { color: var(--teal); font-weight: 600; }
   .sms-consent {
     display: flex;
-    gap: 12px;
+    gap: 10px;
     align-items: flex-start;
     margin: 12px 0;
     font-size: 0.95rem;
+    line-height: 1.4;
     color: var(--screen-muted);
     font-family: ui-sans-serif, system-ui, sans-serif;
     cursor: pointer;
   }
+  /* The whole label is the touch target, so the box itself stays
+     checkbox-sized and sits on the first line of the text. */
   .sms-consent input[type="checkbox"] {
-    width: auto;
-    min-width: var(--touch-min);
-    min-height: var(--touch-min);
-    flex-shrink: 0;
-    margin: 0;
+    width: 20px;
+    height: 20px;
+    min-width: 0;
+    min-height: 0;
+    padding: 0;
+    flex: none;
+    margin: 1px 0 0;
     accent-color: var(--teal);
   }
+  .sms-consent-text { flex: 1; min-width: 0; }
   .sms-consent a { color: var(--teal); }
   @media (min-width: 768px) {
     :root { --shell-max: min(640px, 100%); }
@@ -836,7 +842,7 @@ export function platformFeeDisclosureLowered(): string {
 export function smsConsentCheckbox(): SafeHtml {
   return html`<label class="sms-consent">
     <input type="checkbox" name="sms_consent" value="1" />
-    Text me booking confirmations, reminders, and session updates from Coachatron. Message frequency varies. Message and data rates may apply. Reply STOP to opt out, HELP for help. Consent is not a condition of purchase. See our <a href="/terms#sms">SMS Terms</a> and <a href="/privacy">Privacy Policy</a>.
+    <span class="sms-consent-text">Text me booking confirmations, reminders, and session updates from Coachatron. Message frequency varies. Message and data rates may apply. Reply STOP to opt out, HELP for help. Consent is not a condition of purchase. See our <a href="/terms#sms">SMS Terms</a> and <a href="/privacy">Privacy Policy</a>.</span>
   </label>`;
 }
 
@@ -905,8 +911,6 @@ ${FAVICON_LINK}
   ${SIGNIN_PAGE_CSS}
   .site-footer { margin-top: 24px; font-size: 0.9rem; }
   .site-footer a { color: var(--teal); }
-  .sms-consent { display: block; margin: 12px 0; font-size: 0.95rem; color: var(--screen-muted); }
-  .sms-consent input { margin-right: 8px; }
   .sms-once { font-size: 0.95rem; }
   .operator { font-size: 0.9rem; color: var(--screen-muted); }
 </style>
@@ -917,23 +921,35 @@ ${FAVICON_LINK}
 </html>`;
 }
 
+// Put inside single-quoted script strings: no apostrophes or backslashes.
+export const CONTACT_HINT_EMAIL = 'We will email a code to this address.';
+export const CONTACT_HINT_EMAIL_INCOMPLETE = 'Finish the email address, like you@example.com.';
+export const CONTACT_HINT_PHONE = 'We will text a code to this phone number.';
+export const CONTACT_HINT_COUNTRY_CODE = 'Start with your country code, like +1 for the US and Canada.';
+export const CONTACT_HINT_NEITHER = 'Enter an email address, or a phone number with its country code, like +1 555 555 0100.';
+
 export const CONTACT_HINT_SCRIPT = raw(`<script>
 (function(){
   var input=document.getElementById('contact');
   var hint=document.getElementById('contact-hint');
+  var consent=document.getElementById('contact-sms-consent');
   if(!input||!hint)return;
+  function show(phone){if(consent)consent.hidden=!phone;}
   function up(){
     var v=input.value.trim();
-    if(!v){hint.textContent='';return;}
+    if(!v){hint.textContent='';show(false);return;}
     if(v.indexOf('@')!==-1){
-      hint.textContent='We will email a code to this address.';
+      hint.textContent=/^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$/.test(v)?'${CONTACT_HINT_EMAIL}':'${CONTACT_HINT_EMAIL_INCOMPLETE}';
+      show(false);
       return;
     }
-    if(/^[\\d\\s()+.-]+$/.test(v)&&/[\\d]/.test(v)){
-      hint.textContent='We will text a code to this phone number (US or Canada +1 only).';
+    if(/^[\\d\\s()+.-]+$/.test(v)&&/\\d/.test(v)){
+      hint.textContent=v.charAt(0)==='+'?'${CONTACT_HINT_PHONE}':'${CONTACT_HINT_COUNTRY_CODE}';
+      show(true);
       return;
     }
-    hint.textContent='Enter an email address or a phone number with country code.';
+    hint.textContent='${CONTACT_HINT_NEITHER}';
+    show(false);
   }
   input.addEventListener('input',up);
   up();
@@ -945,13 +961,28 @@ export const VERIFY_CODE_SCRIPT = raw(`<script>
   var input=document.getElementById('code');
   var form=input&&input.closest('form');
   if(!input||!form)return;
+  var sent=false;
   function digits(v){return v.replace(/\\D/g,'').slice(0,6);}
+  // One submission per page: a second (autofill, then Enter or Continue)
+  // would find the code already used and replace the signed-in page.
+  form.addEventListener('submit',function(e){
+    if(sent){e.preventDefault();return;}
+    sent=true;
+    var b=form.querySelector('button[type=submit]');
+    if(b)b.disabled=true;
+  });
   function onInput(){
     var v=digits(input.value);
     if(input.value!==v)input.value=v;
-    if(v.length===6)form.requestSubmit();
+    if(v.length===6&&!sent)form.requestSubmit();
   }
   input.addEventListener('input',onInput);
+  window.addEventListener('pageshow',function(e){
+    if(!e.persisted)return;
+    sent=false;
+    var b=form.querySelector('button[type=submit]');
+    if(b)b.disabled=false;
+  });
 })();
 </script>`);
 
