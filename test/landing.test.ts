@@ -132,6 +132,7 @@ test("landing header, hero, sections, voice control, and footer sign-in", async 
     assert.match(body, /<h1>Say your week\. Start taking bookings\.<\/h1>/);
     assert.match(body, /Tell us your week in plain words/);
     assert.match(body, /id="week-voice"/);
+    assert.match(body, /\.week-voice\s*\{[\s\S]*?align-self:\s*center/);
     assert.match(body, /aria-label="Talk instead of typing"/);
     assert.match(body, /SpeechRecognition/);
     assert.match(body, /Voice isn't available here/);

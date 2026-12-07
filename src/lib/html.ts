@@ -522,7 +522,7 @@ export const LANDING_CSS = `
     margin: 0;
   }
   .week-voice {
-    align-self: flex-start;
+    align-self: center;
     width: 56px;
     min-width: 56px;
     height: 56px;
