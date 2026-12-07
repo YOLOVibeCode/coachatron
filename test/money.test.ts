@@ -9,7 +9,7 @@ import { seedCoachWithSession } from './helpers/fixtures.js';
 import { bookOnline, postCheckout } from './helpers/booking.js';
 import { buyerFromLocation, postStorePaid } from './helpers/store-event.js';
 import { cancelScheduledSession } from '../src/domain/cancelSession.js';
-import { APP_FEE_BPS } from '../src/config.js';
+import { platformFeeBps } from '../src/config.js';
 import { summarizeMoney } from '../src/domain/money.js';
 import { formatCoachWeekHeading } from '../src/lib/week.js';
 
@@ -148,7 +148,7 @@ test('money screen shows correct summaries after various bookings', async () => 
 
     const htmlText = await moneyRes.text();
     const now = new Date();
-    const netNext = Math.round((sessionType.price_cents * 3 * (10000 - APP_FEE_BPS)) / 10000);
+    const netNext = Math.round((sessionType.price_cents * 3 * (10000 - platformFeeBps())) / 10000);
     const nextWeekHeading = formatCoachWeekHeading(now, coach.tz, 1);
     assert.match(htmlText, /<h2>This week <span class="muted">· /);
     assert.match(htmlText, /money-card-hero-label">You receive, after fees/);

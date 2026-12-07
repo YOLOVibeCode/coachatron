@@ -34,7 +34,7 @@ test('a paid drop-in is refunded from Session detail after a confirmation, once,
       const confirm = await getPage(base, `/app/sessions/${seed.sessionId}?refund=${bookingId}`, cookie);
       assert.match(confirm, /Refund \$35\?/);
       assert.match(confirm, /Alex's booking is cancelled and the spot is free again\./);
-      assert.match(confirm, /Coachatron's 5% fee is returned with it/);
+      assert.match(confirm, /Coachatron's 2% fee is returned with it/);
       assert.match(confirm, /Confirm refund/);
       assert.equal(relay.refundCalls, 0, 'nothing is sent before the coach confirms');
 

@@ -6,7 +6,7 @@ import { withServer } from '../helpers/server.js';
 import { seedCoachWithSession, type SeededSession } from '../helpers/fixtures.js';
 import { bookOnline, postCheckout } from '../helpers/booking.js';
 import { buyerFromLocation, postCheckoutExpired, postPaymentEvent, postStorePaid } from '../helpers/store-event.js';
-import { feeCheckouts, grantFeeCredit, paymentFee } from '../helpers/fee-credit.js';
+import { feeCheckouts, feeThisMonth, grantFeeCredit, paymentFee } from '../helpers/fee-credit.js';
 import type { FakeRelay } from '../fakes/relay.js';
 import { createPendingBooking } from '../../src/domain/pricing.js';
 import {
@@ -20,6 +20,12 @@ import {
 import { summarizeMoney } from '../../src/domain/money.js';
 import { runTick } from '../../src/jobs/tick.js';
 import type { DbClient } from '../../src/db/client.js';
+
+// The fees in this file were worked out by hand at 5%, before the rate became
+// 2% (2026-12-03). The logic does not depend on the rate, so the file keeps
+// working at 5%: each test file runs in its own process, and the rate is read
+// at call time.
+process.env.PLATFORM_FEE_BPS = '500';
 
 /** Parents paying one coach at the same moment while the coach holds fee
  * credit (SPEC.md §9.6), on real Postgres (TEST_DATABASE_URL; skipped
@@ -120,9 +126,9 @@ async function rateConfirmed(reader: FeeCheckoutRequest): Promise<void> {
   await db().query(
     `insert into fee_checkout
        (coach_id, booking_id, buyer_ref, amount_cents, full_fee_cents, fee_bps, fee_cents, use_cents, status, idem_key, live, checked,
-        held_until, created_at, answered_at)
+        held_until, created_at, answered_at, rate_bps)
      values ($1, $2, 'booking:0:dropin:amt2000', 2000, 100, null, 100, 0, 'spent', $3, false, true, now(), now() - interval '1 minute',
-             now() - interval '1 minute')`,
+             now() - interval '1 minute', 500)`,
     [reader.coachId, reader.bookingId, `reading-${reader.bookingId}`],
   );
 }
@@ -224,6 +230,36 @@ test('with fee credit for one and a half reductions, two parents at once take it
       const asked = relay.charges.map((c) => [c.feeBps ?? 0, c.feeCents ?? 0]).sort((x, y) => x[0] - y[0]);
       assert.deepEqual(asked, [[3, 1], [255, 89]]);
       assert.equal(await availableFeeCredit(db(), seed.coach.id, now), 0, 'all 260 cents are reserved, and not a cent more');
+    });
+  });
+});
+
+test('two parents at once across the monthly cap: the second sees the room the first holds, so the month passes it by 1 cent at most', RACE, async () => {
+  await withEnv({ ...CREDIT, COACH_INVITE_LINKS: 'on', PLATFORM_FEE_CAP_CENTS: '7900' }, async () => {
+    await withRelay(async (relay) => {
+      const seed = await payableCoach(relay);
+      const ana = await parentPaying(seed, 'Ana');
+      const ben = await parentPaying(seed, 'Ben');
+      await rateConfirmed(await parentPaying(seed, 'Reader'));
+      // $78.00 so far this month: $1.00 of room under $79.
+      await feeThisMonth(db(), seed.coach.id, 7800);
+      const now = new Date();
+
+      const { ra, rb, seen: second } = await atOnce(ana, ben, now, waitingOrDone);
+      assert.equal(second, 'waiting', 'the second waited for the lock the first held');
+      assert.ok(ra.ok && rb.ok, 'neither failed');
+      assert.match(ra.value ?? '', HOSTED_PAGE);
+      assert.match(rb.value ?? '', HOSTED_PAGE);
+      const held = await db().query<{ cap_off_cents: number; full_fee_cents: number }>(
+        "select cap_off_cents, full_fee_cents from fee_checkout where coach_id = $1 and status = 'held' and fee_bps is not null order by id",
+        [seed.coach.id],
+      );
+      // The first takes the $1.00 of room (75 cents off $1.75); the second is at the cap and takes 1 cent.
+      assert.deepEqual(held.rows.map((r) => r.cap_off_cents), [75, 174]);
+      const counted = 7800 + held.rows.reduce((sum, r) => sum + r.full_fee_cents - r.cap_off_cents, 0);
+      assert.equal(counted, 7901);
+      const asked = relay.charges.map((c) => [c.feeBps ?? 0, c.feeCents ?? 0]).sort((x, y) => x[0] - y[0]);
+      assert.deepEqual(asked, [[3, 1], [286, 100]]);
     });
   });
 });

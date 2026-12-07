@@ -1,4 +1,44 @@
-export const APP_FEE_BPS = 500;
+/** Coachatron's fee on a payment when PLATFORM_FEE_BPS is unset: 2%
+ * (owner's decision, 2026-12-03; it was 5% before). */
+export const DEFAULT_PLATFORM_FEE_BPS = 200;
+
+/**
+ * Coachatron's fee on each payment, in basis points: the rate the relay's
+ * Connect row for this environment takes (`app_fee_bps`), which a signed
+ * buy link always charges. The two must agree, so they are changed
+ * together, environment by environment (docs/PLATFORM.md §1.1): the env
+ * var and the row within a minute of each other. Read at call time, so an
+ * environment moves without a deploy of code and tests can set it.
+ * Unset, blank, or not a whole number from 0 to 1000: the default.
+ */
+export function platformFeeBps(): number {
+  const raw = (process.env.PLATFORM_FEE_BPS ?? '').trim();
+  if (!/^\d{1,4}$/.test(raw)) return DEFAULT_PLATFORM_FEE_BPS;
+  const bps = Number(raw);
+  return bps <= 1000 ? bps : DEFAULT_PLATFORM_FEE_BPS;
+}
+
+/** The rate as a coach reads it: "2%", or "2.5%". */
+export function platformFeePercent(): string {
+  return `${platformFeeBps() / 100}%`;
+}
+
+/**
+ * The most Coachatron takes from one coach in a calendar month (in the
+ * coach's own time zone), in cents, from PLATFORM_FEE_CAP_CENTS: 7900 is
+ * $79 (owner's decision, 2026-12-03). Unset, blank, 0 or not a whole number
+ * of cents: no cap. Read at call time so tests can set it.
+ *
+ * A checkout that would pass it asks the relay for a lower fee
+ * (src/domain/feeCredit.ts), and a week after each month ends anything
+ * taken above it comes off the coach's next fees (settleMonthlyCaps).
+ */
+export function platformFeeCapCents(): number | null {
+  const raw = (process.env.PLATFORM_FEE_CAP_CENTS ?? '').trim();
+  if (!/^\d{1,7}$/.test(raw)) return null;
+  const cents = Number(raw);
+  return cents > 0 ? cents : null;
+}
 /** The marketplace terms the Money screen shows; must equal the relay Connect app's agreement_version. */
 export const SELLER_AGREEMENT_VERSION = 'v1';
 /** What a coach sells, for the payment provider's business profile. */
@@ -112,15 +152,21 @@ export const INVITE_LINK_RULES_VERSION = 'links-1';
  * coach who has not accepted it. */
 export const INVITE_RULES_VERSION = 'v1';
 /** The notice that tells an invited coach, before anything counts, that
- * their client payments lower the fee of the coach who invited them. */
-export const INVITE_NOTICE_VERSION = 'v1';
+ * their client payments lower the fee of the coach who invited them. v1
+ * named 20% of Coachatron's fee; v2 names 25% (2026-12-03). A coach told v1
+ * keeps counting: the share only grew, for the coach who invited them, and
+ * the coach who was told pays the same. */
+export const INVITE_NOTICE_VERSION = 'v2';
 /** The notice for an invited coach who was told only about their own fee,
  * because the coach who invited them already had as many coaches counting
  * as may count. A coach told this way never counts. */
 export const INVITE_NOTICE_OWN_FEE_VERSION = 'v1-nofee';
 /** The share of the fee Coachatron took from a payment to an invited coach
- * that becomes fee credit for the coach who invited them, in basis points. */
-export const INVITE_CREDIT_BPS = 2000;
+ * that becomes fee credit for the coach who invited them, in basis points:
+ * a quarter (owner's decision, 2026-12-03; it was 20% before). The sign-up
+ * notice names it, so a change to it is a new INVITE_NOTICE_VERSION and a
+ * change to docs/legal/invite-rules.md. */
+export const INVITE_CREDIT_BPS = 2500;
 /** How many days after the payment that fee credit can first be used. */
 export const INVITE_CREDIT_WAIT_DAYS = 7;
 /** What comes off Coachatron's own fee for a coach who was invited, in cents. */

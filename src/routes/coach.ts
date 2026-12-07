@@ -46,7 +46,8 @@ import {
   type FoundInvite,
 } from '../domain/invites.js';
 import {
-  APP_FEE_BPS,
+  platformFeeBps,
+  platformFeePercent,
   OTP_DAILY_MAX_PER_CONTACT,
   SELLER_AGREEMENT_VERSION,
   SELLER_PRODUCT_DESCRIPTION,
@@ -73,8 +74,9 @@ import {
   type CoachAccountInfo,
   CONTACT_HINT_SCRIPT,
   VERIFY_CODE_SCRIPT,
-  PLATFORM_FEE_DISCLOSURE,
-  PLATFORM_FEE_DISCLOSURE_LOWERED,
+  platformFeeCapWords,
+  platformFeeDisclosure,
+  platformFeeDisclosureLowered,
   SESSION_CREDITS_EXPLANATION,
   html,
   oneTimeCodeNote,
@@ -103,7 +105,7 @@ import { clockTime, dollarsToCents, LIMITS, rowId, wholeNumber } from '../lib/in
 import { canWaive, CREDIT_WITHDRAWN_SQL, waiveBooking } from '../domain/policy.js';
 import { registerPricingRoutes } from './pricingPage.js';
 import { summarizeMoney } from '../domain/money.js';
-import { paymentFeeWasReduced } from '../domain/feeCredit.js';
+import { monthCapStanding, paymentFeeWasReduced } from '../domain/feeCredit.js';
 import { moneyDownloadRouter, renderDownloadBlock } from './moneyExport.js';
 import { namesList } from '../domain/bookingMessages.js';
 import { describeAttention, listPaymentAttention, type AttentionItem } from '../domain/paymentAttention.js';
@@ -3203,7 +3205,7 @@ function renderRefundConfirm(
     effects.push(`The ${plan.creditsWithdrawn} unused session ${plan.creditsWithdrawn === 1 ? 'credit' : 'credits'} it bought ${plan.creditsWithdrawn === 1 ? 'is' : 'are'} withdrawn.`);
   }
   if (plan.kind === 'kept-payment') effects.push('This payment booked nothing, so nothing else changes.');
-  const feeReturned = opts.feeLowered ? "Coachatron's fee on this payment is returned with it" : `Coachatron's ${APP_FEE_BPS / 100}% fee is returned with it`;
+  const feeReturned = opts.feeLowered ? "Coachatron's fee on this payment is returned with it" : `Coachatron's ${platformFeePercent()} fee is returned with it`;
   effects.push(`The whole ${amount} goes back to the card it came from. ${feeReturned}; Stripe keeps its card processing fee.`);
   effects.push(
     plan.reachable
@@ -3539,8 +3541,21 @@ const RETURN_NOTICES: Record<string, string> = {
 
 const PAYMENTS_CONNECT_PATH = '/app/money/payments';
 
+/** While a monthly cap is set (SPEC.md §9.3): what counts toward it so far
+ * this month, or that it is reached. */
+function renderFeeCapLine(standing: { capCents: number; countedCents: number } | null): SafeHtml {
+  if (!standing) return raw('');
+  const cap = formatCoachDollars(standing.capCents);
+  if (standing.countedCents >= standing.capCents) {
+    return html`
+          <p class="muted fee-cap-line">You reached ${cap} this month. Coachatron takes 1 cent a payment until next month. If we ever take more, the difference comes off your next fees.</p>`;
+  }
+  return html`
+          <p class="muted fee-cap-line">Coachatron's fee this month: ${formatCoachDollars(standing.countedCents)}. It never goes over ${cap}.</p>`;
+}
+
 function netAfterPlatformFee(grossCents: number): number {
-  return Math.round((grossCents * (10000 - APP_FEE_BPS)) / 10000);
+  return Math.round((grossCents * (10000 - platformFeeBps())) / 10000);
 }
 
 function sessionCreditsLabel(count: number): string {
@@ -3549,7 +3564,7 @@ function sessionCreditsLabel(count: number): string {
 
 function renderPaymentsPageTopBanner(state: PaymentsState, notice: string | null, error: string | null) {
   if (state.kind !== 'start' && state.kind !== 'finish') return raw('');
-  const feePercent = `${APP_FEE_BPS / 100}%`;
+  const feePercent = platformFeePercent();
   if (state.kind === 'finish') {
     return html`<div class="payments-banner" role="status">
         <p><strong>Clients can't book yet</strong></p>
@@ -3563,7 +3578,7 @@ function renderPaymentsPageTopBanner(state: PaymentsState, notice: string | null
   }
   return html`<div class="payments-banner" role="status">
       <p><strong>Clients can't book yet</strong></p>
-      <p class="payments-banner-lead">Connect a payment account so clients can pay you when they book. Coachatron keeps ${feePercent} of each payment.</p>
+      <p class="payments-banner-lead">Connect a payment account so clients can pay you when they book. Coachatron keeps ${feePercent} of each payment${platformFeeCapWords()}.</p>
       ${notice ? html`<p>${notice}</p>` : raw('')}
       <form method="post" action="${PAYMENTS_CONNECT_PATH}">
         <label><input type="checkbox" name="agree" value="1" /> I accept the Coachatron marketplace terms (${SELLER_AGREEMENT_VERSION}).</label>
@@ -3727,6 +3742,7 @@ async function renderPaymentsPage(
   const weekDates = formatWeekRangeLabel(weekFrom, weekTo, coach.tz);
   const notice = opts.notice ?? null;
   const error = opts.error ?? null;
+  const capLine = renderFeeCapLine(await monthCapStanding(db, coach.id, now));
 
   res.status(opts.status ?? 200).send(
     page(
@@ -3745,7 +3761,7 @@ async function renderPaymentsPage(
           ${summary.refundedThisWeekCount > 0
             ? html`<p class="muted">Refunded: ${formatDollars(summary.refundedThisWeekCents)} (${summary.refundedThisWeekCount} ${summary.refundedThisWeekCount === 1 ? 'payment' : 'payments'}). Refunded bookings are not counted above.</p>`
             : raw('')}
-          <p class="muted">${feeOffCents > 0 ? PLATFORM_FEE_DISCLOSURE_LOWERED : PLATFORM_FEE_DISCLOSURE}</p>
+          <p class="muted">${feeOffCents > 0 ? platformFeeDisclosureLowered() : platformFeeDisclosure()}</p>${capLine}
         </div>
         <h2>Session credits held by clients</h2>
         <div class="card">

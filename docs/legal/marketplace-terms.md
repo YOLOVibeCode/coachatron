@@ -124,6 +124,12 @@ A lower or waived rate for one coach as such is still not built: without fee
 credit the fee is one rate for every coach in an environment, set on the
 relay and applied at each charge.]
 
+[Attorney: on 2026-12-03 the owner set the fee to 2%, never more than $79
+a month, for every coach. Both lower the fee, so they apply under "We may
+lower or waive the platform fee" without a new version. The 5% above stays
+the most this version allows; a v2 that states 2% and the monthly cap is
+for your pass.]
+
 [Attorney: raising that rate raises it at once for every connected coach,
 including any who never accepted a new version. Accepting a version gates
 starting or updating payment onboarding (section 1), not charges. Decide the

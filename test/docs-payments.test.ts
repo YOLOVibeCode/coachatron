@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import {
-  APP_FEE_BPS,
+  DEFAULT_PLATFORM_FEE_BPS,
   BOOKING_HOLD_MINUTES,
   INVITE_COUNTED_MAX,
   INVITE_CREDIT_BPS,
@@ -84,11 +84,17 @@ test('payment docs describe Stripe Connect, not a Square payment flow', () => {
   assert.match(architecture, /merchant of record/);
 });
 
-test('docs and the coach terms draft state the platform fee the app is configured with', () => {
-  const percent = `${APP_FEE_BPS / 100}%`;
-  assert.match(section(read('SPEC.md'), '### 9.1 Architecture'), new RegExp(`${APP_FEE_BPS} bps \\(${percent}\\)`));
-  assert.match(read('docs/PLATFORM.md'), new RegExp(`"appFeeBps": ${APP_FEE_BPS}`));
-  assert.match(read('docs/legal/marketplace-terms.md'), new RegExp(`${percent} \\(${APP_FEE_BPS} basis points\\)`));
+test('docs state the platform fee the app is configured with, and the coach terms allow it', () => {
+  const percent = `${DEFAULT_PLATFORM_FEE_BPS / 100}%`;
+  assert.match(section(read('SPEC.md'), '### 9.1 Architecture'), new RegExp(`${DEFAULT_PLATFORM_FEE_BPS} bps \\(${percent}\\)`));
+  assert.match(read('docs/PLATFORM.md'), new RegExp(`"appFeeBps": ${DEFAULT_PLATFORM_FEE_BPS}`));
+  assert.match(read('README.md'), new RegExp(`\\| \`PLATFORM_FEE_BPS\` \\| Optional\\. Coachatron's fee on each payment, in basis points \\(default \`${DEFAULT_PLATFORM_FEE_BPS}\`, ${percent}\\)`));
+  // The v1 terms coaches accepted name 5%. The fee is lower, which they
+  // allow without a new version; a higher fee would need one.
+  const terms = read('docs/legal/marketplace-terms.md');
+  assert.match(terms, /\*\*Platform fee: 5% \(500 basis points\) of each payment\*\*/);
+  assert.match(terms, /We may lower or waive the platform fee for you \(for example, during a pilot\)\s+without a new version of these terms\./);
+  assert.ok(DEFAULT_PLATFORM_FEE_BPS <= 500, 'the fee is never above what the accepted terms allow');
 });
 
 test('docs say the fee is one rate per environment, that a lower fee on one payment needs no relay change, and that a per-coach rate is not built', () => {
@@ -157,7 +163,7 @@ test('docs say a tap made while the first relay call is still running is counted
 test('docs say how an invite lowers a fee, with the numbers the code works with, and that only one level exists', () => {
   const share = `${INVITE_CREDIT_BPS / 100}%`;
   const welcome = `\\$${INVITE_WELCOME_CENTS / 100}`;
-  assert.deepEqual([share, INVITE_CREDIT_WAIT_DAYS, INVITE_WELCOME_CENTS, INVITE_COUNTED_MAX], ['20%', 7, 1000, 25], 'the documents below are written for these');
+  assert.deepEqual([share, INVITE_CREDIT_WAIT_DAYS, INVITE_WELCOME_CENTS, INVITE_COUNTED_MAX], ['25%', 7, 1000, 25], 'the documents below are written for these');
   const invites = section(read('SPEC.md'), '### 9.6 Coach invites');
   assert.match(invites, /\*\*Fee credit from invited coaches\.\*\* \*\(Built 2026-11-30, behind the same\s+switch: `COACH_INVITE_LINKS=credit`\. Not switched on in production\.\)\*/);
   assert.match(invites, new RegExp(`${share} of the fee Coachatron took from that payment`));
@@ -180,7 +186,7 @@ test('docs say how an invite lowers a fee, with the numbers the code works with,
   const platform = section(read('docs/PLATFORM.md'), '### 2.2 From publish to a paid booking');
   assert.match(platform, /\*\*Fee credit from invited coaches\*\* \*\(2026-11-30, SPEC\.md §9\.6;\s+`src\/domain\/inviteCredit\.ts`, migration 0048\)\*/);
   assert.match(platform, /\*\*Decided once\.\*\* Only the call that first inserts the payment's\s+`payment_fee` row decides/);
-  assert.match(platform, /`amount_cents` `floor\(fee × 2000 \/ 10000\)`/);
+  assert.match(platform, new RegExp(`\`amount_cents\` \`floor\\(fee × ${INVITE_CREDIT_BPS} \\/ 10000\\)\``));
   assert.match(platform, /`POST \/app\/payments\/invite-notice`/);
   assert.match(platform, /nobody else is looked up, and `level` is 1 on every row/);
   assert.doesNotMatch(platform, /Nothing gives\s+a coach fee credit yet/);
@@ -199,6 +205,9 @@ test('docs say how an invite lowers a fee, with the numbers the code works with,
   assert.match(rules, new RegExp(`At most ${INVITE_COUNTED_MAX} coaches you invited count at one time`));
   assert.match(rules, new RegExp(`We take ${welcome} off our own fee on their first client payments`));
   assert.match(rules, /You get nothing from coaches they\s+invite/);
+  // What comes off still counts toward the monthly cap (SPEC.md §9.3).
+  assert.match(rules, /Our fee is never more than \$79 in a calendar month\. What comes off still\s+counts toward that \$79/);
+  assert.match(invites, /the fee credit a coach uses\s+counts toward it, so it still lowers what a coach who reaches the cap\s+pays/);
   const privacy = read('docs/legal/privacy-payments.md');
   assert.match(privacy, /Built behind a\s+switch \(`COACH_INVITE_LINKS=credit`\) that is not set in production/);
   assert.doesNotMatch(privacy, /\(`invite-rules\.md`\)\. Not built\./);
@@ -249,7 +258,7 @@ test('docs say that a payment is settled by the switch when its fee record is fi
   for (const sentence of leaning) assert.ok(sentence.includes('(`docs/PLATFORM.md` §2.2, the rate guard)'), sentence);
   assert.doesNotMatch(invites, /(?:rate reading|standard rate) \(above\)/);
   assert.equal(read('SPEC.md').match(/rate reading/g)?.length, 2, 'SPEC.md says nothing else about it');
-  assert.match(platform, /\*\*The rate guard\.\*\* The plan assumes the relay's default is still 500\. That is confirmed by a reading: a checkout of \$20 or more asked for without `feeBps`/);
+  assert.match(platform, /\*\*The rate guard\.\*\* The plan assumes the relay's default is the rate in `PLATFORM_FEE_BPS`\.\s+That is confirmed by a reading: a checkout of \$20 or more asked for without `feeBps`/);
 });
 
 test('docs describe refunds as built and name the relay refund route and events', () => {

@@ -1,4 +1,5 @@
 import express from 'express';
+import { platformFeeBps } from '../../src/config.js';
 import { randomBytes } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import { listenLoopback } from '../helpers/listen.js';
@@ -197,7 +198,9 @@ export async function startFakeRelay(): Promise<FakeRelay> {
     refundCalls: 0,
     refundStatus: 'succeeded' as 'succeeded' | 'pending' | 'failed',
     refundError: null as { status: number; code: string } | null,
-    feeDefaultBps: 500,
+    // The row's rate, which the app's rate must equal (PLATFORM_FEE_BPS),
+    // and its ceiling (app_fee_bps_max), 500 as on the rows.
+    feeDefaultBps: platformFeeBps(),
     feeCeilingBps: 500,
     testPinned: false,
     chargeNext: null as { status: number; code: string } | { text: string } | 'hang' | null,

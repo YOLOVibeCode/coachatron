@@ -10,6 +10,7 @@ import {
   INVITE_NOTICE_VERSION,
   INVITE_RULES_VERSION,
   INVITE_WELCOME_CENTS,
+  platformFeeCapCents,
 } from '../config.js';
 import { countCounted, COUNTS_SQL, lockInviter, NOT_TOLD_YET_SQL } from './invites.js';
 
@@ -197,9 +198,13 @@ export async function answerInviteNotice(db: DbClient, coachId: number, answer: 
   });
 }
 
-/** Whether a coach holds any fee credit row at all, usable or not. */
+/** Whether a coach holds any fee credit row, usable or not, that waits for
+ * invites to lower fees again. What the monthly cap gave back (source
+ * `cap`) is used whatever the invite stage, and so is a person's `adjust`
+ * row while a cap is set, so neither counts here. */
 export async function hasFeeCreditRow(db: DbClient, coachId: number): Promise<boolean> {
-  const result = await db.query('select 1 from fee_credit where coach_id = $1 limit 1', [coachId]);
+  const waiting = platformFeeCapCents() === null ? ['invite', 'welcome', 'adjust'] : ['invite', 'welcome'];
+  const result = await db.query('select 1 from fee_credit where coach_id = $1 and source = any($2::text[]) limit 1', [coachId, waiting]);
   return result.rows.length > 0;
 }
 
