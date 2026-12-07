@@ -113,7 +113,7 @@ async function signUp(base: string, relay: { sms: Array<{ to: string; body: stri
   await fetch(`${base}/signin/otp`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ contact: digits, sms_consent: '1' }),
+    body: JSON.stringify({ contact: `+1${digits}`, sms_consent: '1' }),
     redirect: 'manual',
   });
   const phone = `+1${digits}`;
