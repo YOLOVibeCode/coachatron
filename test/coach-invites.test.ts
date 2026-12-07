@@ -77,7 +77,7 @@ test('an uninvited contact is refused at sign-in and no code is sent', async () 
         assert.equal(relay.emails.length, 0);
         assert.equal((await db.query("select id from otp_code where email = 'pat@example.com'")).rows.length, 0);
 
-        const phone = await form(base, '/signin/otp', { contact: '5551112222', sms_consent: '1' });
+        const phone = await form(base, '/signin/otp', { contact: '+15551112222', sms_consent: '1' });
         assert.equal(phone.status, 422);
         assert.equal(relay.sms.length, 0);
         assert.equal((await db.query("select id from otp_code where phone = '+15551112222'")).rows.length, 0);
@@ -101,7 +101,7 @@ test('an existing coach who is not on the list still signs in', async () => {
     await createCoach(db, { phone: '+15553334444', email: 'jamie@example.com', name: 'Jamie', tz: 'America/Chicago' });
     await withEnv({ COACH_INVITES: 'testers@example.com' }, async () => {
       await withServer(async (base) => {
-        const res = await form(base, '/signin/otp', { contact: '5553334444', sms_consent: '1' });
+        const res = await form(base, '/signin/otp', { contact: '+15553334444', sms_consent: '1' });
         assert.equal(res.status, 303);
         assert.equal(relay.sms.length, 1);
         assert.match(relay.sms[0].body, /code is \d{6}/);

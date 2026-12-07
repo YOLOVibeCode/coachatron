@@ -34,7 +34,7 @@ test('verify step: short code, resend notice, and resend cooldown', async () => 
       assert.match(await tooSoon.text(), /Wait about a minute/);
 
       const page = await (await fetch(`${base}/signin/verify?to=pat%40example.com&sent=1`)).text();
-      assert.match(page, /Code sent/);
+      assert.match(page, /We sent a new code\. Use the latest one/);
     });
   });
 });
