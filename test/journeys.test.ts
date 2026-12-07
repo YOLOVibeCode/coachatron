@@ -7,6 +7,7 @@ import { seedCoachWithSession, seedRosterMember, seedBookedSession, seedWaitlist
 import { checkOverflow } from '../src/domain/cascade.js';
 import { buyerFromLocation, postStorePaid } from './helpers/store-event.js';
 import { postSignedSms } from './helpers/sms-webhook.js';
+import { weekWindowUtc } from '../src/lib/week.js';
 
 /**
  * End-to-end smoke test for the three journeys named in the idea's "I will
@@ -145,6 +146,11 @@ test('journey 2: parent books and pays a drop-in via the fake relay', async () =
       assert.equal(bookingRows.rows[0].payment_source, 'DropIn');
 
       // The coach's Money screen reflects the collection (SPEC.md example).
+      // It counts this week's sessions; the seeded one is a day out, which on
+      // a Sunday is next week, so it moves inside this week first.
+      const { from, to } = weekWindowUtc(new Date(), 'America/Chicago', 0);
+      const midWeek = new Date((from.getTime() + to.getTime()) / 2);
+      await db.query('update session set starts_at_utc = $1 where id = $2', [midWeek.toISOString(), seed.sessionId]);
       const token = await (await import('../src/domain/auth.js')).createCoachSession(db, seed.coach.id);
       const moneyRes = await fetch(`${base}/app/payments`, { headers: { cookie: `cx_session=${token}` } });
       assert.equal(moneyRes.status, 200);
