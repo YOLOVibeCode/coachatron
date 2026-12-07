@@ -15,6 +15,12 @@ import { countCounted, makeInviteLink } from '../../src/domain/invites.js';
 import { INVITE_COUNTED_MAX } from '../../src/config.js';
 import type { DbClient } from '../../src/db/client.js';
 
+// The fees in this file were worked out by hand at 5%, before the rate became
+// 2% (2026-12-03). The logic does not depend on the rate, so the file keeps
+// working at 5%: each test file runs in its own process, and the rate is read
+// at call time.
+process.env.PLATFORM_FEE_BPS = '500';
+
 /** Fee credit from invited coaches at the same moment (SPEC.md §9.6), on
  * real Postgres (TEST_DATABASE_URL; skipped without it). At most 25
  * coaches count for one inviting coach: a sign-up, and an OK on the
@@ -119,7 +125,7 @@ async function toldOf(coachId: number): Promise<Told> {
   return rows.rows[0];
 }
 
-const COUNTS: Told = { notice_version: 'v1', told: true, ended: false, welcomes: 1 };
+const COUNTS: Told = { notice_version: 'v2', told: true, ended: false, welcomes: 1 };
 const NEVER_COUNTS: Told = { notice_version: 'v1-nofee', told: false, ended: false, welcomes: 1 };
 
 type Outcome<T> = { ok: true; value: T } | { ok: false; error: unknown };
@@ -440,7 +446,7 @@ test('a paid event and a second one for the same payment at once give one fee re
     );
     assert.equal(seen, 'waiting', 'the second waited for the record the first was writing');
     assert.ok(ra.ok && rb.ok, 'neither failed');
-    assert.deepEqual(await givenFor('ns_pay_race_twice'), [{ coach_id: inviter.id, source_coach_id: riley.coach.id, fee_cents: 300, amount_cents: 60, level: 1 }], 'one row');
+    assert.deepEqual(await givenFor('ns_pay_race_twice'), [{ coach_id: inviter.id, source_coach_id: riley.coach.id, fee_cents: 300, amount_cents: 75, level: 1 }], 'one row');
     assert.equal((await db().query("select 1 from payment_fee where payment_ref = 'ns_pay_race_twice'")).rows.length, 1);
     // A third, later on, changes nothing either.
     await settlePaidFee(db(), facts(riley, 'ns_pay_race_twice'), new Date());
@@ -468,7 +474,7 @@ test('two events for one payment delivered at the same moment book once and give
         assert.deepEqual(answers.map((res) => res.status), [200, 200]);
         assert.equal((await db().query("select 1 from booking where charge_id = 'ns_pay_race_http' and status = 'booked'")).rows.length, 1, 'booked once');
         assert.deepEqual([(await paymentFee(db(), 'ns_pay_race_http'))?.fee_cents, (await paymentFee(db(), 'ns_pay_race_http'))?.fee_source], [300, 'rate']);
-        assert.deepEqual(await givenFor('ns_pay_race_http'), [{ coach_id: inviter.id, source_coach_id: riley.coach.id, fee_cents: 300, amount_cents: 60, level: 1 }]);
+        assert.deepEqual(await givenFor('ns_pay_race_http'), [{ coach_id: inviter.id, source_coach_id: riley.coach.id, fee_cents: 300, amount_cents: 75, level: 1 }]);
       });
     });
   });
@@ -517,7 +523,7 @@ test('a paid event does not wait long for a lock its fee credit needs: the payme
         // the fee credit, as the event would have, and only once.
         assert.ok((await repairPaymentFees(db(), new Date())) >= 1);
         assert.deepEqual([(await paymentFee(db(), 'ns_pay_race_locked'))?.fee_cents, (await paymentFee(db(), 'ns_pay_race_locked'))?.fee_source], [300, 'rate']);
-        const once = [{ coach_id: inviter.id, source_coach_id: riley.coach.id, fee_cents: 300, amount_cents: 60, level: 1 }];
+        const once = [{ coach_id: inviter.id, source_coach_id: riley.coach.id, fee_cents: 300, amount_cents: 75, level: 1 }];
         assert.deepEqual(await givenFor('ns_pay_race_locked'), once);
         await repairPaymentFees(db(), new Date());
         assert.deepEqual(await givenFor('ns_pay_race_locked'), once);
@@ -559,7 +565,7 @@ test('on Postgres as in tests: only the call that first writes the fee record gi
       console.error = original;
     }
 
-    // A payment whose first event names its checkout gives a fifth of the lower fee.
+    // A payment whose first event names its checkout gives a quarter of the lower fee.
     const other = await createPendingBooking(db(), { sessionId: riley.sessionId, capacity: 20, athleteName: 'Bo', contactPhone: '+15554442002', contactEmail: null });
     assert.ok(other);
     await db().query(
@@ -572,8 +578,8 @@ test('on Postgres as in tests: only the call that first writes the fee record gi
     );
     const paidAt = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000);
     await settlePaidFee(db(), facts(riley, 'ns_pay_pg_named', { bookingIds: [other.id], checkoutRef: 'ns_chk_pgnamed000001', paidAt }), new Date());
-    assert.deepEqual(await givenFor('ns_pay_pg_named'), [{ coach_id: inviter.id, source_coach_id: riley.coach.id, fee_cents: 240, amount_cents: 48, level: 1 }]);
-    assert.equal(await availableFeeCredit(db(), inviter.id, new Date()), 48, 'usable a week after the payment');
+    assert.deepEqual(await givenFor('ns_pay_pg_named'), [{ coach_id: inviter.id, source_coach_id: riley.coach.id, fee_cents: 240, amount_cents: 60, level: 1 }]);
+    assert.equal(await availableFeeCredit(db(), inviter.id, new Date()), 60, 'usable a week after the payment');
     assert.equal(await availableFeeCredit(db(), inviter.id, new Date(paidAt.getTime() + 6 * 24 * 60 * 60 * 1000)), 0);
     // A payment made a moment before both gives nothing, and one made at
     // that moment gives, here as on the test database: it is the database
@@ -583,7 +589,7 @@ test('on Postgres as in tests: only the call that first writes the fee record gi
     assert.deepEqual([(await paymentFee(db(), 'ns_pay_pg_too_early'))?.fee_cents, (await paymentFee(db(), 'ns_pay_pg_too_early'))?.fee_source], [300, 'rate']);
     assert.deepEqual(await givenFor('ns_pay_pg_too_early'), []);
     await settlePaidFee(db(), facts(riley, 'ns_pay_pg_in_time', { paidAt: nineDaysAgo }), new Date());
-    assert.deepEqual(await givenFor('ns_pay_pg_in_time'), [{ coach_id: inviter.id, source_coach_id: riley.coach.id, fee_cents: 300, amount_cents: 60, level: 1 }]);
+    assert.deepEqual(await givenFor('ns_pay_pg_in_time'), [{ coach_id: inviter.id, source_coach_id: riley.coach.id, fee_cents: 300, amount_cents: 75, level: 1 }]);
     // The database refuses any other level here too.
     await assert.rejects(
       db().query("insert into fee_credit (coach_id, source, payment_ref, level, amount_cents, usable_at) values ($1, 'invite', 'ns_pay_pg_named', 2, 9, now())", [inviter.id]),

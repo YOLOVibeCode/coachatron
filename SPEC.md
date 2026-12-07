@@ -435,8 +435,8 @@ How the relay sets up each coach's account (`stripe/adapter.js` in the relay):
 - **Onboarding is Stripe-hosted.** After the coach accepts the marketplace
   terms (v1) on the Money screen, a relay link opens Stripe's form for identity
   and bank details, then returns to `/app/money`.
-- **Platform fee: 500 bps (5%)**, held on the relay's Connect row for the
-  product (§9.3). A signed buy link carries no fee, and the relay applies the
+- **Platform fee: 200 bps (2%)**, held on the relay's Connect row for the
+  product and in the app's `PLATFORM_FEE_BPS` (§9.3). A signed buy link carries no fee, and the relay applies the
   row's. Coachatron names a fee only to ask for a lower one on a single
   checkout, when the coach holds fee credit (§9.6).
 
@@ -472,31 +472,57 @@ for two children with one phone draws from one pool.
 
 ### 9.3 Our cut
 
-**Locked 2026-09-22: free to the coach, 5% application fee on each transaction**,
-on top of Stripe's processing (its standard US online card rate, 2.9% + 30¢,
-when this was written), which Stripe takes from the coach's account.
-*(Updated 2026-11-30: 5% is the standard fee and the most a payment takes. A
-payment to a coach who holds fee credit can take less, §9.6.)*
+**Decided 2026-12-03 (owner): free to the coach, 2% application fee on each
+transaction, never more than $79 a month**, on top of Stripe's processing (its
+standard US online card rate, 2.9% + 30¢, when this was written), which Stripe
+takes from the coach's account. 2% is the standard fee and the most a payment
+takes; a payment to a coach who holds fee credit, or whose month reaches
+the cap, takes less (§9.6, below). *(Locked 2026-09-22 at 5%. A
+competitor scan on 2026-12-03 found 5% cost a coach more than the flat-fee
+tools they compare it with once they book a few hundred dollars a month.)*
 
 The rate is the ease. A coach has a bookable link in five minutes, a parent
 pays with no account, and a full session texts the next coach. On a $35
-session that is $1.75, on top of Stripe. The text assistant — set something up
+session that is 70¢, on top of Stripe. The text assistant — set something up
 by text, or ask and wait for Y — is included. It is the same work for a small
-book and a large one, so the rate stays 5% rather than climbing with the
+book and a large one, so the rate stays one rate rather than climbing with the
 lessons. A lower rate is still how the product spreads: one coach's athletes
 and roster are how the next coach shows up. FieldView's 10% is a different
 product: a paid stream the team did not previously sell.
 
-The rate is one number per environment: `app_fee_bps` (500) on the relay's
-Connect row, read at each charge. Changing it needs no deploy, and it changes
-the fee for every coach in that environment at once; no connected coach keeps
-the old rate. *(Updated 2026-11-03: this said a higher default would reach
-only coaches who connect later.)*
+The rate is one number per environment: `app_fee_bps` on the relay's Connect
+row, read at each charge, and the app's `PLATFORM_FEE_BPS`, read at call
+time (default 200). The two are changed together, within a minute, with no
+deploy of code (`docs/PLATFORM.md` §1.1). Changing them changes the fee for
+every coach in that environment at once; no connected coach keeps the old
+rate. *(Updated 2026-11-03: this said a higher default would reach only
+coaches who connect later. Updated 2026-12-03: the rate was 500 in code.)*
 
-Offer a **$49/mo, 0% fee** plan once a coach clears roughly $1,000/mo in
-bookings — at 5%, that is the crossover, and letting them switch themselves
-is how a growing coach stays. Like zero-rating a pilot coach, this needs a
-per-coach rate, which is not built.
+*(Updated 2026-12-03: a $49/mo, 0% fee plan was offered here for coaches past
+about $1,000/mo at 5%. The monthly cap replaces it: no coach pays more than
+$79 a month.)*
+
+**The monthly cap.** `PLATFORM_FEE_CAP_CENTS` (7900; unset is no cap) is the
+most Coachatron takes from one coach in a calendar month, in the coach's own
+time zone. What counts toward it is each payment's fee plus the fee credit
+used on it (§9.6), so a coach's savings from invites still lower what they
+pay once they reach it: a month costs `min(2% of payments, $79)` less the
+savings used. Refunded payments do not count, nor, in production, test ones.
+Only payments recorded while a cap was set count (`payment_fee.month_cap_cents`).
+
+It is kept in two layers. At checkout, once a payment would take the month
+past the cap, Coachatron asks the relay's charge route for the fee left
+under it (1 cent once the cap is reached), counting checkouts still open,
+under the same per-coach lock as fee credit. The relay charges every signed
+buy link the full rate and never totals a month, so every way that gives
+up (the relay slow or refusing, the rate guard, request limits) takes the
+full rate. So a week after each month ends, the tick settles the month: what
+it took above the cap becomes one `fee_credit` row, source `cap`, usable at
+once, that comes off the coach's next fees. Nothing is paid out. Each month
+is settled once (`fee_cap_month`); a refund or a paid event that arrives
+after that changes nothing. The Payments screen shows the month so far, or
+that the cap is reached, and the fee line and the landing page name the cap
+while it is set. Detail in `docs/PLATFORM.md` §2.2.
 
 A lower fee on one payment needs no relay change. Coachatron's buy links
 carry no fee, and the relay gives a public buy link the Connect row's rate;
@@ -703,8 +729,8 @@ stops counting while that payment is refunded, and credit spent on a
 payment that is refunded can be used again. The fee Coachatron took is
 recorded for every payment (`payment_fee`), with the switch set or not. In
 a week that includes a payment at a lower fee, "You receive, after fees" on
-Payments includes what came off and one line says so, and no screen says 5%
-about a payment that was charged less. No new screen. Detail in
+Payments includes what came off and one line says so, and no screen names the
+full rate about a payment that was charged less. No new screen. Detail in
 `docs/PLATFORM.md` §2.2.
 
 **Fee credit from invited coaches.** *(Built 2026-11-30, behind the same
@@ -712,11 +738,16 @@ switch: `COACH_INVITE_LINKS=credit`. Not switched on in production.)* This
 is how a coach comes to hold fee credit.
 
 - **From payments.** When clients pay a coach who signed up with another
-  coach's link, 20% of the fee Coachatron took from that payment becomes
+  coach's link, 25% of the fee Coachatron took from that payment becomes
   fee credit for the coach who invited them (`fee_credit`, source `invite`),
   rounded down to whole cents and usable 7 days after the payment. It is a
   share of the fee actually taken: a payment whose own fee was lowered gives
-  a share of the lower fee, and a fee under 5 cents gives nothing. A sign-up
+  a share of the lower fee, and a fee under 4 cents gives nothing. *(Decided
+  2026-12-03 (owner): 25%, with the fee at 2%. It was 20% of 5%. The
+  sign-up notice that names it is version `v2`; coaches told `v1` keep
+  counting.)* While a monthly cap is set (§9.3) the fee credit a coach uses
+  counts toward it, so it still lowers what a coach who reaches the cap
+  pays, and the block and the landing page say so in one sentence. A sign-up
   alone gives the inviting coach nothing. It is never paid out: it only
   lowers Coachatron's fee on the inviting coach's own client payments, as
   above.
@@ -745,7 +776,7 @@ is how a coach comes to hold fee credit.
   rate guard), it takes the standard fee, and the $10 starts with the next.
 - **Told first.** Nothing counts until the invited coach was told. The
   sign-in page and every form that can create the account (profile, confirm
-  mobile, start link) say who invited them, that 20% of Coachatron's fee on
+  mobile, start link) say who invited them, that 25% of Coachatron's fee on
   each payment their clients make comes off that coach's fee, that it costs
   them nothing, and that from it that coach can tell about how much they
   are paid in total. The form that makes the account carries which notice
@@ -950,7 +981,7 @@ hide-from-public, 0045 the text assistant's review link. 0046 is coach
 invite links, 0047 the lower fee at checkout, and 0048 when a coach accepted
 the invite rules, §9.6.)*
 
-Added since the sketch (migrations 0013–0048): `request_limit` (fixed-window
+Added since the sketch (migrations 0013–0050): `request_limit` (fixed-window
 counts per client address, phone, or email) and `otp_code.attempts`;
 `coach.email_verified_at`; `coach_payments` (whether the coach can take
 charges, and the payment texts owed) and `payments_link`;
@@ -999,6 +1030,14 @@ Migration 0048 adds `coach_invite.rules_at` (when the coach first accepted
 the invite rules on their link). From it on, `fee_credit` rows with source
 `invite` and `welcome` are written, and `coach_inviter.notice_version`,
 `notice_at` and `ended_at` (§9.6).
+Migration 0049 adds `fee_checkout.rate_bps` (the rate in force when the
+checkout was asked for, so the rate guard reads only readings taken at the
+rate in force now; null on older rows) (§9.3, PLATFORM §2.2).
+Migration 0050 adds the monthly cap (§9.3): `fee_checkout.cap_off_cents`
+(what the cap took off a checkout, apart from fee credit),
+`payment_fee.month_cap_cents` and `cap_settled_at`, `fee_credit` source
+`cap` with its `period` (one a month at most), and `fee_cap_month` (each
+coach's month as it was settled).
 
 Two column names predate the move to Stripe and were kept: `square_merchant_id`
 is unused (a coach reaches their Stripe account through

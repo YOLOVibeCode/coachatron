@@ -1,5 +1,5 @@
 import type { DbClient } from '../db/client.js';
-import { APP_FEE_BPS } from '../config.js';
+import { platformFeePercent } from '../config.js';
 import { html, raw, type SafeHtml } from '../lib/html.js';
 import { formatCoachDollars, formatLocal } from '../lib/time.js';
 import { namesList } from '../domain/bookingMessages.js';
@@ -35,7 +35,7 @@ export const CANCEL_GIVES_HINT_SCRIPT = raw(`<script>(function(){
  * coach that still stands was charged less than the standard fee (SPEC.md
  * §9.6), so the note on refunds does not name the rate. */
 export function cancelGivesField(policy: Pick<BookingPolicy, 'cancelGives'>, opts: { feeLowered?: boolean } = {}): SafeHtml {
-  const fee = opts.feeLowered ? 'fee' : `${APP_FEE_BPS / 100}% fee`;
+  const fee = opts.feeLowered ? 'fee' : `${platformFeePercent()} fee`;
   return html`<label for="cancel_gives">When a client cancels in time</label>
     <select id="cancel_gives" name="cancel_gives">
       ${CHOICES.map(([value, label]) =>

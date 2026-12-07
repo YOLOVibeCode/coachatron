@@ -41,6 +41,12 @@ import { setDb, type DbClient } from '../src/db/client.js';
 import type { LimitRule } from '../src/domain/requestLimits.js';
 import { BANNED, BANNED_WORD } from './helpers/invite-words.js';
 
+// The fees in this file were worked out by hand at 5%, before the rate became
+// 2% (2026-12-03). The logic does not depend on the rate, so the file keeps
+// working at 5%: each test file runs in its own process, and the rate is read
+// at call time.
+process.env.PLATFORM_FEE_BPS = '500';
+
 /** A coach's invite link (SPEC.md §9.6): the address /i/<code>, the "Invite
  * a coach to Coachatron" block on Payments, the line the sign-up forms show
  * a person who opened a link, and the sign-up gates the link opens while
@@ -2847,8 +2853,8 @@ test('once an invite can lower a fee, the link works as it did, and the sign-up 
   // The fee picture comes first: the fixed $100 example, only while an
   // invite can lower a fee.
   const lowerFee =
-    "Coachatron's fee on a $100 payment A client pays the coach you invited $5 A week later, a client pays you $4 $1 off " +
-    "While you both take payments on Coachatron, 20% of Coachatron's fee on each payment their clients make comes off Coachatron's fee on your own client payments, starting a week after each payment. " +
+    "Coachatron's fee on a $100 payment A client pays the coach you invited $5 A week later, a client pays you $3.75 $1.25 off " +
+    "While you both take payments on Coachatron, 25% of Coachatron's fee on each payment their clients make comes off Coachatron's fee on your own client payments, starting a week after each payment. " +
     'It only lowers your fee. It is never paid out, and you get nothing for a sign-up alone. A payment that is refunded stops counting. At most 25 coaches you invited count. ' +
     'Coachatron may change or end this and will say so here first.';
   const sameFee = 'Inviting a coach does not change your fee.';
@@ -2857,7 +2863,9 @@ test('once an invite can lower a fee, the link works as it did, and the sign-up 
     const db = await freshDb();
     const dana = await payableCoach(db, relay, 'Dana Lopez');
     const cookie = await coachCookie(db, dana.id);
-    await withEnv({ COACH_INVITE_LINKS: 'credit', COACH_INVITES: LISTED, COACH_INVITE_LIMIT: undefined }, async () => {
+    // With no monthly cap: the block's sentence about one is read in
+    // test/fee-credit-earn.test.ts.
+    await withEnv({ COACH_INVITE_LINKS: 'credit', COACH_INVITES: LISTED, COACH_INVITE_LIMIT: undefined, PLATFORM_FEE_CAP_CENTS: undefined }, async () => {
       await withServer(async (base) => {
         const before = await blockOn(base, cookie);
         // The form says it listed the five rules, and a browser sends that
@@ -2880,7 +2888,7 @@ test('once an invite can lower a fee, the link works as it did, and the sign-up 
         assert.equal(
           notice,
           "<p class=\"muted invite-notice\">Dana Lopez invited you to Coachatron. If you sign up with this link, Dana Lopez's Coachatron fee goes down: " +
-            "20% of Coachatron's fee on each payment your clients make to you comes off Dana Lopez's own fee. It costs you nothing and your fee stays the same. " +
+            "25% of Coachatron's fee on each payment your clients make to you comes off Dana Lopez's own fee. It costs you nothing and your fee stays the same. " +
             'From it, Dana Lopez can tell about how much you are paid in total, and nothing else about your clients or sessions. ' +
             'Coachatron also takes $10 off its own fee on your first client payments.</p>',
         );
