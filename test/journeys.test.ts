@@ -5,6 +5,7 @@ import { withServer } from './helpers/server.js';
 import { withRelay } from './helpers/relay.js';
 import { seedCoachWithSession, seedRosterMember, seedBookedSession, seedWaitlistEntry } from './helpers/fixtures.js';
 import { checkOverflow } from '../src/domain/cascade.js';
+import { weekWindowUtc } from '../src/lib/week.js';
 import { buyerFromLocation, postStorePaid } from './helpers/store-event.js';
 import { postSignedSms } from './helpers/sms-webhook.js';
 import { weekWindowUtc } from '../src/lib/week.js';
@@ -21,6 +22,20 @@ import { weekWindowUtc } from '../src/lib/week.js';
  *   3. a full session with a waiter triggers the one-SMS overflow ask,
  *      coach Y, one roster member Y, offer accepted
  */
+
+/** A start still in this Monday–Sunday week and still ahead of now, so
+ * Payments counts the payment under "This week" on a Sunday too. A session
+ * seeded "tomorrow" falls into next week on Sunday, and that line shows
+ * the amount after the fee, not the $35 the parent paid. */
+function startStillThisWeek(tz: string): Date {
+  const now = new Date();
+  const { to } = weekWindowUtc(now, tz, 0);
+  for (const aheadMs of [2 * 60 * 60 * 1000, 20 * 60 * 1000, 60 * 1000]) {
+    const start = new Date(now.getTime() + aheadMs);
+    if (start < to) return start;
+  }
+  return new Date(to.getTime() - 1000);
+}
 
 function extractSessionCookie(res: Response): string {
   const setCookie = res.headers.getSetCookie?.() ?? [];
@@ -109,6 +124,10 @@ test('journey 2: parent books and pays a drop-in via the fake relay', async () =
   await withRelay(async (relay) => {
     const db = await freshDb();
     const seed = await seedCoachWithSession(db, { capacity: 2, priceCents: 3500 });
+    await db.query('update session set starts_at_utc = $1 where id = $2', [
+      startStillThisWeek('America/Chicago').toISOString(),
+      seed.sessionId,
+    ]);
 
     await withServer(async (base) => {
       const bookRes = await fetch(`${base}/c/${seed.coach.handle}/sessions/${seed.sessionId}/book`, {
