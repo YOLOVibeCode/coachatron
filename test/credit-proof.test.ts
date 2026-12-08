@@ -325,7 +325,7 @@ test('a checkout code is not a sign-in code, and asking for one leaves a live si
     await createCredit(db, seed.coach.id, PHONE, null, 'test', 3, null);
     await withServer(async (base) => {
       // A sign-in code for the number, then a checkout code for the same number.
-      assert.equal((await form(base, '/signin/otp', { contact: '5551112222' })).status, 303);
+      assert.equal((await form(base, '/signin/otp', { contact: '+15551112222' })).status, 303);
       const signInCode = lastCode(relay.sms, PHONE);
       const b = await bookOnline(base, seed.coach.handle, seed.sessionId, 'Alex', '5551112222');
       assert.ok(b.key);

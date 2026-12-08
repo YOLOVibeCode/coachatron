@@ -84,7 +84,7 @@ async function signInWithStart(
   await fetch(`${base}/signin/otp`, {
     method: "POST",
     headers: { "content-type": "application/json", cookie: startCookie },
-    body: JSON.stringify({ contact: digits, sms_consent: "1" }),
+    body: JSON.stringify({ contact: `+1${digits}`, sms_consent: "1" }),
     redirect: "manual",
   });
   const code = /code is (\d{6})/.exec(
