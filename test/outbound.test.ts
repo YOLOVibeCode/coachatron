@@ -152,8 +152,8 @@ test('sign-in codes: five a day per number, domestic numbers only', async () => 
           body: JSON.stringify({ phone, ...(consent ? { sms_consent: '1' } : {}) }),
           redirect: 'manual',
         });
-      for (let i = 0; i < 5; i += 1) assert.equal((await ask('5550007777')).status, 303);
-      const sixth = await ask('5550007777');
+      for (let i = 0; i < 5; i += 1) assert.equal((await ask('+15550007777')).status, 303);
+      const sixth = await ask('+15550007777');
       assert.equal(sixth.status, 429);
       assert.match(await sixth.text(), /Too many codes/);
       assert.equal(relay.sms.filter((m) => m.to === '+15550007777').length, 5);

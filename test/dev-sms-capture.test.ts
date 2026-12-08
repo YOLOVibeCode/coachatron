@@ -35,7 +35,7 @@ test('without RELAY_APP_ENV, texts carry no X-App-Env and only +1 numbers get on
     await withRelay(async (relay) => {
       await freshDb();
       await withServer(async (base) => {
-        assert.equal((await post(base, '/signin/otp', { contact: '5550001111', sms_consent: '1' })).status, 303);
+        assert.equal((await post(base, '/signin/otp', { contact: '+15550001111', sms_consent: '1' })).status, 303);
         assert.equal(relay.sms[0].appEnv, null);
         assert.equal((await post(base, '/signin/otp', { contact: '+63 917 123 4567', sms_consent: '1' })).status, 422);
       });
@@ -70,7 +70,7 @@ test('with RELAY_APP_ENV=uat, texts are tagged by the relay but still only reach
     await withRelay(async (relay) => {
       await freshDb();
       await withServer(async (base) => {
-        assert.equal((await post(base, '/signin/otp', { contact: '5550002222', sms_consent: '1' })).status, 303);
+        assert.equal((await post(base, '/signin/otp', { contact: '+15550002222', sms_consent: '1' })).status, 303);
         assert.equal(relay.sms[0].appEnv, 'uat');
         assert.equal((await post(base, '/signin/otp', { contact: '+63 917 123 4567', sms_consent: '1' })).status, 422);
       });

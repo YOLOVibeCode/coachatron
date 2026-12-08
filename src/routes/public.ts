@@ -1233,6 +1233,8 @@ const CODE_GONE = {
   'used-up': 'That code had too many wrong tries. Ask for a new one.',
   none: 'That code has expired or was already used. Ask for a new one.',
   expired: 'That code has expired. Send a new code.',
+  used: 'That code was already used. Ask for a new one.',
+  replaced: 'That code was replaced by a newer one. Use the latest code we sent.',
 } as const;
 
 /** Texts a code that proves the booking's phone, and stores it only once

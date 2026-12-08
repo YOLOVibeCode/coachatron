@@ -25,10 +25,10 @@ test('sign-in pages show Back to home and code-step exits', async () => {
       assert.equal((entry.match(/Back to home/g) ?? []).length, 1);
       assert.match(entry, /We will email a code to this address/);
       assert.match(entry, /We will text a code to this phone number/);
-      assert.match(entry, /Enter an email address or a phone number with country code/);
+      assert.match(entry, /Enter an email address, or a phone number with its country code/);
       assert.match(entry, /No password/);
 
-      await post(base, '/signin/otp', { contact: '5559001001', sms_consent: '1' });
+      await post(base, '/signin/otp', { contact: '+15559001001', sms_consent: '1' });
       const code = /code is (\d{6})/.exec(relay.sms[0].body)![1];
       const verifyPage = await (await fetch(`${base}/signin/verify?to=%2B15559001001`)).text();
       assert.match(verifyPage, /6-digit code/);
@@ -55,7 +55,7 @@ test('linking a verified email attaches a new phone to the existing coach', asyn
     const db = await freshDb();
     await createCoach(db, { phone: null, email: 'link@example.com', name: 'Linker', tz: 'America/Chicago' });
     await withServer(async (base) => {
-      await post(base, '/signin/otp', { contact: '5558009001', sms_consent: '1' });
+      await post(base, '/signin/otp', { contact: '+15558009001', sms_consent: '1' });
       const code = /code is (\d{6})/.exec(relay.sms.at(-1)!.body)![1];
       const verify = await postVerify(base, '+15558009001', code);
       const jar = verify.headers.getSetCookie?.().map((c) => c.split(';')[0]).join('; ') ?? '';

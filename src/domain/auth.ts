@@ -122,8 +122,10 @@ export async function createOtp(
 export type OtpCheck =
   | { ok: true; id: number; smsConsent: boolean }
   /** wrong: try again. used-up: too many wrong tries, ask for a new code.
-   * none: no live code (expired, used, or never sent). */
-  | { ok: false; reason: 'wrong' | 'used-up' | 'none' | 'expired' };
+   * expired: the latest code ran out its time. used: this code already
+   * signed someone in. replaced: an older code a newer one ended.
+   * none: no live code and none of the above. */
+  | { ok: false; reason: 'wrong' | 'used-up' | 'none' | 'expired' | 'used' | 'replaced' };
 
 /** Checks a code against the one live code for this phone or email and
  * purpose. Does not consume it: callers call consumeOtp once the whole
@@ -148,17 +150,54 @@ export async function checkOtp(db: DbClient, target: string | Contact, code: str
   const row = taken.rows[0];
   if (!row) {
     if (await hasLiveOtp(db, contact, purpose)) return { ok: false, reason: 'used-up' };
-    if (await hasExpiredOtp(db, contact, purpose)) return { ok: false, reason: 'expired' };
-    return { ok: false, reason: 'none' };
+    return { ok: false, reason: await whyNoLiveCode(db, contact, purpose, code) };
   }
-  const given = Buffer.from(hashCode(code), 'hex');
-  const stored = Buffer.from(row.code_hash, 'hex');
-  if (given.length === stored.length && crypto.timingSafeEqual(given, stored)) {
+  if (sameHash(hashCode(code), row.code_hash)) {
     // The right code is not a wrong try.
     await db.query('update otp_code set attempts = attempts - 1 where id = $1', [row.id]);
     return { ok: true, id: row.id, smsConsent: row.sms_consent };
   }
+  if (await matchesReplacedCode(db, contact, purpose, code, row.id)) {
+    // An older code from this person is not a guess at the live one.
+    await db.query('update otp_code set attempts = attempts - 1 where id = $1', [row.id]);
+    return { ok: false, reason: 'replaced' };
+  }
   return { ok: false, reason: row.attempts >= OTP_MAX_ATTEMPTS ? 'used-up' : 'wrong' };
+}
+
+function sameHash(a: string, b: string): boolean {
+  const given = Buffer.from(a, 'hex');
+  const stored = Buffer.from(b, 'hex');
+  return given.length === stored.length && crypto.timingSafeEqual(given, stored);
+}
+
+/** With no live code, the newest code for this person says why: it was
+ * used (and this is it), or it ran out its time. A code a newer one ended
+ * is never the newest, so it never reads as expired. */
+async function whyNoLiveCode(db: DbClient, contact: Contact, purpose: OtpPurpose, code: string): Promise<'used' | 'expired' | 'none'> {
+  const latest = await db.query<{ code_hash: string; consumed: boolean }>(
+    `select code_hash, consumed_at is not null as consumed from otp_code
+     where ${otpColumn(contact)} = $1 and purpose = $2
+     order by id desc limit 1`,
+    [contactValue(contact), purpose],
+  );
+  const row = latest.rows[0];
+  if (!row) return 'none';
+  if (row.consumed) return sameHash(hashCode(code), row.code_hash) ? 'used' : 'none';
+  return 'expired';
+}
+
+/** True when the code is one a newer code for this person ended in the
+ * last OTP_TTL_MINUTES. */
+async function matchesReplacedCode(db: DbClient, contact: Contact, purpose: OtpPurpose, code: string, liveId: number): Promise<boolean> {
+  const replaced = await db.query<{ id: number }>(
+    `select id from otp_code
+     where ${otpColumn(contact)} = $1 and purpose = $2 and id < $3 and consumed_at is null and code_hash = $4
+       and expires_at > now() - make_interval(mins => $5)
+     limit 1`,
+    [contactValue(contact), purpose, liveId, hashCode(code), OTP_TTL_MINUTES],
+  );
+  return replaced.rows.length > 0;
 }
 
 /** Uses up a code checkOtp accepted. False when another request already
@@ -180,14 +219,6 @@ export async function hasLiveOtp(db: DbClient, target: string | Contact, purpose
     [contactValue(contact), purpose],
   );
   return live.rows.length > 0;
-}
-
-async function hasExpiredOtp(db: DbClient, contact: Contact, purpose: OtpPurpose): Promise<boolean> {
-  const expired = await db.query<{ id: number }>(
-    `select id from otp_code where ${otpColumn(contact)} = $1 and purpose = $2 and consumed_at is null and expires_at <= now() order by id desc limit 1`,
-    [contactValue(contact), purpose],
-  );
-  return expired.rows.length > 0;
 }
 
 export async function createCoachSession(db: DbClient, coachId: number): Promise<string> {
