@@ -193,6 +193,7 @@ function renderLanding(): string {
           <a href="#how-it-works">How it works</a>
           <a href="#pricing">Pricing</a>
           <a href="#questions">Questions</a>
+          <a href="/make-it-pay">Make it pay</a>
         </nav>
         <div class="site-header-actions">
           <a class="header-cta" href="#week">Set it up</a>
@@ -270,6 +271,7 @@ function renderLanding(): string {
       <footer class="colophon">
         <p>Already set up? <a href="/signin">Sign in</a></p>
         <p>Prefer forms? <a href="/signin">Set up with a form instead</a></p>
+        <p>Looking for ideas? <a href="/make-it-pay">Find what you love. Make it pay.</a></p>
       </footer>
     </div>
     <div class="landing-mobile-cta" id="landing-mobile-cta" aria-hidden="true">

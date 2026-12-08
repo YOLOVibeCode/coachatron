@@ -145,6 +145,8 @@ test("landing header, hero, sections, voice control, and footer sign-in", async 
     assert.match(body, /href="#how-it-works">How it works</);
     assert.match(body, /href="#pricing">Pricing</);
     assert.match(body, /href="#questions">Questions</);
+    assert.match(body, /href="\/make-it-pay">Make it pay</);
+    assert.match(body, /Looking for ideas\?[\s\S]*href="\/make-it-pay"/);
     assert.match(body, /id="how-it-works"/);
     assert.match(body, /id="pricing"/);
     assert.match(body, /id="questions"/);
