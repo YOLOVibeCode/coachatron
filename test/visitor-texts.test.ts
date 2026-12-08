@@ -64,10 +64,10 @@ test('at the hourly ceiling a sign-in by text is told to try later or use email;
       const coach = await createCoach(db, { phone: null, email: 'dana@example.com', name: 'Dana', tz: 'America/Chicago' });
       const cookie = `cx_session=${await createCoachSession(db, coach.id)}`;
       await withServer(async (base) => {
-        assert.equal((await form(base, '/signin/otp', { contact: '2145550101' }, from('203.0.113.1'))).status, 303);
-        assert.equal((await form(base, '/signin/otp', { contact: '2145550102' }, from('203.0.113.2'))).status, 303);
+        assert.equal((await form(base, '/signin/otp', { contact: '+12145550101' }, from('203.0.113.1'))).status, 303);
+        assert.equal((await form(base, '/signin/otp', { contact: '+12145550102' }, from('203.0.113.2'))).status, 303);
 
-        const held = await form(base, '/signin/otp', { contact: '2145550103' }, from('203.0.113.3'));
+        const held = await form(base, '/signin/otp', { contact: '+12145550103' }, from('203.0.113.3'));
         assert.equal(held.status, 429);
         assert.match(await held.text(), /We can(&#39;|')t text codes right now\. Try again later, or use your email instead\./);
         assert.deepEqual(await statuses(db, '+12145550103'), ['capped-visitor-hourly']);
@@ -210,7 +210,7 @@ test('sign-in codes asked for from many addresses at the same moment send no mor
       await withServer(async (base) => {
         const answers = await Promise.all(
           Array.from({ length: 20 }, (_, i) =>
-            form(base, '/signin/otp', { contact: `21455507${String(i).padStart(2, '0')}` }, from(`198.51.100.${i + 1}`)),
+            form(base, '/signin/otp', { contact: `+121455507${String(i).padStart(2, '0')}` }, from(`198.51.100.${i + 1}`)),
           ),
         );
         assert.deepEqual(
@@ -259,7 +259,7 @@ test('a new coach whose start link the inbound-reply ceiling held gets it when t
         // A sign-in code takes the forms' one text of the hour, and has no
         // say over replies; another new coach's start link takes the
         // replies' one.
-        assert.equal((await form(base, '/signin/otp', { contact: '2145550600' }, from('203.0.113.9'))).status, 303);
+        assert.equal((await form(base, '/signin/otp', { contact: '+12145550600' }, from('203.0.113.9'))).status, 303);
         await postSignedSms(base, { From: '+12145550601', Body: 'Mondays at 5pm, an hour, $30' });
         await postSignedSms(base, { From: '+12145550602', Body: 'Tuesdays at 6pm, an hour, $35' });
         assert.equal(links(), 0, 'held by the ceiling');
@@ -284,12 +284,12 @@ test('web forms and inbound replies each keep their own budget, and both stop at
       await withServer(async (base) => {
         // The forms' one text of the hour, then the replies' one: neither
         // holds the other back.
-        assert.equal((await form(base, '/signin/otp', { contact: '2145550801' }, from('203.0.113.81'))).status, 303);
+        assert.equal((await form(base, '/signin/otp', { contact: '+12145550801' }, from('203.0.113.81'))).status, 303);
         await postSignedSms(base, { From: '+12145550802', Body: 'Tuesdays at 6pm, an hour, $35' });
         assert.equal(relay.sms.filter((m) => m.to === '+12145550802' && /\/start\//.test(m.body)).length, 1);
 
         // Each budget is now full on its own.
-        assert.equal((await form(base, '/signin/otp', { contact: '2145550803' }, from('203.0.113.83'))).status, 429);
+        assert.equal((await form(base, '/signin/otp', { contact: '+12145550803' }, from('203.0.113.83'))).status, 429);
         await postSignedSms(base, { From: '+12145550804', Body: 'Tuesdays at 6pm, an hour, $35' });
       });
       const rows = await db.query<{ to_phone: string; status: string; visitor: boolean; inbound_reply: boolean }>(

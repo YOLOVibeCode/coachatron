@@ -701,6 +701,12 @@ validates every value, never guesses a price or a headcount (it asks), renders
 the preview, and writes on Publish (`src/domain/setup.ts`). It runs on the
 schedule screen, and by SMS for a coach with nothing on the calendar yet. It
 shares the per-coach model caps.
+*(2026-12-05: when the model fails on a coach's first description, or reads no
+session type from it, product code reads the plain text into the same schema
+(`src/domain/setupFallback.ts`) and the same validation, questions, preview,
+and Publish apply. A refinement of an open draft is never read that way. A read
+that finds nothing says which of days, start time, length, and price the text
+is missing.)*
 
 ### 4.3 Safety rules
 

@@ -131,21 +131,21 @@ test('an email already on another account cannot be typed at a phone sign-up, pr
     await createCoach(db, { phone: null, email: 'dana@example.com', name: 'Dana', tz: 'America/Chicago' });
     await createCoach(db, { phone: '+15550303030', email: 'lee@example.com', name: 'Lee', tz: 'America/Chicago' });
     await withServer(async (base) => {
-      await post(base, '/signin/otp', { contact: '5550404040' });
+      await post(base, '/signin/otp', { contact: '+15550404040' });
       const code = /code is (\d{6})/.exec(relay.sms.at(-1)!.body)![1];
       const verify = await postVerify(base, '+15550404040', code);
       const jar = cookieJar(verify);
       const proved = await post(base, '/signin/profile', { name: 'Other', extra: 'Dana@example.com', tz: 'America/Chicago' }, jar);
       assert.equal(proved.status, 303);
       assert.match(proved.headers.get('location') ?? '', /\/signin\/link/);
-      await post(base, '/signin/otp', { contact: '5550404040', sms_consent: '1' });
+      await post(base, '/signin/otp', { contact: '+15550404040', sms_consent: '1' });
       const code2 = /code is (\d{6})/.exec(relay.sms.at(-1)!.body)![1];
       const verify2 = await postVerify(base, '+15550404040', code2);
       const jar2 = cookieJar(verify2);
       const unproved = await post(base, '/signin/profile', { name: 'Other', extra: 'lee@example.com', tz: 'America/Chicago' }, jar2);
       assert.equal(unproved.status, 422);
       assert.match(await unproved.text(), /That email is already on another account\. Leave it out, or use a different one\./);
-      await post(base, '/signin/otp', { contact: '5550404040', sms_consent: '1' });
+      await post(base, '/signin/otp', { contact: '+15550404040', sms_consent: '1' });
       const code3 = /code is (\d{6})/.exec(relay.sms.at(-1)!.body)![1];
       assert.equal((await signUpNewCoach(base, '+15550404040', code3, 'Other')).status, 303, 'without it the join goes through');
     });
@@ -237,7 +237,7 @@ test('a second mobile typed at a mobile sign-up is not taken, and no consent to 
   await withRelay(async (relay) => {
     const db = await freshDb();
     await withServer(async (base) => {
-      await post(base, '/signin/otp', { contact: '5550707070', sms_consent: '1' });
+      await post(base, '/signin/otp', { contact: '+15550707070', sms_consent: '1' });
       const code = /code is (\d{6})/.exec(relay.sms.at(-1)!.body)![1];
       const verify = await postVerify(base, '+15550707070', code);
       const jar = cookieJar(verify);

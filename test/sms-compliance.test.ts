@@ -224,14 +224,14 @@ test('a mobile sign-in code needs no box; the box records consent once the code 
       assert.equal((await post('/signin/otp', { contact: 'nobox@example.com' })).status, 303);
       assert.equal(relay.emails.length, 1);
 
-      const unchecked = await post('/signin/otp', { contact: '5550008888' });
+      const unchecked = await post('/signin/otp', { contact: '+15550008888' });
       assert.equal(unchecked.status, 303);
       assert.equal(relay.sms.length, 1);
       assert.match(relay.sms[0].body, /^Coachatron: your sign-in code is \d{6}\./);
       assert.match(relay.sms[0].body, /Reply STOP to opt out\.$/);
       assert.equal(await hasActiveConsent(db, '+15550008888'), false);
 
-      const checked = await post('/signin/otp', { contact: '5550008889', sms_consent: '1' });
+      const checked = await post('/signin/otp', { contact: '+15550008889', sms_consent: '1' });
       assert.equal(checked.status, 303);
       assert.equal(await hasActiveConsent(db, '+15550008889'), false, 'not until the code proves the number');
       const code = /code is (\d{6})/.exec(relay.sms.at(-1)!.body)![1];

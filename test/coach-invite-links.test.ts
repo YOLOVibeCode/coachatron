@@ -902,7 +902,7 @@ test('while sign-up is invite-only, a link lets a coach who is not on the list s
         const typo = await form(base, '/signin/otp', { contact: 'not a contact' }, { cookie: invited });
         assert.equal(typo.status, 422);
         const typoPage = readable(await typo.text());
-        assert.match(typoPage, /<p class="error">Enter an email address or a mobile number\.<\/p>/);
+        assert.match(typoPage, /<p class="error">Enter an email address, or a phone number with its country code, like \+1 555 555 0100\.<\/p>/);
         assert.equal(noticeOn(typoPage), '<p class="muted invite-notice">Dana Lopez invited you to Coachatron.</p>');
         assert.doesNotMatch(typoPage, /Invite-only while we test/);
 
@@ -912,14 +912,14 @@ test('while sign-up is invite-only, a link lets a coach who is not on the list s
         assert.match(asked.headers.get('location') ?? '', /^\/signin\/verify\?to=riley%40example\.com/);
         const done = await signUpNewCoach(base, 'riley@example.com', emailedCode(relay, 'riley@example.com'), 'Riley Park', {}, invited);
         assert.equal(done.status, 303);
-        assert.equal(done.headers.get('location'), '/app/schedule');
+        assert.equal(done.headers.get('location'), '/app/schedule?setup=1');
         const set = done.headers.getSetCookie();
         assert.match(set[0], /^cx_session=/, 'the session cookie is still the first one set');
         assert.equal(set.at(-1), 'cx_invite=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0', 'and the invite cookie is cleared, after the others');
         assert.deepEqual(await inviterRows(db), [letIn('Riley Park', dana.id, true)]);
 
         // A mobile works the same way.
-        const texted = await form(base, '/signin/otp', { contact: '5558009001', sms_consent: '1' }, { cookie: invited });
+        const texted = await form(base, '/signin/otp', { contact: '+15558009001', sms_consent: '1' }, { cookie: invited });
         assert.equal(texted.status, 303);
         const byPhone = await signUpNewCoach(base, '+15558009001', textedCode(relay, '+15558009001'), 'Casey Reed', { skip: '1' }, invited);
         assert.equal(byPhone.status, 303);
@@ -979,7 +979,7 @@ test('the line that says who invited them shows on the profile, confirm-mobile a
           assert.equal(noticeOn(readable(await wrong.text())), line);
           const confirmed = await form(base, '/signin/confirm-phone', { code: textedCode(relay, '+15558009002') }, { cookie: confirmJar });
           assert.equal(confirmed.status, 303);
-          assert.equal(confirmed.headers.get('location'), '/app/schedule');
+          assert.equal(confirmed.headers.get('location'), '/app/schedule?setup=1');
           assert.match(cleared(confirmed) ?? '', /^cx_invite=; .*Max-Age=0$/);
           assert.deepEqual(await inviterRows(db), [letIn('Riley Park', dana.id, true)]);
 
@@ -1085,7 +1085,7 @@ test('a link lets in five while sign-up is invite-only; the sixth is told it is 
         assert.equal(noticeOn(await pageAt(base, '/signin/profile', listedJar)), null, 'no form said a coach invited them');
         const listed = await form(base, '/signin/profile', { name: 'Harper Quinn', tz: TZ }, { cookie: listedJar });
         assert.equal(listed.status, 303);
-        assert.equal(listed.headers.get('location'), '/app/schedule');
+        assert.equal(listed.headers.get('location'), '/app/schedule?setup=1');
         assert.deepEqual(
           await inviterRows(db),
           names.map((name) => letIn(name, dana.id, true)),
@@ -1245,7 +1245,7 @@ test('only a phone or an email the person has proved puts them on the list: an e
           // The link lets a person whose mobile is not on the list ask for a
           // text code. Entering it leaves them at the profile step, holding
           // the sign-up cookie.
-          const asked = await form(base, '/signin/otp', { contact: '5558009101', sms_consent: '1' }, { cookie: holding(first) });
+          const asked = await form(base, '/signin/otp', { contact: '+15558009101', sms_consent: '1' }, { cookie: holding(first) });
           assert.equal(asked.status, 303);
           const verified = await postVerify(base, '+15558009101', textedCode(relay, '+15558009101'), holding(first));
           assert.equal(verified.headers.get('location'), '/signin/profile');
@@ -1292,7 +1292,7 @@ test('only a phone or an email the person has proved puts them on the list: an e
           const second = await linkOf(db, dana.id);
           const byProfile = await atProfile(`${flow}; ${holding(second)}`);
           assert.equal(byProfile.status, 303);
-          assert.equal(byProfile.headers.get('location'), '/app/schedule');
+          assert.equal(byProfile.headers.get('location'), '/app/schedule?setup=1');
           const byStart = await atStart(holding(second));
           assert.equal(byStart.status, 303);
           assert.deepEqual(await inviterRows(db), [letIn('Avery Stone', dana.id, true), letIn('Blake Ortiz', dana.id, true)]);
@@ -1609,7 +1609,7 @@ test('signing up without the invite comes back to the form the person was on: no
           assert.equal(noticeOn(await pageAt(base, '/signin/profile', profileLeft)), null, 'the same form, without the line');
           const byProfile = await form(base, '/signin/profile', { name: 'Riley Park', tz: TZ }, { cookie: profileLeft });
           assert.equal(byProfile.status, 303);
-          assert.equal(byProfile.headers.get('location'), '/app/schedule');
+          assert.equal(byProfile.headers.get('location'), '/app/schedule?setup=1');
           // It is on the form again when it comes back with something to fix.
           const fixJar = await reachProfileStep(base, relay, 'avery@example.com', invited);
           const noName = await form(base, '/signin/profile', { name: '', tz: TZ }, { cookie: fixJar });
@@ -1630,7 +1630,7 @@ test('signing up without the invite comes back to the form the person was on: no
           assert.equal(noticeOn(await pageAt(base, '/signin/confirm-phone', confirmLeft)), null);
           const byMobile = await form(base, '/signin/confirm-phone', { code: textedCode(relay, '+15558009111') }, { cookie: confirmLeft });
           assert.equal(byMobile.status, 303);
-          assert.equal(byMobile.headers.get('location'), '/app/schedule');
+          assert.equal(byMobile.headers.get('location'), '/app/schedule?setup=1');
 
           // The start form, which a text from their own number got them.
           const fromStart = withoutInviteLink(await pageAt(base, `/start/${token}`, invited));
