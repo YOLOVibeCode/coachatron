@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { isProductionSite } from '../config.js';
+import { canonicalUrl } from '../lib/siteHost.js';
 
 export const siteRouter = Router();
 
@@ -47,8 +48,37 @@ siteRouter.get(['/favicon.svg', '/favicon.ico'], (_req, res) => {
   res.type('image/svg+xml').send(FAVICON_SVG);
 });
 
+/** The public pages that name themselves with a <link rel="canonical">, and
+ * so the ones worth telling a crawler about. A coach's page is the coach's to
+ * share, and every private link stays out, as in robots.txt. */
+export const SITEMAP_PATHS = ['/', '/make-it-pay', '/privacy', '/terms', '/sms'] as const;
+
+/** Production's robots.txt also says where the sitemap is. Elsewhere nothing
+ * is crawled, so it says nothing (and has no address to give without
+ * APP_BASE_URL). */
 siteRouter.get('/robots.txt', (_req, res) => {
-  res.type('text/plain').send(isProductionSite() ? PRODUCTION_ROBOTS : ELSEWHERE_ROBOTS);
+  if (!isProductionSite()) {
+    res.type('text/plain').send(ELSEWHERE_ROBOTS);
+    return;
+  }
+  const sitemap = canonicalUrl('/sitemap.xml');
+  res.type('text/plain').send(sitemap ? `${PRODUCTION_ROBOTS}\nSitemap: ${sitemap}\n` : PRODUCTION_ROBOTS);
+});
+
+/** The sitemap: each public page at its address on APP_BASE_URL, the same
+ * address its canonical link gives. 404 when APP_BASE_URL is unset, because
+ * a local run has no address to name. */
+siteRouter.get('/sitemap.xml', (_req, res) => {
+  const urls = SITEMAP_PATHS.map((path) => canonicalUrl(path));
+  if (urls.some((url) => url === null)) {
+    res.status(404).type('text/plain').send('Not found.');
+    return;
+  }
+  const entries = urls.map((url) => `  <url><loc>${url}</loc></url>`).join('\n');
+  res
+    .setHeader('Cache-Control', 'public, max-age=3600')
+    .type('application/xml')
+    .send(`<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${entries}\n</urlset>\n`);
 });
 
 // /app is the coach's area; its home is the schedule, which sends a coach
