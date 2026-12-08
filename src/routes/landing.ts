@@ -80,12 +80,13 @@ var ta=document.getElementById("week");
 var status=document.getElementById("week-voice-status");
 if(!btn||!ta)return;
 if(!SR){btn.hidden=true;if(status)status.textContent="Voice isn't available here, but you can type it in instead.";return;}
-var rec=new SR();rec.continuous=true;rec.interimResults=true;var listening=false;var heard=false;
+var rec=new SR();rec.continuous=true;rec.interimResults=true;var listening=false;var active=false;var heard=false;var base="";
 btn.addEventListener("click",function(){if(listening){rec.stop();return;}try{rec.start();}catch(e){btn.hidden=true;if(status)status.textContent="Voice isn't available here, but you can type it in instead.";}});
-rec.onstart=function(){listening=true;heard=false;btn.setAttribute("aria-pressed","true");if(status)status.textContent="Listening… tap when you're done";};
+ta.addEventListener("input",function(){active=false;if(listening)rec.stop();});
+rec.onstart=function(){listening=true;active=true;heard=false;base=ta.value;btn.setAttribute("aria-pressed","true");if(status)status.textContent="Listening… tap when you're done";};
 rec.onend=function(){listening=false;btn.setAttribute("aria-pressed","false");if(status){if(status.textContent==="Listening… tap when you're done")status.textContent=heard?"Got it! Feel free to edit anything below.":"";}};
 rec.onerror=function(){listening=false;btn.setAttribute("aria-pressed","false");btn.hidden=true;if(status)status.textContent="Voice isn't available here, but you can type it in instead.";};
-rec.onresult=function(ev){var chunk="";for(var i=ev.resultIndex;i<ev.results.length;i++)chunk+=ev.results[i][0].transcript;if(chunk){heard=true;var base=ta.value;ta.value=base+(base&&!/\\s$/.test(base)?" ":"")+chunk;}};
+rec.onresult=function(ev){if(!active)return;var fin="",live="";for(var i=0;i<ev.results.length;i++){var r=ev.results[i],t=String(r[0].transcript||"").trim();if(!t)continue;if(!r.isFinal){live+=(live?" ":"")+t;continue;}var lf=fin.toLowerCase(),lt=t.toLowerCase();if(lf&&lt.indexOf(lf)===0)fin=t;else if(!lf||lf.slice(-lt.length)!==lt)fin+=(fin?" ":"")+t;}var said=(fin+(fin&&live?" ":"")+live).trim();if(said)heard=true;ta.value=base+(base&&said&&!/\\s$/.test(base)?" ":"")+said;};
 })();</script>`);
 
 const MOBILE_CTA_SCRIPT = raw(`<script>(function(){
@@ -192,6 +193,7 @@ function renderLanding(): string {
           <a href="#how-it-works">How it works</a>
           <a href="#pricing">Pricing</a>
           <a href="#questions">Questions</a>
+          <a href="/make-it-pay">Make it pay</a>
         </nav>
         <div class="site-header-actions">
           <a class="header-cta" href="#week">Set it up</a>
@@ -269,6 +271,7 @@ function renderLanding(): string {
       <footer class="colophon">
         <p>Already set up? <a href="/signin">Sign in</a></p>
         <p>Prefer forms? <a href="/signin">Set up with a form instead</a></p>
+        <p>Looking for ideas? <a href="/make-it-pay">Find what you love. Make it pay.</a></p>
       </footer>
     </div>
     <div class="landing-mobile-cta" id="landing-mobile-cta" aria-hidden="true">

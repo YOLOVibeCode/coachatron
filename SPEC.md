@@ -1061,7 +1061,10 @@ tutors identically.
 But the launch surface is narrow on purpose: "goalkeeper training software" is a
 search term with almost no competition, while "coaching software" is a fight with
 Mindbody's ad budget. One product, several landing pages, each speaking one
-niche's language.
+niche's language. `/make-it-pay` is the first of those: why a person might
+teach what they love (neighborhood soccer, skateboarding, and the same shape
+for anything else), and how Coachatron is one tool for bookings and payment.
+Examples may name a sport; the path does not.
 
 **Do not put "goalie," "keeper," or "soccer" in the product name, schema, or
 URL structure.** The first customer is a design partner and a case study, not the

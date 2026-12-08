@@ -6,12 +6,15 @@ import { createPackage, createPlan, findActivePackageDuplicate, findActivePlanDu
 import { addCalendarDays, createWeeklySlots, zonedParts, zonedTimeToUtc, type WeeklySlot } from './scheduling.js';
 import { complete } from '../llm/complete.js';
 import { SETUP_JSON_SCHEMA } from '../llm/setupSchema.js';
+import { parseSetupText } from './setupFallback.js';
 import { html, raw, type SafeHtml } from '../lib/html.js';
 import { formatLocal, isValidTimeZone } from '../lib/time.js';
 import { APP_BASE_URL } from '../config.js';
 
 /** Voice setup: the coach says their week, the model extracts it into
- * SETUP_JSON_SCHEMA, and everything after that is product code. Nothing is
+ * SETUP_JSON_SCHEMA (or, when the model fails on a first description,
+ * setupFallback.ts reads the text into the same shape), and everything after
+ * that is product code. Nothing is
  * written to the schedule until the coach taps Publish on a preview this
  * module rendered (PLATFORM.md §4.3 R2, and the R5 exception for additive
  * setup). */
@@ -422,8 +425,28 @@ export async function handleSetupMessage(
   const existing = await loadExistingTypes(db, coach.id);
   const open = await getOpenDraft(db, coach.id, now);
   const extracted = await extractSetupPlan(db, coach, text, existing, open, now, channel);
-  if (extracted.kind !== 'ok') return extracted;
-  const { plan, questions, warnings } = validateSetupPlan(extracted.raw, existing);
+  if (extracted.kind === 'cap') return extracted;
+  let validated = extracted.kind === 'ok' ? validateSetupPlan(extracted.raw, existing) : null;
+  // A first description the model failed on, or read nothing from, is read
+  // as plain text. A refinement of an open draft is not: on its own it is
+  // not the whole week.
+  if (!open && (!validated || validated.plan.session_types.length === 0)) {
+    const local = parseSetupText(text);
+    if (local.session_types.length > 0) {
+      validated = validateSetupPlan(local, existing);
+      await logAssistant(db, {
+        coachId: coach.id,
+        phone: coach.phone,
+        channel,
+        rawMessage: text,
+        layer: 'setup',
+        payload: local,
+        outcome: 'fallback',
+      });
+    }
+  }
+  if (!validated) return { kind: 'error' };
+  const { plan, questions, warnings } = validated;
   const id = await saveDraft(db, coach.id, open?.id ?? null, text, plan, questions, warnings, now);
   return { kind: 'draft', draft: { id, plan, questions, warnings } };
 }
