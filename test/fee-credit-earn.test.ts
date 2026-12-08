@@ -2628,7 +2628,7 @@ test('end to end: a coach gets a link, another signs up through it and reads the
     const profile = await pageAt(base, '/signin/profile', jar);
     assert.equal(visible(noticeOn(profile) ?? ''), words);
     const done = await form(base, '/signin/profile', { name: 'Riley Park', tz: TZ, ...noticeFieldOn(profile) }, jar);
-    assert.deepEqual([done.status, done.headers.get('location')], [303, '/app/schedule']);
+    assert.deepEqual([done.status, done.headers.get('location')], [303, '/app/schedule?setup=1']);
     const rileyCoach = await findCoachByContact(db, { kind: 'email', email: 'riley@example.com' });
     assert.ok(rileyCoach);
     assert.deepEqual(await toldRow(db, rileyCoach.id), { inviter_id: dana.coach.id, level: 1, notice_version: 'v2', told: true, ended: false });

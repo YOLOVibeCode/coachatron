@@ -283,10 +283,11 @@ async function requireAuth(req: Request, res: Response, next: NextFunction): Pro
   const coachId = token ? await getCoachBySessionToken(db, token) : null;
   if (!coachId) {
     const cookies = parseCookies(req.headers.cookie);
-    const signed = signReturnPath(req.path);
+    // Only a page can be returned to: a form post's path may have no page.
+    const signed = req.method === 'GET' ? signReturnPath(req.originalUrl) : null;
     if (signed) {
       res.setHeader('Set-Cookie', serializeCookie(SIGNIN_RETURN_COOKIE, signed, SIGNIN_RETURN_TTL_SECONDS));
-    } else if (cookies[SIGNIN_RETURN_COOKIE]) {
+    } else if (req.method === 'GET' && cookies[SIGNIN_RETURN_COOKIE]) {
       res.setHeader('Set-Cookie', clearCookie(SIGNIN_RETURN_COOKIE));
     }
     res.redirect(303, '/signin');
@@ -324,7 +325,7 @@ async function finishSignIn(
   req: Request,
   res: Response,
   coach: CoachRow,
-  opts: { linked?: boolean } = {},
+  opts: { linked?: boolean; isNew?: boolean } = {},
 ): Promise<void> {
   const db = getDb();
   const token = await createCoachSession(db, coach.id);
@@ -348,7 +349,8 @@ async function finishSignIn(
     res.redirect(303, returnPath);
     return;
   }
-  res.redirect(303, opts.linked ? '/app/schedule?linked=1' : '/app/schedule');
+  // A new coach starts by saying their week; a returning one sees bookings.
+  res.redirect(303, opts.isNew ? '/app/schedule?setup=1' : opts.linked ? '/app/schedule?linked=1' : '/app/schedule');
 }
 
 // One box: an email gets a code by email (works anywhere); a US or Canadian
@@ -365,7 +367,7 @@ function renderContactForm(value = '', error?: string, saved = false, notice: Sa
         <label for="contact">Email or phone</label>
         <input id="contact" name="contact" type="text" inputmode="email" autocomplete="username" autocapitalize="off" spellcheck="false" placeholder="you@example.com or +1 555 555 0100" value="${value}" required />
         <p id="contact-hint" class="muted sms-once" aria-live="polite"></p>
-        ${smsConsentCheckbox()}
+        <div id="contact-sms-consent"${value.includes('@') ? raw(' hidden') : raw('')}>${smsConsentCheckbox()}</div>
         <button type="submit">Send code</button>
       </form>
       ${error ? html`<p class="error">${error}</p>` : raw('')}
@@ -374,6 +376,8 @@ function renderContactForm(value = '', error?: string, saved = false, notice: Sa
 }
 
 const NOT_TEXTABLE = 'We text only US and Canadian mobile numbers. Use your email instead.';
+const ENTRY_UNCLEAR = 'Enter an email address, or a phone number with its country code, like +1 555 555 0100.';
+const NEEDS_COUNTRY_CODE = 'Add your country code to the phone number, like +1 555 555 0100.';
 /** A second mobile typed where a mobile sign-up asks for an email. */
 const SECOND_MOBILE_NOT_TAKEN = 'You signed in with a mobile already. Enter an email here, or skip for now.';
 /** Code checks: the longest of their windows is an hour. */
@@ -393,11 +397,17 @@ const CODE_USED_UP = 'Too many wrong tries. Send a new code.';
  * address together (INVITE_CODE_LIMITS): the longest window is a day. */
 const TOO_MANY_INVITE_CODES = 'Too many codes asked for with this invite link. Try again later.';
 
+const CODE_USED = 'That code was already used. Send a new code.';
+const CODE_REPLACED = 'That code was replaced by a newer one. Use the latest code we sent.';
+const NEW_CODE_SENT = 'We sent a new code. Use the latest one: older codes stop working.';
+
 const CODE_ERRORS: Record<Exclude<OtpCheck, { ok: true }>['reason'], string> = {
   wrong: CODE_WRONG,
   none: CODE_WRONG,
   expired: CODE_EXPIRED,
   'used-up': CODE_USED_UP,
+  used: CODE_USED,
+  replaced: CODE_REPLACED,
 };
 
 function signInContactLabel(contact: Contact): string {
@@ -531,7 +541,11 @@ coachRouter.post('/signin/otp', async (req, res) => {
     res.status(status).send(renderContactForm(rawContact, error, saved, inviteNotice(invite)));
   };
   if (!contact) {
-    again(422, 'Enter an email address or a mobile number.');
+    again(422, ENTRY_UNCLEAR);
+    return;
+  }
+  if (contact.kind === 'phone' && !rawContact.trim().startsWith('+')) {
+    again(422, NEEDS_COUNTRY_CODE);
     return;
   }
   if (contact.kind === 'phone' && !canText(contact.phone)) {
@@ -632,7 +646,7 @@ function renderVerifyForm(
         ${error ? html`<p class="error" role="alert">${error}</p>` : raw('')}
         <button type="submit">Continue</button>
       </form>
-      ${chrome.sent ? html`<p class="signin-sent">Code sent.</p>` : raw('')}
+      ${chrome.sent ? html`<p class="signin-sent" role="status">${NEW_CODE_SENT}</p>` : raw('')}
       <div class="signin-actions">
         <form method="post" action="/signin/otp">
           <input type="hidden" name="contact" value="${to}" />
@@ -709,6 +723,26 @@ function renderLinkForm(pending: SigninPending, values: { code?: string }, error
   );
 }
 
+/** A code this browser already used (sent twice, or the page reloaded):
+ * when that first use signed it in or started its sign-up, carry on there
+ * instead of saying the code failed. */
+async function continueAfterUsedCode(req: Request, res: Response, contact: Contact): Promise<boolean> {
+  const coachId = await signedInCoachId(req);
+  if (coachId !== null) {
+    const coach = await findCoachByContact(getDb(), contact);
+    if (coach?.id === coachId) {
+      res.redirect(303, '/app/schedule');
+      return true;
+    }
+  }
+  const pending = readPending(req);
+  if (pending && contactKey(pending.primary) === contactKey(contact)) {
+    res.redirect(303, '/signin/profile');
+    return true;
+  }
+  return false;
+}
+
 coachRouter.post('/signin/verify', async (req, res) => {
   const contact = parseContact(contactField(req.body));
   const code = field(req.body, 'code');
@@ -729,6 +763,7 @@ coachRouter.post('/signin/verify', async (req, res) => {
   }
   const check = await checkOtp(db, contact, code);
   if (!check.ok) {
+    if (check.reason === 'used' && (await continueAfterUsedCode(req, res, contact))) return;
     res.status(401).send(renderVerifyForm(contact, { code }, CODE_ERRORS[check.reason], smsConsent));
     return;
   }
@@ -850,7 +885,7 @@ coachRouter.post('/signin/confirm-phone', async (req, res) => {
     return;
   }
   if (check.smsConsent) await recordCodeConsent(db, req, pending.confirmPhone, '/signin/profile');
-  await finishSignIn(req, res, coach);
+  await finishSignIn(req, res, coach, { isNew: true });
 });
 
 coachRouter.get('/signin/profile', async (req, res) => {
@@ -1035,7 +1070,7 @@ coachRouter.post('/signin/profile', async (req, res) => {
     await recordCodeConsent(db, req, pending.primary.phone, '/signin/otp');
   }
 
-  await finishSignIn(req, res, coach);
+  await finishSignIn(req, res, coach, { isNew: true });
 });
 
 coachRouter.get('/signin/link', async (req, res) => {

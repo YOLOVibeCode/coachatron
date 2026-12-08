@@ -79,12 +79,12 @@ test("the landing page's pricing names the rate in force", async () => {
   await withServer(async (base) => {
     setRate(undefined);
     const now = await (await fetch(`${base}/`)).text();
-    assert.match(now, /Free to start\. 2% when they pay\./);
+    assert.match(now, /Free to start\. We only take 2% when a client pays you/);
     assert.doesNotMatch(now, /5% when they pay/);
 
     setRate('500');
     const before = await (await fetch(`${base}/`)).text();
-    assert.match(before, /Free to start\. 5% when they pay\./);
+    assert.match(before, /Free to start\. We only take 5% when a client pays you/);
   });
 });
 

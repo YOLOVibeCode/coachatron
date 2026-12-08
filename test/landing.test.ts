@@ -84,7 +84,7 @@ async function signInWithStart(
   await fetch(`${base}/signin/otp`, {
     method: "POST",
     headers: { "content-type": "application/json", cookie: startCookie },
-    body: JSON.stringify({ contact: digits, sms_consent: "1" }),
+    body: JSON.stringify({ contact: `+1${digits}`, sms_consent: "1" }),
     redirect: "manual",
   });
   const code = /code is (\d{6})/.exec(
@@ -144,21 +144,29 @@ test("landing header, hero, sections, voice control, and footer sign-in", async 
     assert.match(body, /site-header[\s\S]*btn-outline[\s\S]*href="\/signin">Sign in</);
     assert.match(body, /href="#how-it-works">How it works</);
     assert.match(body, /href="#pricing">Pricing</);
-    assert.match(body, /href="#faq">FAQ</);
+    assert.match(body, /href="#questions">Questions</);
     assert.match(body, /id="how-it-works"/);
     assert.match(body, /id="pricing"/);
-    assert.match(body, /id="faq"/);
+    assert.match(body, /id="questions"/);
+    assert.match(body, /<h2>Questions<\/h2>/);
     assert.match(body, /For coaches and trainers/);
-    assert.match(body, /<h1>Say your week\. Start taking bookings\.<\/h1>/);
-    assert.match(body, /Tell us your week in plain words/);
+    assert.match(body, /headline-line">Say your week\.<\/span>/);
+    assert.match(body, /headline-line">Start taking bookings\.<\/span>/);
+    assert.match(body, /give you a link clients can book and pay on, in about five minutes, right from your phone/);
+    assert.match(body, /Tell us about your week/);
+    assert.match(body, /Include your days, times, prices, and how many can join/);
     assert.match(body, /id="week-voice"/);
     assert.match(body, /aria-label="Talk instead of typing"/);
     assert.match(body, /SpeechRecognition/);
-    assert.match(body, /Voice isn't available here/);
+    assert.match(body, /Voice isn't available here, but you can type it in instead/);
+    assert.match(body, /Listening… tap when you're done/);
+    assert.match(body, /Got it! Feel free to edit anything below/);
+    assert.match(body, /We only take .+ when a client pays you/);
     assert.match(body, /Already set up\? <a href="\/signin">Sign in<\/a>/);
     assert.doesNotMatch(body, /Tap the mic on your keyboard/);
+    assert.doesNotMatch(body, /href="#faq"/);
     assert.match(body, /class="landing-close"/);
-    assert.match(body, /Ready\? Say your week\./);
+    assert.match(body, /Ready\? Tell us your week/);
     assert.match(body, /landing-close[\s\S]*href="#week">Set it up</);
     assert.match(body, /id="week-cta"/);
     assert.match(body, /id="landing-mobile-cta"/);
@@ -167,6 +175,23 @@ test("landing header, hero, sections, voice control, and footer sign-in", async 
     assert.match(body, /landing-mobile-cta[\s\S]*min-height:\s*54px/);
     assert.match(body, /mailto:support@coachatron\.com">Contact</);
   });
+});
+
+test("with COACH_INVITES set the landing shows the invite-only note and request mailto", async () => {
+  const prev = process.env.COACH_INVITES;
+  process.env.COACH_INVITES = "email:coach@example.com";
+  try {
+    await withServer(async (base) => {
+      const body = await (await fetch(`${base}/`)).text();
+      assert.match(body, /Coachatron is invite-only while we test/);
+      assert.match(body, /Ask us for one/);
+      assert.match(body, /mailto:support@coachatron\.com\?subject=Coachatron%20invite%20request/);
+      assert.match(body, /Invite-only while we test/);
+    });
+  } finally {
+    if (prev === undefined) delete process.env.COACH_INVITES;
+    else process.env.COACH_INVITES = prev;
+  }
 });
 
 test("the text line is hidden until COACHATRON_SMS_NUMBER is set", async () => {
@@ -178,6 +203,7 @@ test("the text line is hidden until COACHATRON_SMS_NUMBER is set", async () => {
       assert.match(body, /sms:\+15551230000/);
       assert.match(body, /\(555\) 123-0000/);
       assert.match(body, /Or just text it/);
+      assert.match(body, /set it up with you/);
       assert.match(body, /sms-card/);
       assert.match(body, /sms-number/);
       assert.match(body, /href="\/sms"/);
