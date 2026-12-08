@@ -145,6 +145,8 @@ test("landing header, hero, sections, voice control, and footer sign-in", async 
     assert.match(body, /href="#how-it-works">How it works</);
     assert.match(body, /href="#pricing">Pricing</);
     assert.match(body, /href="#questions">Questions</);
+    assert.match(body, /href="\/make-it-pay">Make it pay</);
+    assert.match(body, /Looking for ideas\?[\s\S]*href="\/make-it-pay"/);
     assert.match(body, /id="how-it-works"/);
     assert.match(body, /id="pricing"/);
     assert.match(body, /id="questions"/);
@@ -311,12 +313,14 @@ test("the start cookie survives a model error and prefills the setup box", async
   await withRelay(async (relay) => {
     await freshDb();
     setComplete(fakeComplete(new Error("timeout")));
+    // No day or time in it, so the text alone cannot make a draft either.
+    const said = "I coach keepers and the kids love it";
     try {
       await withServer(async (base) => {
         const startRes = await fetch(`${base}/start`, {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ text: WEEK_TEXT }),
+          body: JSON.stringify({ text: said }),
           redirect: "manual",
         });
         const startCookie = cookieNamed(startRes, "cx_start")!;
@@ -344,9 +348,9 @@ test("the start cookie survives a model error and prefills the setup box", async
           })
         ).text();
         assert.match(page, /couldn&#39;t read that/);
-        assert.ok(page.includes(`>${WEEK_TEXT}<`));
+        assert.ok(page.includes(`>${said}<`));
 
-        const edited = `${WEEK_TEXT} Privates Saturday at 9am, 45 minutes, $70.`;
+        const edited = `${said}. Sessions are an hour, $35.`;
         const retry = await fetch(`${base}/app/setup`, {
           method: "POST",
           headers: {

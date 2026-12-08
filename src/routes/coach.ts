@@ -178,6 +178,7 @@ import {
   renderSetupPreview,
   type SetupDraft,
 } from '../domain/setup.js';
+import { missingSetupDetails } from '../domain/setupFallback.js';
 import { hasActiveConsent, isOptedOut, optedOutNotice, recordConsent } from '../domain/sms-consent.js';
 import {
   clientKey,
@@ -2190,6 +2191,17 @@ const SETUP_NOTICES: Record<string, string> = {
   stale: 'That setup already went live or was cleared.',
 };
 
+/** Says what the kept text is missing, so the coach adds that instead of
+ * starting over. */
+function setupReadNotice(text: string): string {
+  const missing = text ? missingSetupDetails(text) : [];
+  if (missing.length === 0) {
+    return "I couldn't read that just now. Your words are kept below: tap Set it up again, or set up with a form instead.";
+  }
+  const list = missing.length === 1 ? missing[0] : `${missing.slice(0, -1).join(', ')} and ${missing.at(-1)}`;
+  return `I couldn't read that. I didn't find ${list}. Add ${missing.length === 1 ? 'it' : 'them'} in the box below and tap Set it up again, or set up with a form instead.`;
+}
+
 // Every time says am or pm: a bare hour is read as pm (src/domain/setup.ts).
 const SETUP_EXAMPLE =
   'Keeper group Tuesdays and Thursdays at 6pm at Field 3, an hour, 8 kids, $35. Backup coach gets $80. Privates Saturday at 9am, 10am and 11am, 45 minutes, $70. 10-pack for $300.';
@@ -2435,9 +2447,10 @@ coachRouter.get('/app/schedule', requireAuth, async (req, res) => {
   const hasSchedule = await coachHasSchedule(db, coachId);
   if (!hasSchedule || req.query.setup === '1') {
     const code = typeof req.query.e === 'string' ? req.query.e : '';
-    const notice = Object.hasOwn(SETUP_NOTICES, code) ? SETUP_NOTICES[code] : null;
+    let notice = Object.hasOwn(SETUP_NOTICES, code) ? SETUP_NOTICES[code] : null;
     const draft = await getOpenDraft(db, coachId, new Date());
     const startText = draft && !notice ? '' : readStartText(req.headers.cookie);
+    if (code === 'read') notice = setupReadNotice(startText);
     res.status(200).send(renderSetupScreen(coach, draft, notice, hasSchedule, startText));
     return;
   }

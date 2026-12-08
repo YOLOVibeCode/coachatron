@@ -3,6 +3,7 @@ import type { Server } from 'node:http';
 import { appBaseUrlIsHttps, PORT } from './config.js';
 import { healthRouter } from './routes/health.js';
 import { landingRouter } from './routes/landing.js';
+import { makeItPayRouter } from './routes/makeItPay.js';
 import { coachRouter } from './routes/coach.js';
 import { publicRouter } from './routes/public.js';
 import { mySessionsHeaders, mySessionsRouter } from './routes/mySessions.js';
@@ -55,6 +56,7 @@ export function createApp() {
   // touches it.
   app.use(healthRouter);
   app.use(landingRouter);
+  app.use(makeItPayRouter);
   app.use(coachRouter);
   app.use(publicRouter);
   app.use(mySessionsRouter);
