@@ -1729,9 +1729,9 @@ coachRouter.get('/app/session-types/:id/edit', requireAuth, async (req, res) => 
     page(
       'Locations',
       html`${coachAppHeader(res.locals.coach as CoachRow, 'types')}
+        <a class="screen-back" href="/app/session-types">‹ Session types</a>
         <h1>${t.name}</h1>
         <p class="muted">${formatTypeMeta(t.duration_min, t.capacity, t.price_cents)}</p>
-        <p class="muted"><a href="/app/session-types">Back to session types</a></p>
         ${await typeLocationsSection(db, typeId, req.query)}`,
     ),
   );
