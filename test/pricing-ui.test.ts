@@ -6,6 +6,7 @@ import { withRelay } from './helpers/relay.js';
 import { seedCoachWithSession } from './helpers/fixtures.js';
 import { createCoachSession } from '../src/domain/auth.js';
 import { createPackage, createPlan } from '../src/domain/pricing.js';
+import { POSTCARD_TOKENS_CSS } from '../src/lib/html.js';
 
 function form(body: Record<string, string>, cookie: string) {
   return {
@@ -98,7 +99,7 @@ test('the pricing page lists session packs with edit and delete chrome', async (
       assert.match(html, /Credits expire after 60 days/);
       assert.match(html, /coach-pack-pill/);
       assert.match(html, /summary class="action ghost">Edit</);
-      assert.match(html, /summary class="type-delete-trigger">Delete</);
+      assert.match(html, /summary class="action ghost pack-delete-trigger">Delete</);
       assert.match(html, /Delete 10-session pack\? Clients who already bought it keep their remaining credits\./);
       assert.match(html, /type-delete-confirm/);
       assert.match(html, /class="danger">Delete</);
@@ -121,6 +122,70 @@ test('the pricing page lists session packs with edit and delete chrome', async (
       assert.match(html, /pricing-per-session/);
       assert.match(html, /compared with booking one at a time/);
       assert.match(html, /action ghost" href="\/app\/pricing">Cancel/);
+    });
+  });
+});
+
+test('pack card: summary block, then Edit and Delete as one pair of actions', async () => {
+  await withRelay(async () => {
+    const db = await freshDb();
+    const seed = await seedCoachWithSession(db);
+    await createPackage(db, seed.coach.id, '10-session pack', 10, 15000, 60);
+    await createPlan(db, seed.coach.id, 'Four pack', 12000, 4);
+    const cookie = `cx_session=${await createCoachSession(db, seed.coach.id)}`;
+    await withServer(async (base) => {
+      const html = await (await fetch(`${base}/app/pricing`, { headers: { cookie } })).text();
+      const body = html.replace(/<style>[\s\S]*?<\/style>/, '');
+      const cards = body.split('<div class="card pack-card">').slice(1);
+      assert.equal(cards.length, 2, 'both packs render as pack cards');
+      for (const card of cards) {
+        assert.match(card, /^\s*<div class="pack-summary">\s*<strong>/, 'name and details sit in the summary block');
+        assert.match(
+          card,
+          /<div class="btn-row pack-card-actions">\s*<details class="type-edit pack-edit">[\s\S]*?<\/details>\s*<details class="pack-delete">\s*<summary class="action ghost pack-delete-trigger">Delete<\/summary>\s*<div class="type-delete-confirm">/,
+          'Edit and Delete are siblings in one actions row, the confirm inside Delete',
+        );
+        assert.doesNotMatch(card, /type-card-footer|type-card-actions/);
+      }
+      const planEdit = cards.find((c) => c.includes('/app/pricing/plan/'))!;
+      assert.match(planEdit, /<span class="pricing-price-field">/, 'never-expire pack edit uses the New pack price field');
+      assert.match(planEdit, /<div class="btn-row pricing-form-actions">/);
+      assert.doesNotMatch(planEdit, /in dollars, charged once/);
+    });
+  });
+});
+
+test('pack card styles: aligned delete confirm, full-width edit, summary hidden while editing, even policy values', async () => {
+  const css = POSTCARD_TOKENS_CSS;
+  assert.match(css, /\.pack-card-actions > details \{ flex: 1 1 calc\(50% - 4px\); min-width: 0; \}/, 'Edit and Delete share the row evenly');
+  assert.match(css, /\.pack-card-actions > details\[open\] \{ flex-basis: 100%; \}/, 'an open Edit or Delete spans the card');
+  assert.match(
+    css,
+    /\.pack-card-actions > details\[open\] > summary,\s*\.pack-card-actions:has\(> details\[open\]\) > details:not\(\[open\]\) \{ display: none; \}/,
+    'only the open form or confirm shows',
+  );
+  assert.match(css, /\.pack-card:has\(details\.pack-edit\[open\]\) > \.pack-summary \{ display: none; \}/);
+  assert.match(css, /summary\.pack-delete-trigger \{ color: var\(--alert\); border-color: var\(--alert\); \}/);
+  assert.match(css, /details\.type-create\[open\] \+ \.pack-card,\s*details\.type-create\[open\] \+ p\.muted \{ margin-top: 20px; \}/);
+  assert.match(css, /\.card\.policy \.row > span:last-child \{ text-align: right; \}/);
+});
+
+test('a pack edit that comes back with errors shows only the form', async () => {
+  await withRelay(async () => {
+    const db = await freshDb();
+    const seed = await seedCoachWithSession(db);
+    const pkgId = await createPackage(db, seed.coach.id, 'Old pack', 5, 10000, 60);
+    const cookie = `cx_session=${await createCoachSession(db, seed.coach.id)}`;
+    await withServer(async (base) => {
+      const bad = await fetch(
+        `${base}/app/pricing/package/${pkgId}/edit`,
+        form({ name: 'Old pack', credits: '0', price_dollars: '100', expires_days: '60' }, cookie),
+      );
+      assert.equal(bad.status, 422);
+      const body = (await bad.text()).replace(/<style>[\s\S]*?<\/style>/, '');
+      const card = body.split('<div class="card pack-card">')[1] ?? '';
+      assert.match(card, /^<form class="pricing-offer-form"/);
+      assert.doesNotMatch(card.split('</form>')[0], /pack-summary|coach-pack-pill|<strong>Old pack<\/strong>/);
     });
   });
 });
