@@ -138,7 +138,21 @@ test('weekly times screen: add with a location, list, remove; schedule links eac
       assert.match(page, /\+ Add another time/);
       assert.match(page, /Tue 6:00pm · Field 3/);
       assert.match(page, /Thu 6:00pm · Field 3/);
-      assert.doesNotMatch(page, /18:00/);
+      assert.match(
+        page,
+        new RegExp(`class="weekday-saved-time">6:00pm</span><a class="weekday-saved-remove" href="/app/session-types/${seed.sessionTypeId}/slots/\\d+/remove" aria-label="Remove Thu 6:00pm">×</a>`),
+        'each saved time on its day row opens the same remove confirmation',
+      );
+      assert.match(page, /<input type="time" name="time_6" list="weekly-start-times"/);
+      assert.match(page, /<datalist id="weekly-start-times">/);
+      for (const quarter of ['16:00', '16:15', '16:30', '16:45']) {
+        assert.match(page, new RegExp(`<option value="${quarter}">`), quarter);
+      }
+      assert.doesNotMatch(page, /<option value="16:05">/);
+      assert.doesNotMatch(page, /<input type="time"[^>]*\bstep=/, 'any minute can still be typed');
+      assert.doesNotMatch(page, /has been removed/);
+      assert.match(page, /<option value="18:00">6:00pm<\/option>/);
+      assert.doesNotMatch(page.replace(/ value="\d\d:\d\d"/g, ''), /18:00/);
 
       const confirmRemove = await (
         await fetch(`${base}/app/session-types/${seed.sessionTypeId}/slots/${slots.rows[0].id}/remove`, {
@@ -169,6 +183,21 @@ test('weekly times screen: add with a location, list, remove; schedule links eac
         seed.sessionTypeId,
       ]);
       assert.equal(active.rows.length, 1);
+
+      const removedLoc = removeRes.headers.get('location') ?? '';
+      assert.match(removedLoc, new RegExp(`removed=${slots.rows[0].id}`));
+      const afterRemove = await (await fetch(`${base}${removedLoc}`, { headers: { cookie } })).text();
+      const removedTime = await db.query<{ weekday: number }>('select weekday from weekly_slot where id = $1', [slots.rows[0].id]);
+      const gone = removedTime.rows[0].weekday === 2 ? 'Tue' : 'Thu';
+      const stays = gone === 'Tue' ? 'Thu' : 'Tue';
+      assert.match(afterRemove, new RegExp(`<strong>${gone} 6:00pm has been removed\\.</strong>`));
+      assert.doesNotMatch(afterRemove, new RegExp(`${gone} 6:00pm · Field 3`), 'the removed time leaves the current times');
+      assert.match(afterRemove, new RegExp(`${stays} 6:00pm · Field 3`));
+
+      const stillActive = await (
+        await fetch(`${base}/app/session-types/${seed.sessionTypeId}/generate-week?removed=${active.rows[0].id}`, { headers: { cookie } })
+      ).text();
+      assert.doesNotMatch(stillActive, /has been removed/, 'a time that is still on the schedule is never called removed');
 
       const empty = await fetch(`${base}/app/session-types/${seed.sessionTypeId}/generate-week`, {
         method: 'POST',

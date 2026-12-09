@@ -492,7 +492,7 @@ export const POSTCARD_TOKENS_CSS = `
     font-family: ui-sans-serif, system-ui, sans-serif;
     font-size: 0.9rem;
   }
-  .weekly-chip a {
+  .weekly-chip a, .weekday-saved-remove {
     display: inline-flex;
     align-items: center;
     justify-content: center;

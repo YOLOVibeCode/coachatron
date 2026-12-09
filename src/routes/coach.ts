@@ -1859,6 +1859,13 @@ coachRouter.get('/app/session-types/:id/generate-week', requireAuth, async (req,
           .map((s) => s.trim())
           .filter(Boolean)
       : [];
+  const removedId = typeof req.query.removed === 'string' ? Number(req.query.removed) : NaN;
+  const removed = Number.isInteger(removedId)
+    ? await db.query<{ weekday: number; time_local: string }>(
+        'select weekday, time_local from weekly_slot where id = $1 and session_type_id = $2 and active = false',
+        [removedId, typeId],
+      )
+    : null;
   const coach = res.locals.coach as CoachRow;
   res.status(200).send(
     renderWeeklyTimes(
@@ -1869,6 +1876,7 @@ coachRouter.get('/app/session-types/:id/generate-week', requireAuth, async (req,
       addedLabels,
       undefined,
       await weeklyPlaceFields(db, typeId),
+      removed?.rows[0] ? slotLabel(removed.rows[0]) : undefined,
     ),
   );
 });
@@ -1945,6 +1953,7 @@ function renderWeeklyTimes(
   addedLabels: string[] = [],
   error?: string,
   where: SafeHtml = raw(''),
+  removedLabel?: string,
 ) {
   const slotsByWeekday = new Map<number, typeof slots>();
   for (const slot of slots) {
@@ -1963,6 +1972,9 @@ function renderWeeklyTimes(
       <p class="muted weekly-policy-note">Sessions are created 8 weeks ahead and kept up to date. Existing bookings are never changed.</p>
       ${addedNote
         ? html`<div class="card weekly-added-note"><p><strong>${addedNote}</strong></p></div>`
+        : raw('')}
+      ${removedLabel
+        ? html`<div class="card weekly-added-note" role="status"><p><strong>${removedLabel} has been removed.</strong></p></div>`
         : raw('')}
       ${kept > 0
         ? html`<p class="muted">${kept} upcoming ${kept === 1 ? 'session has' : 'sessions have'} bookings and stayed. Cancel ${kept === 1 ? 'it' : 'them'} from the schedule if you need to.</p>`
@@ -1991,13 +2003,14 @@ function renderWeeklyTimes(
                 ${hasSaved
                   ? existing.map(
                       (slot) =>
-                        html`<div class="weekday-time weekday-time--saved"><span class="weekday-saved-time">${formatClock(slot.time_local)}</span></div>`,
+                        html`<div class="weekday-time weekday-time--saved"><span class="weekday-saved-time">${formatClock(slot.time_local)}</span><a class="weekday-saved-remove" href="/app/session-types/${type.id}/slots/${slot.id}/remove" aria-label="Remove ${slotLabel(slot)}">×</a></div>`,
                     )
-                  : html`<div class="weekday-time"><input type="time" name="time_${i}" aria-label="${label} start time" /></div>`}
+                  : html`<div class="weekday-time"><input type="time" name="time_${i}" list="weekly-start-times" aria-label="${label} start time" /></div>`}
                 <button type="button" class="ghost weekday-add"${hasSaved ? raw('') : raw(' hidden')}>+ Add another time</button>
               </div>
             </div>`;
         })}
+        ${START_TIME_SUGGESTIONS}
         ${where}
         <button type="submit" disabled>Tick a day to add times</button>
       </form>
@@ -2010,6 +2023,14 @@ function renderWeeklyTimes(
 function slotLabel(slot: { weekday: number; time_local: string }): string {
   return `${WEEKDAY_LABELS[slot.weekday]} ${formatClock(slot.time_local)}`;
 }
+
+// Quarter-hour suggestions for the time inputs; the input still takes any minute.
+const START_TIME_SUGGESTIONS = html`<datalist id="weekly-start-times">
+  ${Array.from({ length: (23 - 5) * 4 }, (_, n) => {
+    const value = `${String(5 + Math.floor(n / 4)).padStart(2, '0')}:${String((n % 4) * 15).padStart(2, '0')}`;
+    return html`<option value="${value}">${formatClock(value)}</option>`;
+  })}
+</datalist>`;
 
 // "+ Add another time" needs script; without it each day still takes one time.
 const WEEKLY_TIMES_SCRIPT = raw(`<script>
@@ -2024,6 +2045,7 @@ document.querySelectorAll('.weekday-times').forEach(function (box) {
     var input = document.createElement('input');
     input.type = 'time';
     input.name = 'time_' + day + '_' + n;
+    input.setAttribute('list', 'weekly-start-times');
     input.setAttribute('aria-label', label + ' another start time');
     var remove = document.createElement('button');
     remove.type = 'button';
@@ -2168,12 +2190,15 @@ coachRouter.post('/app/session-types/:id/slots/:slotId/remove', requireAuth, asy
   const db = getDb();
   const coachId = res.locals.coachId as number;
   const typeId = Number(req.params.id);
-  const kept = await deactivateSlot(db, coachId, Number(req.params.slotId), new Date());
+  const slotId = Number(req.params.slotId);
+  const kept = await deactivateSlot(db, coachId, slotId, new Date());
   if (kept === null) {
     res.status(404).send(page('Not found', html`<h1>Not found</h1>`));
     return;
   }
-  res.redirect(303, `/app/session-types/${typeId}/generate-week${kept > 0 ? `?kept=${kept}` : ''}`);
+  const qs = new URLSearchParams({ removed: String(slotId) });
+  if (kept > 0) qs.set('kept', String(kept));
+  res.redirect(303, `/app/session-types/${typeId}/generate-week?${qs.toString()}`);
 });
 
 // Saved locations: the list on the edit form above, the weekly times'
