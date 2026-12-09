@@ -687,6 +687,25 @@ ${FEE_PICTURE_CSS}
   .setup-questions { margin: 8px 0 0; padding-left: 1.2rem; font-family: ui-sans-serif, system-ui, sans-serif; }
   a.action.ghost, .action.ghost { background: transparent; color: var(--teal); border: 1px solid var(--teal); }
   button.danger, .action.danger { background: var(--alert); border-color: var(--alert); }
+  .action.danger-outline { background: transparent; color: var(--alert); border: 1px solid var(--alert); }
+  .check-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: var(--touch-min);
+    font-size: 0.95rem;
+    color: var(--screen-ink);
+    cursor: pointer;
+  }
+  .check-row input[type="checkbox"] {
+    width: 20px;
+    height: 20px;
+    min-height: 0;
+    flex-shrink: 0;
+    margin: 0;
+    padding: 0;
+    accent-color: var(--teal);
+  }
   .coach-nav {
     display: flex;
     flex-wrap: wrap;
