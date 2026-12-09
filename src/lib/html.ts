@@ -527,6 +527,28 @@ export const POSTCARD_TOKENS_CSS = `
   form.pricing-offer-form .pricing-form-actions { margin-top: 16px; }
   form.pricing-offer-form .pricing-per-session,
   form.pricing-offer-form .pricing-pack-save { margin: 4px 0 0; font-size: 0.85rem; }
+  details.type-create[open] + .pack-card,
+  details.type-create[open] + p.muted { margin-top: 20px; }
+  .pack-card-actions { margin-top: 10px; }
+  .pack-card-actions > details { flex: 1 1 calc(50% - 4px); min-width: 0; }
+  .pack-card-actions > details > summary.action {
+    display: block;
+    width: 100%;
+    box-sizing: border-box;
+    margin-top: 8px;
+    text-align: center;
+    list-style: none;
+    cursor: pointer;
+  }
+  .pack-card-actions > details > summary::-webkit-details-marker { display: none; }
+  .pack-card-actions > details > summary.pack-delete-trigger { color: var(--alert); border-color: var(--alert); }
+  .pack-card-actions > details[open] { flex-basis: 100%; }
+  .pack-card-actions > details[open] > summary,
+  .pack-card-actions:has(> details[open]) > details:not([open]) { display: none; }
+  .pack-card:has(details.pack-edit[open]) > .pack-summary { display: none; }
+  .pack-card .type-delete-confirm { margin-top: 8px; }
+  .pack-card .type-delete-confirm > p { margin-top: 0; }
+  .card.policy .row > span:last-child { text-align: right; }
   .pricing-price-field {
     display: flex;
     align-items: center;
