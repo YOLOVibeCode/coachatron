@@ -79,9 +79,13 @@ test('Schedule and Money name each payments step with the same words', async () 
         assert.doesNotMatch(testOnly, /Connect payments|Finish connecting payments|until payments are set up/);
       });
 
-      // The same account outside production takes payments: Share is the main action.
+      // The same account outside production takes payments: banner off, Copy/Share on.
       const open = await screen('/app/schedule');
+      assert.doesNotMatch(open, /Parents can(&#39;|')t book yet/);
+      assert.doesNotMatch(open, /class="card payments-banner"/);
       assert.doesNotMatch(open, /Connect payments|Finish connecting payments|See payments/);
+      assert.match(open, /<button type="button" class="ghost" onclick="[^"]+">Copy link<\/button>/);
+      assert.doesNotMatch(open, /disabled>Copy link/);
       assert.match(open, /<a class="action" href="sms:/);
     });
   });
