@@ -1046,6 +1046,15 @@ export interface PageHead {
   canonicalPath?: string;
   /** Adds a Message link in the footer on a coach's public pages. */
   coachMessage?: { handle: string; name: string };
+  /** schema.org data for search engines, written as one JSON-LD block in
+   * the head (landing pages only). */
+  jsonLd?: unknown;
+}
+
+/** A JSON-LD block, safe inside <script>: "<" is written as \u003c, so no
+ * value can close the tag. */
+export function jsonLdScript(data: unknown): string {
+  return `<script type="application/ld+json">${JSON.stringify(data).replace(/</g, '\\u003c')}</script>`;
 }
 
 /** The <link rel="canonical"> line, or nothing when the page names no path
@@ -1733,6 +1742,7 @@ ${FAVICON_LINK}${canonicalLink(head)}
 <meta property="og:title" content="${escapeHtml(title)}">
 <meta property="og:description" content="${escapeHtml(description)}">
 <meta property="og:type" content="website">
+<meta property="og:site_name" content="Coachatron">${head.jsonLd === undefined ? '' : `\n${jsonLdScript(head.jsonLd)}`}
 <style>${LANDING_CSS}
   .site-footer { padding: 0 20px 32px; text-align: center; font-size: 0.9rem; }
   .site-footer a { color: var(--teal); }
