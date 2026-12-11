@@ -5,6 +5,7 @@
 import { platformFeeCapCents, platformFeePercent, SMS_BRAND, SMS_PURPOSE, SUPPORT_EMAIL } from '../config.js';
 import { canonicalUrl } from './siteHost.js';
 import { formatCoachDollars } from './time.js';
+import { counterScriptTag } from './visitorCounter.js';
 
 export function escapeHtml(value: unknown): string {
   return String(value)
@@ -1070,7 +1071,7 @@ export function page(title: string, body: SafeHtml, head: PageHead = {}): string
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-${FAVICON_LINK}${canonicalLink(head)}
+${FAVICON_LINK}${canonicalLink(head)}${counterScriptTag(head.canonicalPath)}
 <title>${escapeHtml(title)} — Coachatron</title>
 <style>${POSTCARD_TOKENS_CSS}
   .site-footer { margin-top: 24px; font-size: 0.9rem; }
@@ -1736,7 +1737,7 @@ export function landingPage(title: string, description: string, body: SafeHtml, 
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-${FAVICON_LINK}${canonicalLink(head)}
+${FAVICON_LINK}${canonicalLink(head)}${counterScriptTag(head.canonicalPath)}
 <title>${escapeHtml(title)}</title>
 <meta name="description" content="${escapeHtml(description)}">
 <meta property="og:title" content="${escapeHtml(title)}">
