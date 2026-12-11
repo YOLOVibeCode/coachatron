@@ -42,7 +42,7 @@ test('the sitemap lists the public pages at their addresses on APP_BASE_URL, as 
         locs(xml),
         SITEMAP_PATHS.map((path) => `https://coachatron.com${path}`),
       );
-      assert.deepEqual(SITEMAP_PATHS, ['/', '/make-it-pay', '/privacy', '/terms', '/sms']);
+      assert.deepEqual(SITEMAP_PATHS, ['/', '/make-it-pay', '/private-lesson-scheduling', '/privacy', '/terms', '/sms']);
     }),
   );
 });

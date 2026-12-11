@@ -527,6 +527,28 @@ export const POSTCARD_TOKENS_CSS = `
   form.pricing-offer-form .pricing-form-actions { margin-top: 16px; }
   form.pricing-offer-form .pricing-per-session,
   form.pricing-offer-form .pricing-pack-save { margin: 4px 0 0; font-size: 0.85rem; }
+  details.type-create[open] + .pack-card,
+  details.type-create[open] + p.muted { margin-top: 20px; }
+  .pack-card-actions { margin-top: 10px; }
+  .pack-card-actions > details { flex: 1 1 calc(50% - 4px); min-width: 0; }
+  .pack-card-actions > details > summary.action {
+    display: block;
+    width: 100%;
+    box-sizing: border-box;
+    margin-top: 8px;
+    text-align: center;
+    list-style: none;
+    cursor: pointer;
+  }
+  .pack-card-actions > details > summary::-webkit-details-marker { display: none; }
+  .pack-card-actions > details > summary.pack-delete-trigger { color: var(--alert); border-color: var(--alert); }
+  .pack-card-actions > details[open] { flex-basis: 100%; }
+  .pack-card-actions > details[open] > summary,
+  .pack-card-actions:has(> details[open]) > details:not([open]) { display: none; }
+  .pack-card:has(details.pack-edit[open]) > .pack-summary { display: none; }
+  .pack-card .type-delete-confirm { margin-top: 8px; }
+  .pack-card .type-delete-confirm > p { margin-top: 0; }
+  .card.policy .row > span:last-child { text-align: right; }
   .pricing-price-field {
     display: flex;
     align-items: center;
@@ -1024,6 +1046,15 @@ export interface PageHead {
   canonicalPath?: string;
   /** Adds a Message link in the footer on a coach's public pages. */
   coachMessage?: { handle: string; name: string };
+  /** schema.org data for search engines, written as one JSON-LD block in
+   * the head (landing pages only). */
+  jsonLd?: unknown;
+}
+
+/** A JSON-LD block, safe inside <script>: "<" is written as \u003c, so no
+ * value can close the tag. */
+export function jsonLdScript(data: unknown): string {
+  return `<script type="application/ld+json">${JSON.stringify(data).replace(/</g, '\\u003c')}</script>`;
 }
 
 /** The <link rel="canonical"> line, or nothing when the page names no path
@@ -1711,6 +1742,7 @@ ${FAVICON_LINK}${canonicalLink(head)}
 <meta property="og:title" content="${escapeHtml(title)}">
 <meta property="og:description" content="${escapeHtml(description)}">
 <meta property="og:type" content="website">
+<meta property="og:site_name" content="Coachatron">${head.jsonLd === undefined ? '' : `\n${jsonLdScript(head.jsonLd)}`}
 <style>${LANDING_CSS}
   .site-footer { padding: 0 20px 32px; text-align: center; font-size: 0.9rem; }
   .site-footer a { color: var(--teal); }
