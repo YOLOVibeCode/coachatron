@@ -51,7 +51,7 @@ siteRouter.get(['/favicon.svg', '/favicon.ico'], (_req, res) => {
 /** The public pages that name themselves with a <link rel="canonical">, and
  * so the ones worth telling a crawler about. A coach's page is the coach's to
  * share, and every private link stays out, as in robots.txt. */
-export const SITEMAP_PATHS = ['/', '/make-it-pay', '/privacy', '/terms', '/sms'] as const;
+export const SITEMAP_PATHS = ['/', '/make-it-pay', '/private-lesson-scheduling', '/privacy', '/terms', '/sms'] as const;
 
 /** Production's robots.txt also says where the sitemap is. Elsewhere nothing
  * is crawled, so it says nothing (and has no address to give without
