@@ -219,7 +219,7 @@ function renderLanding(): string {
               <p class="field-hint">${FIELD_HINT}</p>
               <p id="week-voice-status" class="voice-status" aria-live="polite"></p>
             </div>
-            <button type="submit" id="week-cta">Set it up</button>
+            <button type="submit" id="week-cta" data-umami-event="signup-click">Set it up</button>
             ${coachInvitesOn() ? html`<p class="invite-note">${inviteNote}</p>` : raw('')}
           </form>
           <p class="form-alt">Prefer forms? <a href="/signin">Set up with a form instead</a></p>
