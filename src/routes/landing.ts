@@ -43,12 +43,14 @@ import {
   START_COOKIE_MAX_AGE,
 } from '../lib/startCookie.js';
 import { DEFAULT_TZ, isValidTimeZone } from '../lib/time.js';
+import { HOME_SEO_DESCRIPTION, HOME_SEO_TITLE, PRIVATE_LESSONS_PATH, softwareApplicationJsonLd } from '../lib/seo.js';
 
 const SESSION_COOKIE = 'cx_session';
 
 export const landingRouter = Router();
 
-const TITLE = 'Say your week. Start taking bookings.';
+// The headline, "Say your week. Start taking bookings.", is in the hero's
+// <h1>; the tab and search title is HOME_SEO_TITLE (src/lib/seo.ts).
 const DESCRIPTION =
   "Tell us your week in plain words. We'll give you a link clients can book and pay on, in about five minutes, right from your phone.";
 const INVITE_MAIL_SUBJECT = 'Coachatron invite request';
@@ -173,7 +175,7 @@ function renderBringACoach() {
 const BRING_A_COACH_FAQ = `<dt>Do I get paid for inviting coaches?</dt>
           <dd>No. Nothing is paid out. Your fee goes down while coaches you invited are paid here.</dd>`;
 
-function inviteRequestMailto(): string {
+export function inviteRequestMailto(): string {
   const subject = encodeURIComponent(INVITE_MAIL_SUBJECT);
   return `mailto:${SUPPORT_EMAIL}?subject=${subject}`;
 }
@@ -184,8 +186,8 @@ function renderLanding(): string {
   const inviteMail = inviteRequestMailto();
   const inviteNote = html`Coachatron is invite-only while we test. Have an invite? Go ahead and set up. No invite yet? <a href="${inviteMail}">Ask us for one</a>.`;
   return landingPage(
-    `${TITLE} — Coachatron`,
-    DESCRIPTION,
+    HOME_SEO_TITLE,
+    HOME_SEO_DESCRIPTION,
     html`<header class="site-header">
       <div class="site-header-inner">
         <a class="site-brand" href="/">Coachatron</a>
@@ -272,6 +274,7 @@ function renderLanding(): string {
         <p>Already set up? <a href="/signin">Sign in</a></p>
         <p>Prefer forms? <a href="/signin">Set up with a form instead</a></p>
         <p>Looking for ideas? <a href="/make-it-pay">Find what you love. Make it pay.</a></p>
+        <p>Teach private lessons? <a href="${PRIVATE_LESSONS_PATH}">Private lesson scheduling with Coachatron</a></p>
       </footer>
     </div>
     <div class="landing-mobile-cta" id="landing-mobile-cta" aria-hidden="true">
@@ -279,7 +282,7 @@ function renderLanding(): string {
     </div>
     ${VOICE_SCRIPT}
     ${MOBILE_CTA_SCRIPT}`,
-    { canonicalPath: '/' },
+    { canonicalPath: '/', jsonLd: softwareApplicationJsonLd() },
   );
 }
 

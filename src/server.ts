@@ -4,6 +4,7 @@ import { appBaseUrlIsHttps, PORT } from './config.js';
 import { healthRouter } from './routes/health.js';
 import { landingRouter } from './routes/landing.js';
 import { makeItPayRouter } from './routes/makeItPay.js';
+import { privateLessonsRouter } from './routes/privateLessons.js';
 import { coachRouter } from './routes/coach.js';
 import { publicRouter } from './routes/public.js';
 import { mySessionsHeaders, mySessionsRouter } from './routes/mySessions.js';
@@ -57,6 +58,7 @@ export function createApp() {
   app.use(healthRouter);
   app.use(landingRouter);
   app.use(makeItPayRouter);
+  app.use(privateLessonsRouter);
   app.use(coachRouter);
   app.use(publicRouter);
   app.use(mySessionsRouter);
