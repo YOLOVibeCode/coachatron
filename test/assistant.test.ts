@@ -90,7 +90,7 @@ test('pattern cancel confirms, Y texts athletes and returns credits', async () =
         assert.ok(confirm);
         assert.match(confirm!.body, /Cancel /);
         assert.match(confirm!.body, /\/go\/[a-f0-9]{32}/);
-        assert.match(confirm!.body, /2 athletes/);
+        assert.match(confirm!.body, /2 clients/);
 
         const yes = await smsTo(base, seed.coach.phone, 'Y');
         assert.equal(yes.status, 200);

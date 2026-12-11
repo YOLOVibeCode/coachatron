@@ -223,6 +223,16 @@ export function dropInCreditNote(reach: Pick<CancelReach, 'dropInCredits'>): str
   return reach.dropInCredits === 1 ? ', 1 of them for a paid drop-in' : `, ${reach.dropInCredits} of them for paid drop-ins`;
 }
 
+/** The one line a coach reads after a cancel, on the web and by text. */
+export function cancelSummary(reach: CancelReach): string {
+  if (reach.athletesTotal === 0) return 'Cancelled. No clients had booked this session.';
+  const clients = reach.athletesTotal === 1 ? 'client' : 'clients';
+  const credits = reach.creditsReturned === 1 ? 'credit' : 'credits';
+  const emailed = reach.athletesEmailed > 0 ? `, ${reach.athletesEmailed} emailed` : '';
+  const dropIn = reach.creditsReturned === 1 && reach.dropInCredits === 1 ? ', for a paid drop-in' : dropInCreditNote(reach);
+  return `Cancelled. ${reach.athletesNotified} of ${reach.athletesTotal} ${clients} texted${emailed}, ${reach.creditsReturned} ${credits} returned${dropIn}.`;
+}
+
 /** Who a session's cancel reached, read back from the bookings, so it is
  * the same on the confirmation and on the session screen later. */
 export async function cancelReach(db: DbClient, sessionId: number): Promise<CancelReach> {
@@ -264,22 +274,36 @@ export async function cancelReach(db: DbClient, sessionId: number): Promise<Canc
 }
 
 /** Bookings that would be cancelled if the coach confirms now, how many of
- * those parents can be texted, and how many of the rest gave an email. */
+ * those parents can be texted, how many of the rest gave an email, and how
+ * many credits would go back: a package or pack credit not held by a
+ * refund, or a paid drop-in, which becomes one. */
 export async function previewSessionCancel(
   db: DbClient,
   sessionId: number,
-): Promise<{ total: number; textable: number; emailable: number }> {
-  const result = await db.query<{ contact_phone: string; contact_email: string | null }>(
-    `select contact_phone, contact_email from booking where session_id = $1 and status in ${LIVE}`,
+): Promise<{ total: number; textable: number; emailable: number; credits: number }> {
+  const result = await db.query<{
+    contact_phone: string;
+    contact_email: string | null;
+    payment_source: string | null;
+    gross_cents: number | null;
+    credit_id: number | null;
+    credit_back: boolean;
+  }>(
+    `select b.contact_phone, b.contact_email, b.payment_source, b.gross_cents, b.credit_id,
+            (c.id is not null and c.withdrawn_at is null and c.refund_id is null) as credit_back
+     from booking b left join credit c on c.id = b.credit_id
+     where b.session_id = $1 and b.status in ${LIVE}`,
     [sessionId],
   );
   let textable = 0;
   let emailable = 0;
+  let credits = 0;
   for (const r of result.rows) {
     if (canText(r.contact_phone) && (await hasActiveConsent(db, r.contact_phone))) textable += 1;
     else if (deliverableEmail(r.contact_email)) emailable += 1;
+    if (r.credit_id !== null ? r.credit_back : paidDropIn(r)) credits += 1;
   }
-  return { total: result.rows.length, textable, emailable };
+  return { total: result.rows.length, textable, emailable, credits };
 }
 
 /** Bookings that would be cancelled and texted if the coach confirms now. */
