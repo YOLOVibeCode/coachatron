@@ -717,8 +717,19 @@ ${FEE_PICTURE_CSS}
     font-family: ui-sans-serif, system-ui, sans-serif;
     font-size: 0.9rem;
   }
-  .coach-nav a { color: var(--screen-muted); text-decoration: none; padding: 6px 0; }
+  .coach-nav a { color: var(--screen-muted); text-decoration: none; padding: 6px 0; white-space: nowrap; }
   .coach-nav a[aria-current="page"] { color: var(--teal); font-weight: 600; }
+  @media (max-width: 767px) {
+    .coach-header .coach-nav { flex-basis: 100%; }
+    .coach-nav { flex-wrap: nowrap; justify-content: space-between; gap: 0 8px; font-size: 0.8rem; }
+    .coach-nav a { padding: 8px 0; }
+  }
+  @media (max-width: 374px) {
+    .coach-nav { gap: 0 6px; font-size: 0.75rem; }
+  }
+  @media (max-width: 359px) {
+    .coach-nav { gap: 0 4px; font-size: 0.7rem; }
+  }
   .sms-consent {
     display: flex;
     gap: 10px;
@@ -782,7 +793,7 @@ export type CoachNavKey = 'schedule' | 'types' | 'pricing' | 'roster' | 'payment
 
 const COACH_NAV: Array<[CoachNavKey, string, string]> = [
   ['schedule', '/app/schedule', 'Schedule'],
-  ['types', '/app/session-types', 'Types'],
+  ['types', '/app/session-types', 'Session types'],
   ['roster', '/app/roster', 'Roster'],
   ['pricing', '/app/pricing', 'Pricing'],
   ['payments', '/app/payments', 'Payments'],

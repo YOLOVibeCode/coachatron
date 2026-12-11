@@ -6,6 +6,7 @@ import { withRelay } from './helpers/relay.js';
 import { seedBookedSession, seedCoachWithSession } from './helpers/fixtures.js';
 import { createCoachSession } from '../src/domain/auth.js';
 import { createWeeklySlots } from '../src/domain/scheduling.js';
+import { POSTCARD_TOKENS_CSS } from '../src/lib/html.js';
 
 function form(body: Record<string, string>, cookie?: string) {
   return {
@@ -71,6 +72,40 @@ test('session types list hides the create form until + New session type is opene
       assert.match(html, /No weekly times yet/);
     });
   });
+});
+
+test('the tab, the page title, the new-type button and the back links all say Session types', async () => {
+  await withRelay(async () => {
+    const db = await freshDb();
+    const seed = await seedCoachWithSession(db);
+    const cookie = `cx_session=${await createCoachSession(db, seed.coach.id)}`;
+    const navOf = (page: string) => page.match(/<nav class="coach-nav"[^>]*>([\s\S]*?)<\/nav>/)?.[1] ?? '';
+    await withServer(async (base) => {
+      const list = await (await fetch(`${base}/app/session-types`, { headers: { cookie } })).text();
+      assert.match(navOf(list), /<a href="\/app\/session-types" aria-current="page">Session types<\/a>/);
+      assert.match(list, /<h1>Session types<\/h1>/);
+      assert.match(list, /\+ New session type/);
+      assert.doesNotMatch(navOf(list), />Types</);
+
+      for (const path of ['/app/schedule', '/app/roster', '/app/pricing', '/app/payments']) {
+        const nav = navOf(await (await fetch(`${base}${path}`, { headers: { cookie } })).text());
+        assert.match(nav, /<a href="\/app\/session-types">Session types<\/a>/, path);
+      }
+
+      for (const path of [`/app/session-types/${seed.sessionTypeId}/edit`, `/app/session-types/${seed.sessionTypeId}/generate-week`]) {
+        const page = await (await fetch(`${base}${path}`, { headers: { cookie } })).text();
+        assert.match(page, /<a class="screen-back" href="\/app\/session-types">‹ Session types<\/a>/, path);
+      }
+    });
+  });
+});
+
+test('on a phone the coach tabs stay on one row, each label whole', () => {
+  const phone = POSTCARD_TOKENS_CSS.match(/@media \(max-width: 767px\) \{([\s\S]*?)\n {2}\}/)?.[1] ?? '';
+  assert.match(phone, /\.coach-nav \{[^}]*flex-wrap: nowrap/);
+  assert.match(phone, /\.coach-header \.coach-nav \{ flex-basis: 100%; \}/);
+  assert.match(POSTCARD_TOKENS_CSS, /\.coach-nav a \{[^}]*white-space: nowrap/);
+  assert.match(POSTCARD_TOKENS_CSS, /@media \(max-width: 359px\) \{\s*\.coach-nav \{[^}]*font-size: 0\.7rem/);
 });
 
 test('create confirms the next step, defaults duration, and rejects duplicate names', async () => {
