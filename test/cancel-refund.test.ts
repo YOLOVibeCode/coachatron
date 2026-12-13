@@ -79,7 +79,11 @@ test('the Pricing screen offers the choice next to the window and the children l
     assert.equal(saved.status, 303);
     const afterEdit = await getPage(base, '/app/pricing?edit_policy=1', cookie);
     assert.match(afterEdit, /<option value="refund" selected>A refund to their card<\/option>/);
-    assert.match(afterEdit, /The full payment returns to the client's card/);
+    assert.match(
+      afterEdit,
+      /The full payment returns to the client's card, including Coachatron's fee\. The card company keeps its own processing fee\./,
+    );
+    assert.doesNotMatch(afterEdit, /including Coachatron's \d+% fee/);
 
     // A choice the form does not offer is the form's own message, and saves nothing.
     const bad = await form(base, '/app/pricing/policy', cookie, { cancel_window_hours: '48', children_per_booking: '3', cancel_gives: 'cash' });
