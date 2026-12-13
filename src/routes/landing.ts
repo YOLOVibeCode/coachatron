@@ -26,7 +26,7 @@ import { CoachInviteRequired, coachInvitesOn, inviteRefusal, signupAllowed } fro
 import { consumeStartLink, getOpenStartLink, reopenStartLink } from '../domain/startLink.js';
 import { clientKey, START_BOX_LIMITS, takeRequest } from '../domain/requestLimits.js';
 import { handleSetupMessage } from '../domain/setup.js';
-import { html, landingPage, landingSmsDisclosure, page, platformFeeCapWords, raw, smsConsentCheckbox } from '../lib/html.js';
+import { html, landingPage, landingSmsDisclosure, page, raw, smsConsentCheckbox } from '../lib/html.js';
 import { capStillLowers, clearInviteCookie, feePicture, inviteOnForm, signUpInvite, visitorInvite, type InviteOnForm } from './coachInvite.js';
 import {
   COPY_SMS_NUMBER_SCRIPT,
@@ -139,7 +139,7 @@ update();
 })();</script>`);
 
 /** Whole dollars with a thousands comma, cents only when there are some. */
-function landingDollars(cents: number): string {
+export function landingDollars(cents: number): string {
   return new Intl.NumberFormat('en-US', {
     style: 'currency',
     currency: 'USD',
@@ -259,7 +259,7 @@ function renderLanding(): string {
       </section>
       <section class="price" id="pricing">
         <h2>Pricing</h2>
-        <p class="price-lede">Free to start. We only take ${platformFeePercent()} when a client pays you${platformFeeCapWords()}.</p>
+        <p class="price-lede">Free to start. We only take ${platformFeePercent()} when a client pays you. Money goes straight to your own account. We never hold it. Card processing is extra, on top.</p>
         <p>Money goes straight to your own account. We never hold it. Card processing is extra, on top.</p>
       </section>
       ${bringACoach ? renderBringACoach() : raw('')}

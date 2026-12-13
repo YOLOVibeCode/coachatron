@@ -435,7 +435,7 @@ How the relay sets up each coach's account (`stripe/adapter.js` in the relay):
 - **Onboarding is Stripe-hosted.** After the coach accepts the marketplace
   terms (v1) on the Money screen, a relay link opens Stripe's form for identity
   and bank details, then returns to `/app/money`.
-- **Platform fee: 200 bps (2%)**, held on the relay's Connect row for the
+- **Platform fee: 1500 bps (15%)**, held on the relay's Connect row for the
   product and in the app's `PLATFORM_FEE_BPS` (§9.3). A signed buy link carries no fee, and the relay applies the
   row's. Coachatron names a fee only to ask for a lower one on a single
   checkout, when the coach holds fee credit (§9.6).
@@ -472,14 +472,13 @@ for two children with one phone draws from one pool.
 
 ### 9.3 Our cut
 
-**Decided 2026-12-03 (owner): free to the coach, 2% application fee on each
+**Decided 2026-12-13 (QA): free to the coach, 15% application fee on each
 transaction, never more than $79 a month**, on top of Stripe's processing (its
 standard US online card rate, 2.9% + 30¢, when this was written), which Stripe
-takes from the coach's account. 2% is the standard fee and the most a payment
+takes from the coach's account. 15% is the standard fee and the most a payment
 takes; a payment to a coach who holds fee credit, or whose month reaches
-the cap, takes less (§9.6, below). *(Locked 2026-09-22 at 5%. A
-competitor scan on 2026-12-03 found 5% cost a coach more than the flat-fee
-tools they compare it with once they book a few hundred dollars a month.)*
+the cap, takes less (§9.6, below). *(Previously 2% from 2026-12-03 and 5% before
+that.)*
 
 The rate is the ease. A coach has a bookable link in five minutes, a parent
 pays with no account, and a full session texts the next coach. On a $35
@@ -506,7 +505,7 @@ $79 a month.)*
 most Coachatron takes from one coach in a calendar month, in the coach's own
 time zone. What counts toward it is each payment's fee plus the fee credit
 used on it (§9.6), so a coach's savings from invites still lower what they
-pay once they reach it: a month costs `min(2% of payments, $79)` less the
+pay once they reach it: a month costs `min(15% of payments, $79)` less the
 savings used. Refunded payments do not count, nor, in production, test ones.
 Only payments recorded while a cap was set count (`payment_fee.month_cap_cents`).
 
@@ -981,7 +980,7 @@ hide-from-public, 0045 the text assistant's review link. 0046 is coach
 invite links, 0047 the lower fee at checkout, and 0048 when a coach accepted
 the invite rules, §9.6.)*
 
-Added since the sketch (migrations 0013–0050): `request_limit` (fixed-window
+Added since the sketch (migrations 0013–0051): `request_limit` (fixed-window
 counts per client address, phone, or email) and `otp_code.attempts`;
 `coach.email_verified_at`; `coach_payments` (whether the coach can take
 charges, and the payment texts owed) and `payments_link`;

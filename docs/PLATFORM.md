@@ -54,7 +54,7 @@ Per `AGENTS.md`, this is data, not code:
     "productKey": "coachatron",
     "envKeys": ["coachatron-dev", "coachatron-uat"],
     "returnOrigins": ["*.coachatron.com"],
-    "appFeeBps": 200,
+    "appFeeBps": 1500,
     "postConnectRedirect": "https://coachatron.com/app/money"
   },
   "email": true,
@@ -66,7 +66,7 @@ Per `AGENTS.md`, this is data, not code:
 }
 ```
 
-`appFeeBps: 200` is the 2% from SPEC.md §9.3 (owner's decision, 2026-12-03;
+`appFeeBps: 1500` is the 15% from SPEC.md §9.3 (QA pricing, 2026-12-13;
 it was the locked 5% of 2026-09-22): the ease of a five-minute link, a parent
 who pays with no account, and a full session that texts the next coach.
 FieldView runs 1000 (10%) for a different product. The relay's own manifest

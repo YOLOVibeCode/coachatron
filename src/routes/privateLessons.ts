@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { BOOKING_HOLD_MINUTES, platformFeePercent } from '../config.js';
 import { coachInvitesOn } from '../domain/invites.js';
-import { html, landingPage, platformFeeCapWords, raw } from '../lib/html.js';
+import { html, landingPage, raw } from '../lib/html.js';
 import { PRIVATE_LESSONS_DESCRIPTION, PRIVATE_LESSONS_PATH, PRIVATE_LESSONS_TITLE } from '../lib/seo.js';
 import { inviteRequestMailto } from './landing.js';
 
@@ -71,7 +71,7 @@ function renderPrivateLessons(): string {
 
       <section class="story-block" id="cost">
         <h2>What it costs</h2>
-        <p>Free to start. We only take ${fee} when a client pays you${platformFeeCapWords()}. Money goes straight to your own account. We never hold it. Card processing is extra, on top.</p>
+        <p>Free to start. We only take ${fee} when a client pays you. Money goes straight to your own account. We never hold it. Card processing is extra, on top.</p>
       </section>
 
       <section class="landing-close" aria-label="Get started">

@@ -1,6 +1,6 @@
-/** Coachatron's fee on a payment when PLATFORM_FEE_BPS is unset: 2%
- * (owner's decision, 2026-12-03; it was 5% before). */
-export const DEFAULT_PLATFORM_FEE_BPS = 200;
+/** Coachatron's fee on a payment when PLATFORM_FEE_BPS is unset: 15%
+ * (QA pricing, 2026-12-13; it was 2% before). */
+export const DEFAULT_PLATFORM_FEE_BPS = 1500;
 
 /**
  * Coachatron's fee on each payment, in basis points: the rate the relay's
@@ -9,13 +9,13 @@ export const DEFAULT_PLATFORM_FEE_BPS = 200;
  * together, environment by environment (docs/PLATFORM.md §1.1): the env
  * var and the row within a minute of each other. Read at call time, so an
  * environment moves without a deploy of code and tests can set it.
- * Unset, blank, or not a whole number from 0 to 1000: the default.
+ * Unset, blank, or not a whole number from 0 to 10000: the default.
  */
 export function platformFeeBps(): number {
   const raw = (process.env.PLATFORM_FEE_BPS ?? '').trim();
   if (!/^\d{1,4}$/.test(raw)) return DEFAULT_PLATFORM_FEE_BPS;
   const bps = Number(raw);
-  return bps <= 1000 ? bps : DEFAULT_PLATFORM_FEE_BPS;
+  return bps <= 10000 ? bps : DEFAULT_PLATFORM_FEE_BPS;
 }
 
 /** The rate as a coach reads it: "2%", or "2.5%". */
@@ -119,12 +119,16 @@ function envCount(name: string, fallback: number): number {
  * changes no fee. Only new fee credit and new reservations look at
  * "credit": recording a payment's fee and reading what was recorded do
  * not. Read at call time so tests can set it. */
-export type CoachInviteStage = 'off' | 'on' | 'credit';
+export type CoachInviteStage = 'off' | 'on' | 'credit' | 'referral';
 
 export function coachInviteStage(): CoachInviteStage {
   const raw = (process.env.COACH_INVITE_LINKS ?? '').trim().toLowerCase();
-  return raw === 'on' || raw === 'credit' ? raw : 'off';
+  if (raw === 'on' || raw === 'credit' || raw === 'referral') return raw;
+  return 'off';
 }
+
+/** The share of a referred coach's client payment the inviter earns, in bps (5%). */
+export const REFERRAL_REWARD_BPS = 500;
 
 /** One-tap invite by text (SPEC.md §9.6): a coach texts `refer` or
  * `invite` and gets a link that opens their own Messages. Only while

@@ -147,6 +147,7 @@ import {
   visitorInvite,
   type InviteOnForm,
 } from './coachInvite.js';
+import { referralRewardRoutes } from './coachReferral.js';
 import {
   answerAsk,
   pendingAskForCoach,
@@ -3766,7 +3767,14 @@ async function renderPaymentsPage(
   res: Response,
   coach: CoachRow,
   /** `invite`: the page's ?invite= value, the state of the invite block. */
-  opts: { status?: number; notice?: string | null; error?: string | null; refund?: RefundTarget | null; invite?: unknown } = {},
+  opts: {
+    status?: number;
+    notice?: string | null;
+    error?: string | null;
+    refund?: RefundTarget | null;
+    invite?: unknown;
+    inviteQuery?: Record<string, unknown>;
+  } = {},
 ) {
   const db = getDb();
   const summary = await summarizeMoney(db, coach.id, new Date());
@@ -3774,7 +3782,7 @@ async function renderPaymentsPage(
   // After the line above, which saves what the relay says now about whether
   // clients can pay this coach: the block reads that saved answer. Nothing,
   // and no query, while invite links are off.
-  const invite = await inviteBlock(db, coach.id, opts.invite);
+  const invite = await inviteBlock(db, coach.id, opts.invite, new Date(), opts.inviteQuery ?? {});
   // For a coach who joined with a link before an invite could lower a fee:
   // the card that asks them. Nothing, and no query, for everyone else.
   const inviteAsk = await inviteNoticeCard(db, coach.id);
@@ -3860,6 +3868,7 @@ async function sendPaymentsPage(req: Request, res: Response): Promise<void> {
     notice: Object.hasOwn(RETURN_NOTICES, returned) ? RETURN_NOTICES[returned] : refundNotice(req.query.notice),
     refund: parseRefundTarget(req.query.refund),
     invite: req.query.invite,
+    inviteQuery: { sent: req.query.sent, e: req.query.e },
   });
 }
 
@@ -3868,6 +3877,7 @@ coachRouter.use(moneyDownloadRouter(requireAuth));
 
 // The Payments screen's "Invite a coach to Coachatron" block: its form, and
 // the link a coach sends, which goes on to sign-in (src/routes/coachInvite.ts).
+coachRouter.use(referralRewardRoutes(requireAuth));
 coachRouter.use(coachInviteRoutes(requireAuth));
 
 coachRouter.get('/app/payments', requireAuth, sendPaymentsPage);

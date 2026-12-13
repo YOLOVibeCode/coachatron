@@ -696,6 +696,19 @@ export const POSTCARD_TOKENS_CSS = `
     pointer-events: none;
   }
   .page-link label { margin-top: 0; }
+  .coach-invite-highlight {
+    background: color-mix(in srgb, var(--teal) 8%, var(--card));
+    border: 1px solid color-mix(in srgb, var(--teal) 28%, var(--line));
+    border-radius: 12px;
+    padding: 10px 12px;
+    margin: 10px 0;
+  }
+  .coach-invite-highlight p { margin: 0; font-weight: 400; }
+  .coach-invite-list { list-style: none; margin: 8px 0 0; padding: 0; }
+  .coach-invite-list li { margin-bottom: 8px; }
+  .coach-invite-list .muted { display: block; margin-top: 2px; }
+  dl.faq dt { font-weight: 600; margin-top: 10px; }
+  dl.faq dd { margin: 4px 0 0; }
   details.invite-coach { margin: 18px 0 10px; }
   details.invite-coach > summary { cursor: pointer; padding: 10px 0; }
   details.invite-coach > summary h2 { display: inline; margin: 0; }

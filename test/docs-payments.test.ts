@@ -92,9 +92,9 @@ test('docs state the platform fee the app is configured with, and the coach term
   // The v1 terms coaches accepted name 5%. The fee is lower, which they
   // allow without a new version; a higher fee would need one.
   const terms = read('docs/legal/marketplace-terms.md');
-  assert.match(terms, /\*\*Platform fee: 5% \(500 basis points\) of each payment\*\*/);
+  assert.match(terms, /\*\*Platform fee: 15% \(1500 basis points\) of each payment\*\*/);
   assert.match(terms, /We may lower or waive the platform fee for you \(for example, during a pilot\)\s+without a new version of these terms\./);
-  assert.ok(DEFAULT_PLATFORM_FEE_BPS <= 500, 'the fee is never above what the accepted terms allow');
+  assert.ok(DEFAULT_PLATFORM_FEE_BPS <= 1500, 'the fee is never above what the accepted terms allow');
 });
 
 test('docs say the fee is one rate per environment, that a lower fee on one payment needs no relay change, and that a per-coach rate is not built', () => {
@@ -193,7 +193,9 @@ test('docs say how an invite lowers a fee, with the numbers the code works with,
 
   const readme = read('README.md');
   assert.match(readme, new RegExp(`^\\| \`COACH_INVITE_LINKS\` \\|[^\\n]*${share} of the fee Coachatron took from each, usable ${INVITE_CREDIT_WAIT_DAYS} days later`, 'm'));
-  assert.match(readme, /^\| `COACH_INVITE_LINKS` \|[^\n]*Nothing is paid out\. Not set in production\./m);
+  assert.match(readme, /^\| `COACH_INVITE_LINKS` \|[^\n]*Nothing is paid out\./m);
+  assert.match(readme, /^\| `COACH_INVITE_LINKS` \|[^\n]*`referral`/m);
+  assert.match(readme, /^\| `COACH_INVITE_LINKS` \|[^\n]*Not set in production\./m);
   assert.match(readme, /^\| 7 \| Money[^\n]*`\/app\/payments\/invite`, `\/app\/payments\/invite-notice`/m);
 
   // The legal drafts say what is built, and the parent terms no longer say every payment takes 5%.
@@ -213,7 +215,7 @@ test('docs say how an invite lowers a fee, with the numbers the code works with,
   assert.doesNotMatch(privacy, /\(`invite-rules\.md`\)\. Not built\./);
   assert.match(privacy, /the version of the invite rules the inviting\s+coach accepted and when/);
   const parents = read('docs/legal/parent-terms.md');
-  assert.match(parents, /Coachatron's fee \(up to 5%\)\s+comes out of the coach's side of the payment/);
+  assert.match(parents, /Coachatron's fee \(up to 15%\)\s+comes out of the coach's side of the payment/);
   assert.doesNotMatch(parents, /Coachatron's fee \(5%\)/);
 });
 

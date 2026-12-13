@@ -93,7 +93,10 @@ test('the home page has one SoftwareApplication block whose offer uses the fee t
       assert.equal(app.offers.price, '0');
       assert.equal(app.offers.priceCurrency, 'USD');
       assert.equal(app.offers.description, 'Free to start. Coachatron keeps 2% of each client payment, never more than $79 a month. Card processing is extra.');
-      assert.match(page, /We only take 2% when a client pays you, never more than \$79 a month/);
+      assert.match(
+        page,
+        /We only take 2% when a client pays you\. Money goes straight to your own account/,
+      );
     }),
   );
 });
@@ -126,7 +129,10 @@ test('the private lesson page answers 200 with its own title, canonical link and
       assert.equal(descriptionOf(page), PRIVATE_LESSONS_DESCRIPTION);
       assert.match(page, /<link rel="canonical" href="https:\/\/coachatron\.com\/private-lesson-scheduling">/);
       assert.match(page, /<h1>[\s\S]*Private lesson scheduling[\s\S]*<\/h1>/);
-      assert.match(page, /We only take 2% when a client pays you, never more than \$79 a month/);
+      assert.match(
+        page,
+        /We only take 2% when a client pays you\. Money goes straight to your own account/,
+      );
       assert.match(page, /held for 15 minutes/);
       assert.match(page, /href="\/#week">Set it up</);
       assert.equal(jsonLdBlocks(page).length, 0);
