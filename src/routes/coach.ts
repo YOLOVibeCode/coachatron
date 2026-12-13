@@ -3111,10 +3111,13 @@ async function loadPaymentsState(db: DbClient, coach: CoachRow): Promise<Payment
   }
 }
 
+const US_PAYOUT_NOTE =
+  'Payouts require a US bank account in US dollars. International banks (for example outside the United States) are not supported.';
+
 const RETURN_NOTICES: Record<string, string> = {
   connected: 'Payments are connected.',
   pending: 'Your payment account is still being reviewed. Athletes can pay you once it is approved.',
-  failed: 'Payments were not connected. Try again.',
+  failed: `Payments were not connected. ${US_PAYOUT_NOTE} Check the details you entered on Stripe's form, then try again.`,
 };
 
 function renderPaymentsCard(state: PaymentsState, notice: string | null, error: string | null) {
@@ -3136,6 +3139,7 @@ function renderPaymentsCard(state: PaymentsState, notice: string | null, error: 
         ? html`<p class="muted">Payments status is unavailable right now. Try again in a minute.</p>`
         : state.kind === 'finish'
           ? html`<p class="muted">Finish setting up your payment account so athletes can pay you.</p>
+              <p class="muted">${US_PAYOUT_NOTE}</p>
               <form method="post" action="/app/money/payments">
                 <button type="submit">${FINISH_CONNECTING_PAYMENTS}</button>
               </form>`
@@ -3143,6 +3147,7 @@ function renderPaymentsCard(state: PaymentsState, notice: string | null, error: 
               <ul class="muted">
                 <li>You are the merchant. Payments settle to your own account; Coachatron never holds them.</li>
                 <li>Coachatron keeps ${feePercent} of each payment, on top of card processing.</li>
+                <li>${US_PAYOUT_NOTE}</li>
                 <li>You refund a payment here or on its session; Coachatron's fee is returned with the refund. A card dispute is charged to your payment account.</li>
               </ul>
               <form method="post" action="/app/money/payments">

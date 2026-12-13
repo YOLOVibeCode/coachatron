@@ -35,6 +35,7 @@ test('a coach with no seller yet sees the terms and a Connect payments button', 
       assert.match(page, /Connect payments/);
       assert.match(page, /Coachatron keeps 5% of each payment/);
       assert.match(page, /marketplace terms \(v1\)/);
+      assert.match(page, /US bank account/);
       assert.ok(!/balance|withdraw/i.test(page), 'Money screen must not show a balance or a withdrawal control');
     });
   });
