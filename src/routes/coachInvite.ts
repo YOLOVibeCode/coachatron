@@ -8,7 +8,6 @@ import {
   platformFeeCapCents,
 } from '../config.js';
 import { getDb, type DbClient } from '../db/client.js';
-import { findCoachById } from '../domain/auth.js';
 import { feeReductionsPaused, planFeeCheckout, standardFeeCents } from '../domain/feeCredit.js';
 import {
   answerInviteNotice,
@@ -50,7 +49,6 @@ import { clearCookie, parseCookies, serializeCookie } from '../lib/cookies.js';
 import { html, page, raw, type SafeHtml } from '../lib/html.js';
 import { formatCoachDollars } from '../lib/time.js';
 import { inviteByTextRoutes } from './inviteByText.js';
-import { referralInviteBlock } from './coachReferral.js';
 
 /** A coach's invite link (SPEC.md §9.6): the address a coach sends to a
  * coach they know, the "Invite a coach to Coachatron" block on Payments
@@ -509,20 +507,9 @@ export function renderInviteBlock(view: InviteBlockView, state: string): SafeHtm
 
 /** The block for this coach, for the Payments screen to place. Nothing,
  * and no query, while invite links are off. */
-export async function inviteBlock(
-  db: DbClient,
-  coachId: number,
-  state: unknown,
-  now: Date = new Date(),
-  query: Record<string, unknown> = {},
-): Promise<SafeHtml> {
+export async function inviteBlock(db: DbClient, coachId: number, state: unknown, now: Date = new Date()): Promise<SafeHtml> {
   const stage = coachInviteStage();
   if (stage === 'off') return raw('');
-  if (stage === 'referral') {
-    const coach = await findCoachById(db, coachId);
-    if (!coach) return raw('');
-    return referralInviteBlock(db, coach, state, query);
-  }
   const shown = typeof state === 'string' ? state : '';
   const inviteOnly = coachInvitesOn();
   const allowed = await canInvite(db, coachId);

@@ -20,8 +20,7 @@ import { checkOverflow } from '../domain/cascade.js';
 import { findCoachBySellerKey } from '../domain/auth.js';
 import { recordChargesEnabled, recordSellerMode, refreshPaymentsStatus } from '../domain/payments.js';
 import { connectProduct, relayMode } from '../relay/seller.js';
-import { appEnv, coachInviteStage, testPaymentsAllowed } from '../config.js';
-import { recordReferralReward } from '../domain/referralRewards.js';
+import { appEnv, testPaymentsAllowed } from '../config.js';
 import { sendBookingConfirmation, sendPaymentCredited } from '../domain/bookingMessages.js';
 import { recordPaymentAttention, type AttentionReason } from '../domain/paymentAttention.js';
 import { applyRefundFailed, applyRefunded, recordDispute, type DisputeState, type RefundReport } from '../domain/refunds.js';
@@ -263,9 +262,6 @@ async function handlePaid(db: DbClient, event: StoreEvent, eventId: string): Pro
       },
       new Date(),
     );
-    if (coachInviteStage() === 'referral') {
-      await recordReferralReward(db, payee, paymentRef, amount, paid);
-    }
   }
   if (!parsed || !booking || !session) {
     await attention('booking_missing', { coachId: payee });

@@ -102,7 +102,7 @@ link to show coaches.]
 ## 4. Fees
 
 - **Free to sign up and publish.** There is no monthly charge.
-- **Platform fee: 15% (1500 basis points) of each payment** a parent or athlete
+- **Platform fee: 5% (500 basis points) of each payment** a parent or athlete
   makes to you through Coachatron. It is taken at the time of the charge, as an
   application fee, from that payment. We never invoice you for it.
 - **Stripe's processing fees are separate.** Stripe collects them from your
