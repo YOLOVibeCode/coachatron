@@ -385,7 +385,8 @@ export const POSTCARD_TOKENS_CSS = `
     font-family: ui-sans-serif, system-ui, sans-serif;
     font-size: 0.9rem;
   }
-  .weekly-chip a {
+  .weekly-chip a.weekly-chip-remove {
+    position: relative;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -394,6 +395,34 @@ export const POSTCARD_TOKENS_CSS = `
     color: var(--teal);
     text-decoration: none;
     font-size: 1.2rem;
+  }
+  .weekly-chip-remove::after {
+    content: attr(title);
+    position: absolute;
+    right: 0;
+    bottom: calc(100% + 6px);
+    width: max-content;
+    max-width: min(16rem, 70vw);
+    padding: 6px 10px;
+    border-radius: 8px;
+    background: var(--screen-ink);
+    color: var(--screen);
+    font-family: ui-sans-serif, system-ui, sans-serif;
+    font-size: 0.8rem;
+    font-weight: 600;
+    line-height: 1.25;
+    text-align: center;
+    pointer-events: none;
+    opacity: 0;
+    transform: translateY(4px);
+    transition: opacity 0.12s ease, transform 0.12s ease;
+    z-index: 2;
+  }
+  .weekly-chip-remove:hover::after,
+  .weekly-chip-remove:focus-visible::after,
+  .weekly-chip-remove.weekly-chip-remove--show-tip::after {
+    opacity: 1;
+    transform: translateY(0);
   }
   .type-card-actions { margin-top: 10px; align-items: center; }
   .type-card-actions > .action.ghost,

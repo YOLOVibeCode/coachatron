@@ -132,7 +132,12 @@ test('weekly times screen: add with a location, list, remove; schedule links eac
       assert.match(page, /weekly-times-form/);
       // Shown on a 12-hour clock, like every other screen; the inputs stay 24-hour.
       assert.match(page, /<ul class="weekly-chips"/);
-      assert.match(page, new RegExp(`<a href="/app/session-types/${seed.sessionTypeId}/slots/\\d+/remove" aria-label="Remove Tue 6:00pm">`));
+      assert.match(
+        page,
+        new RegExp(
+          `<a class="weekly-chip-remove" href="/app/session-types/${seed.sessionTypeId}/slots/\\d+/remove" aria-label="Remove Tue 6:00pm" title="Remove Tue 6:00pm">`,
+        ),
+      );
       assert.doesNotMatch(page, /<form method="post" action="[^"]*\/slots\/\d+\/remove"/, 'removing starts with a confirmation, not a one-tap post');
       assert.match(page, /<div class="weekday-times" data-day="6" data-label="Sat">/);
       assert.match(page, /\+ Add another time/);

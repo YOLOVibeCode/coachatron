@@ -1762,12 +1762,13 @@ function renderWeeklyTimes(
         : raw('')}
       ${slots.length > 0
         ? html`<ul class="weekly-chips" aria-label="Current weekly times">
-            ${slots.map(
-              (slot) => html`<li class="weekly-chip">
+            ${slots.map((slot) => {
+              const removeHint = weeklyChipRemoveHint(slot);
+              return html`<li class="weekly-chip">
                 <span>${slotLabel(slot)}${slot.location_text ? ` · ${slot.location_text}` : ''}</span>
-                <a href="/app/session-types/${type.id}/slots/${slot.id}/remove" aria-label="Remove ${slotLabel(slot)}">×</a>
-              </li>`,
-            )}
+                <a class="weekly-chip-remove" href="/app/session-types/${type.id}/slots/${slot.id}/remove" aria-label="${removeHint}" title="${removeHint}">×</a>
+              </li>`;
+            })}
           </ul>`
         : raw('')}
       <form id="weekly-times-form" method="post" action="/app/session-types/${type.id}/generate-week">
@@ -1796,13 +1797,30 @@ function renderWeeklyTimes(
       </form>
       ${error ? html`<p class="error">${error}</p>` : raw('')}
       ${WEEKLY_TIMES_SCRIPT}
-      ${WEEKLY_TIMES_ADD_SCRIPT}`,
+      ${WEEKLY_TIMES_ADD_SCRIPT}
+      ${slots.length > 0 ? WEEKLY_CHIP_REMOVE_HINT_SCRIPT : raw('')}`,
   );
 }
 
 function slotLabel(slot: { weekday: number; time_local: string }): string {
   return `${WEEKDAY_LABELS[slot.weekday]} ${formatClock(slot.time_local)}`;
 }
+
+function weeklyChipRemoveHint(slot: { weekday: number; time_local: string }): string {
+  return `Remove ${slotLabel(slot)}`;
+}
+
+const WEEKLY_CHIP_REMOVE_HINT_SCRIPT = raw(`<script>(function(){
+document.querySelectorAll('.weekly-chip-remove').forEach(function(link){
+var timer;
+link.addEventListener('touchstart',function(){
+timer=setTimeout(function(){link.classList.add('weekly-chip-remove--show-tip');},500);
+},{passive:true});
+function hide(){clearTimeout(timer);link.classList.remove('weekly-chip-remove--show-tip');}
+link.addEventListener('touchend',hide);
+link.addEventListener('touchcancel',hide);
+});
+})();</script>`);
 
 // "+ Add another time" needs script; without it each day still takes one time.
 const WEEKLY_TIMES_SCRIPT = raw(`<script>
