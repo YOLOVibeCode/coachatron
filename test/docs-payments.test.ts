@@ -193,7 +193,9 @@ test('docs say how an invite lowers a fee, with the numbers the code works with,
 
   const readme = read('README.md');
   assert.match(readme, new RegExp(`^\\| \`COACH_INVITE_LINKS\` \\|[^\\n]*${share} of the fee Coachatron took from each, usable ${INVITE_CREDIT_WAIT_DAYS} days later`, 'm'));
-  assert.match(readme, /^\| `COACH_INVITE_LINKS` \|[^\n]*Nothing is paid out\. Not set in production\./m);
+  assert.match(readme, /^\| `COACH_INVITE_LINKS` \|[^\n]*Nothing is paid out\./m);
+  assert.match(readme, /^\| `COACH_INVITE_LINKS` \|[^\n]*`referral`/m);
+  assert.match(readme, /^\| `COACH_INVITE_LINKS` \|[^\n]*Not set in production\./m);
   assert.match(readme, /^\| 7 \| Money[^\n]*`\/app\/payments\/invite`, `\/app\/payments\/invite-notice`/m);
 
   // The legal drafts say what is built, and the parent terms no longer say every payment takes 5%.
