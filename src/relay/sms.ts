@@ -1,4 +1,6 @@
-import { relayFetch } from './http.js';
+import { RELAY_SEND_TIMEOUT_MS, relayFetch } from './http.js';
+
+export { RELAY_SEND_TIMEOUT_MS };
 
 export interface SendSmsRequest {
   to: string;
@@ -22,18 +24,31 @@ function providerId(json: unknown): string {
   return 'unknown';
 }
 
-export async function sendSms(req: SendSmsRequest): Promise<SendSmsResult> {
+function timedOut(err: unknown): boolean {
+  return err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError');
+}
+
+export async function sendSms(req: SendSmsRequest, timeoutMs = RELAY_SEND_TIMEOUT_MS): Promise<SendSmsResult> {
   // X-App-Env (from RELAY_APP_ENV): dev is captured in smtp4dev as an email
   // to sms-<digits>@sms.capture.noctusoft.com and never texted; uat is sent
   // with a "[UAT] " prefix; unset is sent as-is (relay sms-env.js).
-  const res = await relayFetch(
-    '/sms/send',
-    {
-      method: 'POST',
-      body: JSON.stringify({ to: req.to, body: req.body }),
-    },
-    { appEnv: true },
-  );
+  let res: Response;
+  try {
+    res = await relayFetch(
+      '/sms/send',
+      {
+        method: 'POST',
+        body: JSON.stringify({ to: req.to, body: req.body }),
+        signal: AbortSignal.timeout(timeoutMs),
+      },
+      { appEnv: true },
+    );
+  } catch (err) {
+    if (timedOut(err)) {
+      return { ok: false, code: 0, message: 'relay sms send timed out', status: 504 };
+    }
+    throw err;
+  }
   if (res.ok) {
     return { ok: true, id: providerId(await res.json().catch(() => ({}))) };
   }

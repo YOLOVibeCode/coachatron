@@ -68,23 +68,23 @@ test('the Pricing screen offers the choice next to the window and the children l
   const seed = await seedCoachWithSession(db);
   await withServer(async (base) => {
     const cookie = await coachCookie(db, seed.coach.id);
-    const before = await getPage(base, '/app/pricing', cookie);
+    const before = await getPage(base, '/app/pricing?edit_policy=1', cookie);
     assert.match(before, /<label for="cancel_gives">When a client cancels in time<\/label>/);
     assert.match(before, /<option value="credit" selected>A credit for another session<\/option>/);
     assert.match(before, /<option value="refund">A refund to their card<\/option>/);
+    assert.match(before, /The credit stays on the client's account for a future session/);
     assert.match(before, /card company keeps its own processing fee/);
-    assert.match(before, /A paid drop-in becomes a session credit/);
 
     const saved = await form(base, '/app/pricing/policy', cookie, { cancel_window_hours: '24', children_per_booking: '2', cancel_gives: 'refund' });
     assert.equal(saved.status, 303);
-    const after = await getPage(base, '/app/pricing', cookie);
-    assert.match(after, /<option value="refund" selected>A refund to their card<\/option>/);
-    assert.match(after, /A paid drop-in is refunded to their card/);
+    const afterEdit = await getPage(base, '/app/pricing?edit_policy=1', cookie);
+    assert.match(afterEdit, /<option value="refund" selected>A refund to their card<\/option>/);
+    assert.match(afterEdit, /The full payment returns to the client's card/);
 
     // A choice the form does not offer is the form's own message, and saves nothing.
     const bad = await form(base, '/app/pricing/policy', cookie, { cancel_window_hours: '48', children_per_booking: '3', cancel_gives: 'cash' });
     assert.equal(bad.status, 422);
-    assert.match(await bad.text(), /Use a window of 0 to 168 hours and 1 to 10 children\./);
+    assert.match(await bad.text(), /Use a window of 0 to 168 hours and 1 to 10 people per booking\./);
     // A form sent without the field (one opened before this choice existed) keeps the coach's choice.
     const old = await form(base, '/app/pricing/policy', cookie, { cancel_window_hours: '48', children_per_booking: '3' });
     assert.equal(old.status, 303);
@@ -96,7 +96,10 @@ test('the Pricing screen offers the choice next to the window and the children l
 
     const back = await form(base, '/app/pricing/policy', cookie, { cancel_window_hours: '48', children_per_booking: '3', cancel_gives: 'credit' });
     assert.equal(back.status, 303);
-    assert.match(await getPage(base, '/app/pricing', cookie), /<option value="credit" selected>A credit for another session<\/option>/);
+    assert.match(
+      await getPage(base, '/app/pricing?edit_policy=1', cookie),
+      /<option value="credit" selected>A credit for another session<\/option>/,
+    );
   });
 });
 

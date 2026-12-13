@@ -110,8 +110,8 @@ test('asking for a new code ends the one before it', async () => {
   await withRelay(async (relay) => {
     const db = await freshDb();
     await withServer(async (base) => {
-      await post(base, '/signin/otp', { contact: '5550101010' });
-      await post(base, '/signin/otp', { contact: '5550101010' });
+      await post(base, '/signin/otp', { contact: '+15550101010' });
+      await post(base, '/signin/otp', { contact: '+15550101010' });
       const [first, second] = relay.sms.map((m) => textedCode(m.body));
       assert.notEqual(first, second);
       assert.equal(await count(db, "otp_code where phone = '+15550101010' and consumed_at is null and expires_at > now()"), 1);
@@ -134,8 +134,9 @@ test('adding a mobile: the code stops after five wrong tries, and a new one ends
         (await post(base, '/app/phone/verify', { phone: '+15550003333', code: old }, { cookie })).headers.get('location'),
         '/app/schedule?phone=wrong&to=%2B15550003333',
       );
-      for (let i = 1; i <= 3; i += 1) await post(base, '/app/phone/verify', { phone: '+15550003333', code: wrong(code, i) }, { cookie });
-      const fifth = await post(base, '/app/phone/verify', { phone: '+15550003333', code: wrong(code, 4) }, { cookie });
+      // The old code is not a guess at the new one: five wrong tries still stop it.
+      for (let i = 1; i <= 4; i += 1) await post(base, '/app/phone/verify', { phone: '+15550003333', code: wrong(code, i) }, { cookie });
+      const fifth = await post(base, '/app/phone/verify', { phone: '+15550003333', code: wrong(code, 5) }, { cookie });
       assert.equal(fifth.headers.get('location'), '/app/schedule?phone=used');
       const right = await post(base, '/app/phone/verify', { phone: '+15550003333', code }, { cookie });
       assert.equal(right.headers.get('location'), '/app/schedule?phone=used');
@@ -283,7 +284,7 @@ test('code requests from one address are limited, whatever number or email they 
     await freshDb();
     await withServer(async (base) => {
       for (let i = 0; i < 10; i += 1) {
-        const res = await post(base, '/signin/otp', { contact: `214555${String(1000 + i)}` }, from('203.0.113.7'));
+        const res = await post(base, '/signin/otp', { contact: `+1214555${String(1000 + i)}` }, from('203.0.113.7'));
         assert.equal(res.status, 303, `request ${i + 1}`);
       }
       const refused = await post(base, '/signin/otp', { contact: 'x@example.com' }, from('203.0.113.7'));
@@ -356,7 +357,7 @@ test('when the relay\'s own limits refuse a code, the page says to try later and
     relay.limited.email = true;
     await withServer(async (base) => {
       // A text code that cannot go now points to email, which may still work.
-      const text = await post(base, '/signin/otp', { contact: '5550202020' });
+      const text = await post(base, '/signin/otp', { contact: '+15550202020' });
       assert.equal(text.status, 429);
       assert.match(await text.text(), /We can(&#39;|')t text codes right now\. Try again later, or use your email instead\./);
       const email = await post(base, '/signin/otp', { contact: 'busy@example.com' });
@@ -400,7 +401,7 @@ test('a number that texted STOP gets no code, is told to reply START, and stays 
       await grantSmsConsent(db, stopped);
       await revokeConsent(db, stopped);
       await withServer(async (base) => {
-        const res = await post(base, '/signin/otp', { contact: '5556667777', sms_consent: '1' });
+        const res = await post(base, '/signin/otp', { contact: '+15556667777', sms_consent: '1' });
         assert.equal(res.status, 422);
         assert.match(await res.text(), /Reply START to \(833\) 364-5083 first, or use your email\./);
       });
@@ -416,7 +417,7 @@ test('the texts box at sign-in is not recorded for a code nobody enters', async 
   await withRelay(async () => {
     const db = await freshDb();
     await withServer(async (base) => {
-      assert.equal((await post(base, '/signin/otp', { contact: '5557778888', sms_consent: '1' })).status, 303);
+      assert.equal((await post(base, '/signin/otp', { contact: '+15557778888', sms_consent: '1' })).status, 303);
     });
     assert.equal(await count(db, "sms_consent where phone = '+15557778888'"), 0);
   });
@@ -426,7 +427,7 @@ test('a STOP texted after asking for a code stays in place when the code is ente
   await withRelay(async (relay) => {
     const db = await freshDb();
     await withServer(async (base) => {
-      await post(base, '/signin/otp', { contact: '5551212121', sms_consent: '1' });
+      await post(base, '/signin/otp', { contact: '+15551212121', sms_consent: '1' });
       const code = textedCode(relay.sms[0].body);
       assert.equal((await postSignedSms(base, { From: '+15551212121', Body: 'STOP' })).status, 200);
       const joined = await signUpNewCoach(base, '+15551212121', code, 'Pat', { sms_consent: '1' });

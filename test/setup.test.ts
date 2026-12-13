@@ -219,7 +219,7 @@ test('talk, refine, publish: nothing is written until Publish, and Publish runs 
         assert.match(live, /You're live/);
         assert.match(live, /Clients can(&#39;|')t book yet/);
         assert.match(live, /<a class="action" href="\/app\/payments">Connect payments<\/a>/);
-        assert.match(live, /<span class="action ghost" aria-disabled="true">Share your link<\/span>/);
+        assert.match(live, /<span class="action ghost" aria-disabled="true">Share<\/span>/);
         assert.doesNotMatch(live, /<a class="action" href="sms:\?&amp;body=Book%20with%20me/);
 
         const publicPage = await (await fetch(`${base}/c/${coach.handle}`)).text();
@@ -266,8 +266,9 @@ test('after a failed setup, the box keeps the latest text the coach submitted', 
   await withRelay(async () => {
     const db = await freshDb();
     const { cookie } = await newCoach(db);
-    const original = 'keeper group tues and thurs';
-    const edited = 'Keeper group Tuesdays and Thursdays at 6pm, an hour, 8 athletes, $35';
+    // Neither names a day or a time, so the model's failure stands for both.
+    const original = 'keeper group for the young ones';
+    const edited = 'Keeper group for the young ones, an hour, 8 athletes, $35';
     setComplete(fakeComplete(new Error('timeout')));
     try {
       await withServer(async (base) => {
@@ -349,7 +350,8 @@ test('a model failure or a spent budget falls back to the forms, never a 500', a
     setComplete(broken);
     try {
       await withServer(async (base) => {
-        const keeperText = 'keeper group tues and thurs at 6';
+        // No day or time in it, so the text alone cannot make a draft either.
+        const keeperText = 'keeper group for the young ones';
         const failed = await post(base, '/app/setup', cookie, { text: keeperText });
         assert.equal(failed.headers.get('location'), '/app/schedule?setup=1&e=read');
         const startCookie = failed.headers.get('set-cookie') ?? '';
@@ -486,7 +488,7 @@ test('schedule without payments shows a banner and does not promote sharing', as
         assert.match(live, /payments-banner/);
         assert.match(live, /Clients can(&#39;|')t book yet/);
         assert.match(live, /<button type="button" class="ghost" disabled>Copy link<\/button>/);
-        assert.match(live, /<span class="action ghost" aria-disabled="true">Share your link<\/span>/);
+        assert.match(live, /<span class="action ghost" aria-disabled="true">Share<\/span>/);
         assert.doesNotMatch(live, /<a class="action" href="sms:\?/);
         assert.match(live, /schedule-edit/);
         assert.match(live, /Describe a whole new week/);

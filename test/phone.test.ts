@@ -39,7 +39,7 @@ test('a +1 number outside the US and Canada is turned away at sign-in with a cle
   await withRelay(async (relay) => {
     await freshDb();
     await withServer(async (base) => {
-      for (const contact of ['+1 876 555 0100', '(787) 555-0100', '+1 441 555 0100']) {
+      for (const contact of ['+1 876 555 0100', '+1 (787) 555-0100', '+1 441 555 0100']) {
         const res = await fetch(`${base}/signin/otp`, {
           method: 'POST',
           headers: { 'content-type': 'application/x-www-form-urlencoded' },

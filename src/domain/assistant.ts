@@ -7,6 +7,7 @@ import { addCalendarDays, SLOT_HORIZON_DAYS, zonedParts, zonedTimeToUtc } from '
 import { APP_BASE_URL } from '../config.js';
 import { reserveModelCall } from './modelBudget.js';
 import { coachHasSchedule, handleSetupMessage, setupSmsReply } from './setup.js';
+import { handleInviteByText } from './inviteByText.js';
 import { complete } from '../llm/complete.js';
 import {
   INTENT_JSON_SCHEMA,
@@ -38,6 +39,9 @@ export interface AssistantReply {
   text: string;
   pendingId: number | null;
   kind: 'answer' | 'confirm' | 'unknown' | 'done' | 'dropped' | 'reask';
+  /** When set, last-reply and message_log store this instead of `text`
+   * (the other person's number on an invite text). */
+  logText?: string;
 }
 
 export interface SessionBrief {
@@ -472,20 +476,45 @@ function athleteBroadcastBody(session: SessionBrief, classified: ClassifiedInten
   return clipSms(`Coachatron: ${session.name} on ${when} has an update from your coach.`);
 }
 
-/** A question that still ends "Reply Y." once it is sent: the brand goes in
- * front and the text is fitted to one segment (`composeText`), so it is
- * measured that way. The overlap note gives way first, then the end of the
- * question. The schedule screen shows the same words. */
+/** The proposal the schedule shows. The text that carries it is fitted
+ * around the review link, not around "Reply Y." */
 function confirmQuestion(question: string, note: string | null = null): string {
-  const tail = ' Reply Y.';
+  return note ? `${question}${note}` : question;
+}
+
+/** Shorten the front of a question and keep the part from "?" on, so the
+ * consequence ("2 athletes…") survives a long link. */
+function clipKeepingAsk(question: string, max: number): string {
+  if (question.length <= max) return question;
+  const q = question.indexOf('?');
+  if (q <= 0) return clipSms(question, max);
+  const tail = question.slice(q);
+  if (tail.length + 4 >= max) return clipSms(question, max);
+  return `${clipSms(question.slice(0, q), max - tail.length)}${tail}`;
+}
+
+/** One segment, brand in front, the review link whole at the end. The
+ * overlap note shortens first, then the front of the question. A text that
+ * cannot hold both keeps the link. */
+function fitReviewSms(proposal: string, url: string): string {
+  const overlapAt = proposal.lastIndexOf(' Overlaps ');
+  const question = overlapAt === -1 ? proposal : proposal.slice(0, overlapAt);
+  const note = overlapAt === -1 ? null : proposal.slice(overlapAt);
+  const tail = ` ${url}`;
   const fits = (text: string) => fitsOneSegment(text, 'assistant');
   if (note && fits(`${question}${note}${tail}`)) return `${question}${note}${tail}`;
   const shortNote = note ? ' Overlaps another session.' : '';
   let text = `${question}${shortNote}${tail}`;
   for (let max = question.length - 1; max > 1 && !fits(text); max -= 1) {
-    text = `${clipSms(question, max)}${shortNote}${tail}`;
+    text = `${clipKeepingAsk(question, max)}${shortNote}${tail}`;
   }
-  return text;
+  if (fits(text)) return text;
+  return url;
+}
+
+function withReviewLink(channel: AssistantChannel, proposal: string, token: string | null): string {
+  if (channel !== 'sms' || !token) return proposal;
+  return fitReviewSms(proposal, `${APP_BASE_URL}/go/${token}`);
 }
 
 async function renderConfirm(
@@ -557,11 +586,13 @@ async function executeWrite(
     return executeMove(db, coach, classified.session_id, classified.new_when, classified.location, now);
   }
   if (classified.intent === 'broadcast.send' && classified.session_id != null) {
-    return executeBroadcast(db, coach, classified);
+    return executeBroadcast(db, coach, classified, now);
   }
   if (classified.intent === 'roster.offer' && classified.session_id != null) {
-    await startCascade(db, classified.session_id, 'backup');
-    return 'Asked the next person on your roster.';
+    const result = await startCascade(db, classified.session_id, 'backup');
+    if (result === 'asked') return 'Asked the next person on your roster.';
+    if (result === 'nobody') return 'Nobody on your roster could be asked.';
+    return 'That session is gone.';
   }
   return catchThat().text;
 }
@@ -715,18 +746,25 @@ async function executeMove(
   return clipSms(`Moved ${row.name} to ${formatConfirmWhen(starts.toISOString(), row.tz)}.`);
 }
 
-async function executeBroadcast(db: DbClient, coach: CoachRow, classified: ClassifiedIntent): Promise<string> {
+async function executeBroadcast(
+  db: DbClient,
+  coach: CoachRow,
+  classified: ClassifiedIntent,
+  now: Date,
+): Promise<string> {
   const sessionId = classified.session_id;
   if (sessionId == null) return catchThat().text;
-  const session = await db.query<{ starts_at_utc: string; tz: string; name: string }>(
-    `select s.starts_at_utc, s.tz, st.name
+  const session = await db.query<{ starts_at_utc: string; tz: string; name: string; status: string }>(
+    `select s.starts_at_utc, s.tz, st.name, s.status
      from session s
      join session_type st on st.id = s.session_type_id
      where s.id = $1 and st.coach_id = $2`,
     [sessionId, coach.id],
   );
   const row = session.rows[0];
-  if (!row) return catchThat().text;
+  if (!row || row.status !== 'scheduled' || new Date(row.starts_at_utc) <= now) {
+    return 'That session is gone.';
+  }
   const brief: SessionBrief = {
     id: sessionId,
     name: row.name,
@@ -746,10 +784,15 @@ async function executeBroadcast(db: DbClient, coach: CoachRow, classified: Class
   );
   let sent = 0;
   for (const athlete of athletes.rows) {
-    const outcome = await sendText(db, { to: athlete.contact_phone, body, coachId: coach.id, template: 'broadcast' });
-    if (outcome === 'sent') sent += 1;
+    try {
+      if ((await sendText(db, { to: athlete.contact_phone, body, coachId: coach.id, template: 'broadcast' }, now)) === 'sent') {
+        sent += 1;
+      }
+    } catch (err) {
+      console.error(`assistant: broadcast to an athlete failed:`, err instanceof Error ? err.message : err);
+    }
   }
-  return clipSms(`Sent to ${sent} athletes.`);
+  return clipSms(`Sent to ${sent} of ${athletes.rows.length} athletes.`);
 }
 
 async function classifyUtterance(
@@ -847,7 +890,29 @@ async function resolvePendingRow(
     });
     return { text: 'Dropped.', pendingId: null, kind: 'dropped' };
   }
-  const text = await executeWrite(db, coach, pending.payload, now);
+  let text: string;
+  try {
+    text = await executeWrite(db, coach, pending.payload, now);
+  } catch (err) {
+    console.error(
+      `assistant: ${pending.intent} for coach ${coach.id} failed:`,
+      err instanceof Error ? err.message : err,
+    );
+    await logAssistant(db, {
+      coachId: coach.id,
+      phone: coach.phone,
+      channel,
+      rawMessage: 'Y',
+      layer: 'execute',
+      intent: pending.intent,
+      outcome: 'failed',
+    });
+    return {
+      text: clipSms(`That didn't go through. Check ${APP_BASE_URL}/app/schedule`),
+      pendingId: null,
+      kind: 'done',
+    };
+  }
   await logAssistant(db, {
     coachId: coach.id,
     phone: coach.phone,
@@ -881,6 +946,21 @@ export async function handleCoachMessage(
     return reply;
   }
 
+  if (kw === 'Y' || kw === 'N') {
+    const text = clipSms('Nothing is waiting for a yes or no.');
+    await logAssistant(db, {
+      coachId: coach.id,
+      phone: coach.phone,
+      channel,
+      rawMessage: trimmed,
+      layer: 'keyword',
+      intent: kw,
+      outcome: 'nothing-pending',
+    });
+    await setLastReply(db, coach.id, text, null, now);
+    return { text, pendingId: null, kind: 'answer' };
+  }
+
   if (pending && kw === null) {
     if (!pending.reaskedAt) {
       await markReasked(db, pending.id, now);
@@ -893,10 +973,29 @@ export async function handleCoachMessage(
         intent: pending.intent,
         outcome: 'reask',
       });
-      await setLastReply(db, coach.id, pending.confirmText, pending.id, now);
-      return { text: pending.confirmText, pendingId: pending.id, kind: 'reask' };
+      const text = withReviewLink(channel, pending.confirmText, pending.reviewToken);
+      await setLastReply(db, coach.id, text, pending.id, now);
+      return { text, pendingId: pending.id, kind: 'reask' };
     }
     await consumePending(db, pending.id, now);
+  }
+
+  // refer/invite by text, before voice setup and before any model call.
+  if (channel === 'sms') {
+    const invite = await handleInviteByText(db, coach, trimmed, now);
+    if (invite) {
+      await logAssistant(db, {
+        coachId: coach.id,
+        phone: coach.phone,
+        channel,
+        rawMessage: invite.logRaw,
+        layer: 'keyword',
+        intent: 'invite.by-text',
+        outcome: invite.logText,
+      });
+      await setLastReply(db, coach.id, invite.logText, null, now);
+      return { text: invite.text, pendingId: null, kind: 'answer', logText: invite.logText };
+    }
   }
 
   // A coach with nothing on the calendar is setting up, not asking about a
@@ -911,6 +1010,10 @@ export async function handleCoachMessage(
   const types = await loadSessionTypes(db, coach.id);
   const classified = await classifyUtterance(db, coach, trimmed, sessions, types, now, channel);
   const reply = await applyClassified(db, coach, classified, sessions, types, now);
+  if (reply.kind === 'confirm' && reply.pendingId !== null) {
+    const live = await getLivePending(db, coach.id, now);
+    reply.text = withReviewLink(channel, reply.text, live?.reviewToken ?? null);
+  }
   await setLastReply(db, coach.id, reply.text, reply.pendingId, now);
   return reply;
 }

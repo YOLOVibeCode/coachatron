@@ -33,7 +33,7 @@ test('a coach with no seller yet sees the terms and a Connect payments button', 
     await withServer(async (base) => {
       const page = await moneyPage(base, cookie);
       assert.match(page, /Connect payments/);
-      assert.match(page, /Coachatron keeps 5% of each payment/);
+      assert.match(page, /Coachatron keeps 2% of each payment/);
       assert.match(page, /marketplace terms \(v1\)/);
       assert.ok(!/balance|withdraw/i.test(page), 'Money screen must not show a balance or a withdrawal control');
     });

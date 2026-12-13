@@ -303,7 +303,8 @@ test('north star: a coach texts their week in, and a parent books and pays', asy
           handle = link[1];
           assert.equal(handle, 'dana-rivera', 'the handle comes from the name');
           assert.match(live, /Clients can't book yet/);
-          assert.match(live, /Clients can't book until payments are set up\./);
+          assert.match(live, /Finish connecting payments to open your booking page/);
+          assert.doesNotMatch(live, /Clients can't book until payments are set up\./);
 
           const texts = textsToCoach();
           assert.equal(texts.length, 2, 'one more text to the coach: the start link, then this one');
@@ -390,7 +391,7 @@ test('north star: a coach texts their week in, and a parent books and pays', asy
 
           const before = visible(await (await get('/app/payments', moneyCookie)).text());
           assert.match(before, /Connect a payment account so clients can pay you when they book\./);
-          assert.match(before, /Coachatron keeps 5% of each payment/);
+          assert.match(before, /Coachatron keeps 2% of each payment/);
           assert.match(before, /I accept the Coachatron marketplace terms \(v1\)\./);
 
           const connect = await postForm('/app/money/payments', { agree: '1' }, moneyCookie);
@@ -419,7 +420,7 @@ test('north star: a coach texts their week in, and a parent books and pays', asy
           ]);
           assert.match(
             visible(await (await get('/app/payments', moneyCookie)).text()),
-            /Finish connecting payments to open your booking page\./,
+            /Finish connecting payments to open your booking page/,
             'between accepting and finishing, Money asks the coach to finish',
           );
           const stillClosed = sessionCards(await (await get(`/c/${handle}`)).text());
@@ -444,7 +445,7 @@ test('north star: a coach texts their week in, and a parent books and pays', asy
 
           const after = visible(await (await get('/app/payments?seller=connected', moneyCookie)).text());
           assert.match(after, /Payments are connected\./, 'the return notice');
-          assert.match(after, /Paid by clients/);
+          assert.match(after, /Paid by clients \$0\.00/);
           assert.doesNotMatch(after, /marketplace terms/, 'the terms are not asked again');
           assert.doesNotMatch(after, /id="page-link"/);
 

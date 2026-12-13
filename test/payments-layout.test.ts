@@ -56,7 +56,7 @@ test('Payments with charges on shows no clients-cannot-book banner', async () =>
       const page = await paymentsHtml(base, cookie);
       assert.doesNotMatch(page, /Clients can't book yet/);
       assert.match(page, /money-card-hero-label">You receive, after fees/);
-      assert.match(page, /Coachatron keeps 5% of each payment/);
+      assert.match(page, /Coachatron keeps 2% of each payment/);
     });
   });
 });

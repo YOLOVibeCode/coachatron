@@ -3,6 +3,8 @@ import type { Server } from 'node:http';
 import { appBaseUrlIsHttps, PORT } from './config.js';
 import { healthRouter } from './routes/health.js';
 import { landingRouter } from './routes/landing.js';
+import { makeItPayRouter } from './routes/makeItPay.js';
+import { privateLessonsRouter } from './routes/privateLessons.js';
 import { coachRouter } from './routes/coach.js';
 import { publicRouter } from './routes/public.js';
 import { mySessionsHeaders, mySessionsRouter } from './routes/mySessions.js';
@@ -11,6 +13,7 @@ import { storeWebhookRouter } from './routes/store-webhook.js';
 import { siteRouter } from './routes/site.js';
 import { errorHandler, notFoundHandler } from './routes/errors.js';
 import { postAlert } from './lib/alerts.js';
+import { captureException, initSentry, runWatchedTick, setupSentryErrorHandler } from './lib/sentry.js';
 import { pathForLog } from './lib/headers.js';
 import { closeDb, getDb } from './db/client.js';
 import { runMigrations } from './db/migrate.js';
@@ -22,6 +25,7 @@ import { wwwRedirect } from './lib/siteHost.js';
 const TICK_MS = 60_000;
 
 export function createApp() {
+  initSentry();
   const app = express();
   app.disable('x-powered-by');
   // Limits and consent records need the visitor's address, not the proxy's.
@@ -53,12 +57,16 @@ export function createApp() {
   // touches it.
   app.use(healthRouter);
   app.use(landingRouter);
+  app.use(makeItPayRouter);
+  app.use(privateLessonsRouter);
   app.use(coachRouter);
   app.use(publicRouter);
   app.use(mySessionsRouter);
   app.use(siteRouter);
-  // Last: any address no route answered, then any error on the way.
+  // Last: any address no route answered, then Sentry records a fault,
+  // then the branded error page.
   app.use(notFoundHandler);
+  setupSentryErrorHandler(app);
   app.use(errorHandler);
 
   return app;
@@ -162,6 +170,7 @@ async function main(): Promise<void> {
   // kill the whole server.
   process.on('unhandledRejection', (reason) => {
     console.error('Unhandled rejection (request may hang, but the process stays up):', reason);
+    captureException(reason);
     postAlert('unhandled_rejection');
   });
 
@@ -170,8 +179,7 @@ async function main(): Promise<void> {
   let running: Promise<void> | null = null;
   const tick = () => {
     if (running) return;
-    running = runTick(getDb(), new Date())
-      .then(() => undefined)
+    running = runWatchedTick(() => runTick(getDb(), new Date()))
       .catch((err) => console.error('tick failed:', err))
       .finally(() => {
         running = null;

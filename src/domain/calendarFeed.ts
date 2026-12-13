@@ -34,6 +34,16 @@ export function calendarWebcalUrl(token: string): string {
   return calendarFeedUrl(token).replace(/^https?:/i, 'webcal:');
 }
 
+/** Opens Google Calendar's subscribe flow for the HTTPS feed URL. */
+export function calendarGoogleSubscribeUrl(token: string): string {
+  return `https://calendar.google.com/calendar/r?cid=${encodeURIComponent(calendarFeedUrl(token))}`;
+}
+
+/** Opens Outlook's add-from-web flow for the HTTPS feed URL. */
+export function calendarOutlookSubscribeUrl(token: string): string {
+  return `https://outlook.live.com/calendar/0/addfromweb?url=${encodeURIComponent(calendarFeedUrl(token))}`;
+}
+
 /** The coach's link, or null while it is off. */
 export async function getCalendarToken(db: DbClient, coachId: number): Promise<string | null> {
   const result = await db.query<{ token: string }>('select token from calendar_feed where coach_id = $1', [coachId]);

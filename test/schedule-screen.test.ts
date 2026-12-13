@@ -55,11 +55,14 @@ test('Schedule: grouped list, week nav, edit panel, account sign-out, session ro
     const cookie = `cx_session=${await createCoachSession(db, seed.coach.id)}`;
     await withServer(async (base) => {
       const schedule = await (await fetch(`${base}/app/schedule`, { headers: { cookie } })).text();
-      assert.match(schedule, /<h1>This week<\/h1>/);
       assert.match(schedule, /schedule-day-heading/);
       assert.match(schedule, /class="card session-card"/);
       assert.match(schedule, /<strong>Goalkeeper Group<\/strong>/);
-      assert.match(schedule, /class="spots">0 of 1 spot booked</);
+      assert.match(schedule, /spots-pill">0 of 1 spot booked/);
+      assert.match(schedule, /session-chevron/);
+      assert.match(schedule, /per session/);
+      assert.match(schedule, /coach-account-avatar/);
+      assert.match(schedule, /Your booking page/);
       assert.match(schedule, /Show next week/);
       assert.match(schedule, /<details class="schedule-edit">/);
       assert.doesNotMatch(schedule, /schedule-ask/);
@@ -84,11 +87,20 @@ test('Schedule: payments banner blocks share until payments are ready', async ()
     const cookie = `cx_session=${await createCoachSession(db, seed.coach.id)}`;
     await withServer(async (base) => {
       const schedule = await (await fetch(`${base}/app/schedule`, { headers: { cookie } })).text();
+      const weekTitle = schedule.indexOf('<h1>This week</h1>');
+      const paymentsBannerAt = schedule.indexOf('payments-banner');
+      assert.ok(paymentsBannerAt >= 0 && weekTitle > paymentsBannerAt, 'payments banner above week title');
       assert.match(schedule, /payments-banner/);
-      assert.match(schedule, /Clients can(&#39;|')t book until payments are set up/);
+      assert.match(schedule, /Clients can(&#39;|')t book yet/);
+      const pageLinkAt = schedule.indexOf('Your booking page');
+      const calendarAt = schedule.indexOf('id="calendar"');
+      assert.ok(pageLinkAt >= 0 && calendarAt > pageLinkAt, 'calendar block follows booking page card');
+      assert.match(schedule, /Finish connecting payments to open your booking page/);
+      assert.doesNotMatch(schedule, /Clients can(&#39;|')t book until payments are set up/);
+      assert.match(schedule, /Available once payments are connected/);
       assert.match(schedule, /Copy link<\/button>/);
       assert.match(schedule, /<button type="button" class="ghost" disabled>Copy link<\/button>/);
-      assert.match(schedule, /<span class="action ghost" aria-disabled="true">Share your link<\/span>/);
+      assert.match(schedule, /<span class="action ghost" aria-disabled="true">Share<\/span>/);
     });
   });
 });
@@ -147,12 +159,10 @@ test('setup keeps typed text when the model fails, even with a draft open', asyn
     try {
       await withServer(async (base) => {
         const failed = await submit(base, JAM_TUTOR_TEXT);
-        assert.equal(failed.headers.get('location'), '/app/schedule?setup=1&e=read');
-        const page = await (
-          await fetch(`${base}/app/schedule?setup=1&e=read`, { headers: { cookie: `${cookie}; ${startCookie(failed)}` } })
-        ).text();
-        assert.match(page, /class="error setup-field-error">I couldn&#39;t read that/);
-        assert.match(page, /elementary students on Tuesdays/);
+        assert.equal(failed.headers.get('location'), '/app/schedule?setup=1', 'a full week the model fails on is read as text');
+        const page = await (await fetch(`${base}/app/schedule?setup=1`, { headers: { cookie } })).text();
+        assert.doesNotMatch(page, /couldn&#39;t read that/);
+        assert.match(page, /Tue &amp; Thu 4:00pm/);
 
         failNext.on = false;
         assert.equal((await submit(base, JAM_TUTOR_TEXT)).headers.get('location'), '/app/schedule?setup=1');

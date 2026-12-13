@@ -34,9 +34,20 @@ import {
   updateCoachPublicPage,
   type CoachRow,
 } from '../domain/auth.js';
-import { coachInvitesOn, INVITE_ONLY_PAGE, INVITE_ONLY_SIGNIN, isInvited, signupAllowed } from '../domain/invites.js';
 import {
-  APP_FEE_BPS,
+  CoachInviteRequired,
+  coachInvitesOn,
+  INVITE_CODE_LIMITS,
+  INVITE_ONLY_PAGE,
+  inviteCodeKey,
+  inviteRefusal,
+  isInvited,
+  signupAllowed,
+  type FoundInvite,
+} from '../domain/invites.js';
+import {
+  platformFeeBps,
+  platformFeePercent,
   OTP_DAILY_MAX_PER_CONTACT,
   SELLER_AGREEMENT_VERSION,
   SELLER_PRODUCT_DESCRIPTION,
@@ -63,7 +74,9 @@ import {
   type CoachAccountInfo,
   CONTACT_HINT_SCRIPT,
   VERIFY_CODE_SCRIPT,
-  PLATFORM_FEE_DISCLOSURE,
+  platformFeeCapWords,
+  platformFeeDisclosure,
+  platformFeeDisclosureLowered,
   SESSION_CREDITS_EXPLANATION,
   html,
   oneTimeCodeNote,
@@ -75,7 +88,7 @@ import {
 } from '../lib/html.js';
 import { displayPhone } from '../lib/phone.js';
 import { cancelReach, cancelScheduledSession, dropInCreditNote, previewSessionCancel, type CancelReach } from '../domain/cancelSession.js';
-import { spotsBookedLabel } from '../lib/copy.js';
+import { schedulePriceLabel, spotsBookedLabel } from '../lib/copy.js';
 import {
   DEFAULT_TZ,
   formatClockLocal,
@@ -92,6 +105,7 @@ import { clockTime, dollarsToCents, LIMITS, rowId, wholeNumber } from '../lib/in
 import { canWaive, CREDIT_WITHDRAWN_SQL, waiveBooking } from '../domain/policy.js';
 import { registerPricingRoutes } from './pricingPage.js';
 import { summarizeMoney } from '../domain/money.js';
+import { monthCapStanding, paymentFeeWasReduced } from '../domain/feeCredit.js';
 import { moneyDownloadRouter, renderDownloadBlock } from './moneyExport.js';
 import { namesList } from '../domain/bookingMessages.js';
 import { describeAttention, listPaymentAttention, type AttentionItem } from '../domain/paymentAttention.js';
@@ -119,8 +133,20 @@ import {
   type RefundTarget,
 } from '../domain/refunds.js';
 import { handleCoachMessage, loadScheduleAssistant, resolvePendingForCoach } from '../domain/assistant.js';
+import { getPendingByReviewToken } from '../domain/assistantPending.js';
 import { clearCookie, parseCookies, serializeCookie } from '../lib/cookies.js';
 import { calendarBlock, calendarRoutes } from './calendar.js';
+import {
+  clearInviteCookie,
+  coachInviteRoutes,
+  inviteBlock,
+  inviteNotice,
+  inviteNoticeCard,
+  inviteOnForm,
+  signUpInvite,
+  visitorInvite,
+  type InviteOnForm,
+} from './coachInvite.js';
 import {
   answerAsk,
   pendingAskForCoach,
@@ -152,6 +178,7 @@ import {
   renderSetupPreview,
   type SetupDraft,
 } from '../domain/setup.js';
+import { missingSetupDetails } from '../domain/setupFallback.js';
 import { hasActiveConsent, isOptedOut, optedOutNotice, recordConsent } from '../domain/sms-consent.js';
 import {
   clientKey,
@@ -215,6 +242,31 @@ for (const name of ['id', 'bookingId', 'slotId', 'sessionId']) {
   });
 }
 
+/** A text's proposal. The link signs the coach in and opens the schedule,
+ * where the change is waiting to be kept or dropped. */
+coachRouter.get('/go/:token', async (req, res) => {
+  const token = req.params.token;
+  if (!/^[a-f0-9]{32}$/.test(token)) {
+    res.status(404).send(page('Not found', html`<h1>Not found</h1>`));
+    return;
+  }
+  const pending = await getPendingByReviewToken(getDb(), token, new Date());
+  if (!pending) {
+    res.status(404).send(
+      page(
+        'Link expired',
+        html`<h1>That link has expired</h1>
+          <p class="muted">Text the change again, or sign in to your schedule.</p>
+          <a class="action" href="/signin">Sign in</a>`,
+      ),
+    );
+    return;
+  }
+  const session = await createCoachSession(getDb(), pending.coachId);
+  res.setHeader('Set-Cookie', serializeCookie(SESSION_COOKIE, session, 30 * 24 * 60 * 60));
+  res.redirect(303, '/app/schedule');
+});
+
 function field(body: unknown, key: string): string {
   const value = (body as Record<string, unknown> | undefined)?.[key];
   return typeof value === 'string' ? value.trim() : '';
@@ -231,10 +283,11 @@ async function requireAuth(req: Request, res: Response, next: NextFunction): Pro
   const coachId = token ? await getCoachBySessionToken(db, token) : null;
   if (!coachId) {
     const cookies = parseCookies(req.headers.cookie);
-    const signed = signReturnPath(req.path);
+    // Only a page can be returned to: a form post's path may have no page.
+    const signed = req.method === 'GET' ? signReturnPath(req.originalUrl) : null;
     if (signed) {
       res.setHeader('Set-Cookie', serializeCookie(SIGNIN_RETURN_COOKIE, signed, SIGNIN_RETURN_TTL_SECONDS));
-    } else if (cookies[SIGNIN_RETURN_COOKIE]) {
+    } else if (req.method === 'GET' && cookies[SIGNIN_RETURN_COOKIE]) {
       res.setHeader('Set-Cookie', clearCookie(SIGNIN_RETURN_COOKIE));
     }
     res.redirect(303, '/signin');
@@ -272,7 +325,7 @@ async function finishSignIn(
   req: Request,
   res: Response,
   coach: CoachRow,
-  opts: { linked?: boolean } = {},
+  opts: { linked?: boolean; isNew?: boolean } = {},
 ): Promise<void> {
   const db = getDb();
   const token = await createCoachSession(db, coach.id);
@@ -283,32 +336,38 @@ async function finishSignIn(
   if (startText) {
     const result = await handleSetupMessage(db, coach, startText, 'web');
     cookies.push(serializeStartCookieAfterSetup(startText, result.kind));
+    // Signed in: an invite link they opened has been used, or was not needed.
+    cookies.push(...clearInviteCookie(req));
     res.setHeader('Set-Cookie', cookies);
     const error = result.kind === 'cap' ? '&e=cap' : result.kind === 'error' ? '&e=read' : '';
     res.redirect(303, `/app/schedule?setup=1${error}`);
     return;
   }
+  cookies.push(...clearInviteCookie(req));
   res.setHeader('Set-Cookie', cookies);
   if (returnPath) {
     res.redirect(303, returnPath);
     return;
   }
-  res.redirect(303, opts.linked ? '/app/schedule?linked=1' : '/app/schedule');
+  // A new coach starts by saying their week; a returning one sees bookings.
+  res.redirect(303, opts.isNew ? '/app/schedule?setup=1' : opts.linked ? '/app/schedule?linked=1' : '/app/schedule');
 }
 
 // One box: an email gets a code by email (works anywhere); a US or Canadian
 // mobile gets a text code. Text codes reach only +1 numbers (SPEC.md §10).
-function renderContactForm(value = '', error?: string, saved = false) {
+// `notice` is the line for a person who opened a coach's invite link that
+// can let them in (inviteNotice); it stands in for the invite-only line.
+function renderContactForm(value = '', error?: string, saved = false, notice: SafeHtml | null = null) {
   return signInPage(
     'Sign in or sign up',
     html`<h1>Sign in or sign up</h1>
       <p class="muted">${saved ? "Saved. We'll send a code, then show your week." : 'No password — we email or text you a one-time code.'}</p>
-      ${coachInvitesOn() ? html`<p class="muted">${INVITE_ONLY_PAGE}.</p>` : raw('')}
+      ${notice ?? (coachInvitesOn() ? html`<p class="muted">${INVITE_ONLY_PAGE}.</p>` : raw(''))}
       <form method="post" action="/signin/otp">
         <label for="contact">Email or phone</label>
         <input id="contact" name="contact" type="text" inputmode="email" autocomplete="username" autocapitalize="off" spellcheck="false" placeholder="you@example.com or +1 555 555 0100" value="${value}" required />
         <p id="contact-hint" class="muted sms-once" aria-live="polite"></p>
-        ${smsConsentCheckbox()}
+        <div id="contact-sms-consent"${value.includes('@') ? raw(' hidden') : raw('')}>${smsConsentCheckbox()}</div>
         <button type="submit">Send code</button>
       </form>
       ${error ? html`<p class="error">${error}</p>` : raw('')}
@@ -317,6 +376,10 @@ function renderContactForm(value = '', error?: string, saved = false) {
 }
 
 const NOT_TEXTABLE = 'We text only US and Canadian mobile numbers. Use your email instead.';
+const ENTRY_UNCLEAR = 'Enter an email address, or a phone number with its country code, like +1 555 555 0100.';
+const NEEDS_COUNTRY_CODE = 'Add your country code to the phone number, like +1 555 555 0100.';
+/** A second mobile typed where a mobile sign-up asks for an email. */
+const SECOND_MOBILE_NOT_TAKEN = 'You signed in with a mobile already. Enter an email here, or skip for now.';
 /** Code checks: the longest of their windows is an hour. */
 const TOO_MANY_TRIES = 'Too many tries. Try again in an hour.';
 /** Code requests from one address: the longest window is a day. */
@@ -330,12 +393,21 @@ const CODE_INCOMPLETE = 'Enter all 6 digits.';
 const CODE_WRONG = "That code didn't work. Check it, or send a new code.";
 const CODE_EXPIRED = 'That code has expired. Send a new code.';
 const CODE_USED_UP = 'Too many wrong tries. Send a new code.';
+/** Code requests by people one coach's invite link lets in, from every
+ * address together (INVITE_CODE_LIMITS): the longest window is a day. */
+const TOO_MANY_INVITE_CODES = 'Too many codes asked for with this invite link. Try again later.';
+
+const CODE_USED = 'That code was already used. Send a new code.';
+const CODE_REPLACED = 'That code was replaced by a newer one. Use the latest code we sent.';
+const NEW_CODE_SENT = 'We sent a new code. Use the latest one: older codes stop working.';
 
 const CODE_ERRORS: Record<Exclude<OtpCheck, { ok: true }>['reason'], string> = {
   wrong: CODE_WRONG,
   none: CODE_WRONG,
   expired: CODE_EXPIRED,
   'used-up': CODE_USED_UP,
+  used: CODE_USED,
+  replaced: CODE_REPLACED,
 };
 
 function signInContactLabel(contact: Contact): string {
@@ -389,6 +461,37 @@ async function sendCode(
   return outcome;
 }
 
+/** Asked before every sign-in code sent for someone who is not signed in:
+ * what to answer instead of sending it, or null when it may go.
+ *
+ * `byInvite`: this person has no account and the list does not let them
+ * in, so only a coach's invite link lets them ask (SPEC.md §9.6). Callers
+ * settle that from the list, never from whether the request carries the
+ * link's cookie, which a request made by hand can leave out. With no link
+ * that can still let someone in, the answer is the sign-up gate's own
+ * words and nothing is counted.
+ *
+ * Every other request counts against the address it comes from. One a
+ * link lets through also counts for the coach whose link it is, from
+ * every address together, so a link that reached the wrong hands cannot
+ * use up the texts the app keeps for everyone who is not signed in. */
+async function codeRequestRefusal(
+  db: DbClient,
+  req: Request,
+  invite: FoundInvite | null,
+  byInvite: boolean,
+): Promise<{ status: number; error: string } | null> {
+  if (byInvite) {
+    const refusal = inviteRefusal(invite);
+    if (refusal) return { status: 422, error: refusal };
+  }
+  if (!(await takeRequest(db, SIGNIN_CODE_LIMITS, clientKey(req)))) return { status: 429, error: TOO_MANY_CODE_REQUESTS };
+  if (byInvite && invite && !(await takeRequest(db, INVITE_CODE_LIMITS, inviteCodeKey(invite.inviterId)))) {
+    return { status: 429, error: TOO_MANY_INVITE_CODES };
+  }
+  return null;
+}
+
 /** Counts one code check for this address, and for this phone or email
  * while it has a live code. With no code out there is nothing to guess,
  * so checks alone never hold back the next code asked for. */
@@ -421,19 +524,28 @@ function contactField(body: unknown): string {
   return field(body, 'contact') || field(body, 'to') || field(body, 'phone');
 }
 
-coachRouter.get('/signin', (req, res) => {
-  res.status(200).send(renderContactForm('', undefined, Boolean(readStartText(req.headers.cookie))));
+// The database is read here only for a visitor who carries an invite link's
+// cookie (visitorInvite); for everyone else the page needs none.
+coachRouter.get('/signin', async (req, res) => {
+  const notice = inviteNotice(await visitorInvite(req));
+  res.status(200).send(renderContactForm('', undefined, Boolean(readStartText(req.headers.cookie)), notice));
 });
 
 coachRouter.post('/signin/otp', async (req, res) => {
   const saved = Boolean(readStartText(req.headers.cookie));
   const rawContact = contactField(req.body);
   const contact = parseContact(rawContact);
+  // A coach's invite link this person opened, if it still works.
+  const invite = await visitorInvite(req);
   const again = (status: number, error: string) => {
-    res.status(status).send(renderContactForm(rawContact, error, saved));
+    res.status(status).send(renderContactForm(rawContact, error, saved, inviteNotice(invite)));
   };
   if (!contact) {
-    again(422, 'Enter an email address or a mobile number.');
+    again(422, ENTRY_UNCLEAR);
+    return;
+  }
+  if (contact.kind === 'phone' && !rawContact.trim().startsWith('+')) {
+    again(422, NEEDS_COUNTRY_CODE);
     return;
   }
   if (contact.kind === 'phone' && !canText(contact.phone)) {
@@ -442,12 +554,12 @@ coachRouter.post('/signin/otp', async (req, res) => {
   }
   const db = getDb();
   const existing = await findCoachByContact(db, contact);
-  if (!existing && !isInvited(contact)) {
-    again(422, INVITE_ONLY_SIGNIN);
-    return;
-  }
-  if (!(await takeRequest(db, SIGNIN_CODE_LIMITS, clientKey(req)))) {
-    again(429, TOO_MANY_CODE_REQUESTS);
+  // Not a coach yet and not on the list: only an invite link lets this
+  // person ask for a code, and only while it can still let someone in. That
+  // is settled here, before a code is sent.
+  const refused = await codeRequestRefusal(db, req, invite, !existing && !isInvited(contact));
+  if (refused) {
+    again(refused.status, refused.error);
     return;
   }
   if (contact.kind === 'phone' && (await isOptedOut(db, contact.phone))) {
@@ -534,7 +646,7 @@ function renderVerifyForm(
         ${error ? html`<p class="error" role="alert">${error}</p>` : raw('')}
         <button type="submit">Continue</button>
       </form>
-      ${chrome.sent ? html`<p class="signin-sent">Code sent.</p>` : raw('')}
+      ${chrome.sent ? html`<p class="signin-sent" role="status">${NEW_CODE_SENT}</p>` : raw('')}
       <div class="signin-actions">
         <form method="post" action="/signin/otp">
           <input type="hidden" name="contact" value="${to}" />
@@ -549,7 +661,14 @@ function renderVerifyForm(
   );
 }
 
-function renderProfileForm(pending: SigninPending, values: { name?: string; extra?: string; tz?: string }, error?: string) {
+/** `notice`: the invite notice as on the sign-in page, with the field that
+ * says which notice this form showed (inviteOnForm). */
+function renderProfileForm(
+  pending: SigninPending,
+  values: { name?: string; extra?: string; tz?: string },
+  error?: string,
+  notice: InviteOnForm | null = null,
+) {
   const wantsEmail = pending.primary.kind === 'phone';
   const hint = wantsEmail ? 'Adding your email lets you sign in with either one.' : 'Adding your mobile lets you sign in with either one.';
   const extraLabel = wantsEmail ? 'Email (optional)' : 'Mobile (optional, US or Canada)';
@@ -558,6 +677,7 @@ function renderProfileForm(pending: SigninPending, values: { name?: string; extr
   return signInPage(
     'Finish signing up',
     html`<h1>Almost done</h1>
+      ${notice?.line ?? raw('')}
       <p class="muted">${hint}</p>
       <form method="post" action="/signin/profile">
         <label for="name">Your name</label>
@@ -565,7 +685,7 @@ function renderProfileForm(pending: SigninPending, values: { name?: string; extr
         <label for="${extraName}">${extraLabel}</label>
         <input id="${extraName}" name="${extraName}" type="${extraType}" autocomplete="${wantsEmail ? 'email' : 'tel'}" value="${values.extra ?? ''}" />
         ${wantsEmail ? raw('') : smsConsentCheckbox()}
-        <input id="tz" name="tz" type="hidden" value="${values.tz ?? ''}" />
+        <input id="tz" name="tz" type="hidden" value="${values.tz ?? ''}" />${notice?.field ?? raw('')}
         <button type="submit">Continue</button>
         ${wantsEmail ? html`<button type="submit" class="ghost" name="skip" value="1">Skip for now</button>` : raw('')}
       </form>
@@ -603,6 +723,26 @@ function renderLinkForm(pending: SigninPending, values: { code?: string }, error
   );
 }
 
+/** A code this browser already used (sent twice, or the page reloaded):
+ * when that first use signed it in or started its sign-up, carry on there
+ * instead of saying the code failed. */
+async function continueAfterUsedCode(req: Request, res: Response, contact: Contact): Promise<boolean> {
+  const coachId = await signedInCoachId(req);
+  if (coachId !== null) {
+    const coach = await findCoachByContact(getDb(), contact);
+    if (coach?.id === coachId) {
+      res.redirect(303, '/app/schedule');
+      return true;
+    }
+  }
+  const pending = readPending(req);
+  if (pending && contactKey(pending.primary) === contactKey(contact)) {
+    res.redirect(303, '/signin/profile');
+    return true;
+  }
+  return false;
+}
+
 coachRouter.post('/signin/verify', async (req, res) => {
   const contact = parseContact(contactField(req.body));
   const code = field(req.body, 'code');
@@ -623,6 +763,7 @@ coachRouter.post('/signin/verify', async (req, res) => {
   }
   const check = await checkOtp(db, contact, code);
   if (!check.ok) {
+    if (check.reason === 'used' && (await continueAfterUsedCode(req, res, contact))) return;
     res.status(401).send(renderVerifyForm(contact, { code }, CODE_ERRORS[check.reason], smsConsent));
     return;
   }
@@ -653,13 +794,16 @@ coachRouter.post('/signin/verify', async (req, res) => {
   res.redirect(303, '/signin/profile');
 });
 
-function renderConfirmPhoneForm(pending: SigninPending, values: { code?: string }, error?: string) {
+/** `notice`: the invite notice as on the sign-in page, with the field that
+ * says which notice this form showed (inviteOnForm). */
+function renderConfirmPhoneForm(pending: SigninPending, values: { code?: string }, error?: string, notice: InviteOnForm | null = null) {
   const phone = pending.confirmPhone!;
   return signInPage(
     'Confirm your mobile',
     html`<h1>Confirm your mobile</h1>
+      ${notice?.line ?? raw('')}
       <p class="muted">Enter the 6-digit code we texted to ${phone}.</p>
-      <form method="post" action="/signin/confirm-phone">
+      <form method="post" action="/signin/confirm-phone">${notice?.field ?? raw('')}
         <label for="code">Code</label>
         <input id="code" name="code" inputmode="numeric" autocomplete="one-time-code" value="${values.code ?? ''}" required />
         <button type="submit">Continue</button>
@@ -672,13 +816,13 @@ function renderConfirmPhoneForm(pending: SigninPending, values: { code?: string 
   );
 }
 
-coachRouter.get('/signin/confirm-phone', (req, res) => {
+coachRouter.get('/signin/confirm-phone', async (req, res) => {
   const pending = readPending(req);
   if (!pending?.confirmPhone || !pending.name) {
     res.redirect(303, '/signin/profile');
     return;
   }
-  res.status(200).send(renderConfirmPhoneForm(pending, {}));
+  res.status(200).send(renderConfirmPhoneForm(pending, {}, undefined, inviteOnForm(req, await visitorInvite(req), 'confirm')));
 });
 
 coachRouter.post('/signin/confirm-phone', async (req, res) => {
@@ -689,18 +833,20 @@ coachRouter.post('/signin/confirm-phone', async (req, res) => {
   }
   const code = field(req.body, 'code');
   const db = getDb();
+  const invite = await visitorInvite(req);
+  const notice = inviteOnForm(req, invite, 'confirm');
   const phoneContact: Contact = { kind: 'phone', phone: pending.confirmPhone };
   if (!(await takeCodeCheck(db, req, phoneContact))) {
-    res.status(429).send(renderConfirmPhoneForm(pending, { code }, TOO_MANY_TRIES));
+    res.status(429).send(renderConfirmPhoneForm(pending, { code }, TOO_MANY_TRIES, notice));
     return;
   }
   const check = await checkOtp(db, phoneContact, code);
   if (!check.ok) {
-    res.status(401).send(renderConfirmPhoneForm(pending, { code }, CODE_ERRORS[check.reason]));
+    res.status(401).send(renderConfirmPhoneForm(pending, { code }, CODE_ERRORS[check.reason], notice));
     return;
   }
   if (!(await consumeOtp(db, check.id))) {
-    res.status(401).send(renderConfirmPhoneForm(pending, { code }, CODE_ERRORS.none));
+    res.status(401).send(renderConfirmPhoneForm(pending, { code }, CODE_ERRORS.none, notice));
     return;
   }
   if (
@@ -709,27 +855,46 @@ coachRouter.post('/signin/confirm-phone', async (req, res) => {
       pending.primary.kind === 'email' ? pending.primary.email : '',
     )
   ) {
-    res.status(422).send(renderConfirmPhoneForm(pending, {}, INVITE_ONLY_SIGNIN));
+    // Not on the list: an invite link that can still let someone in does.
+    const refusal = inviteRefusal(invite);
+    if (refusal) {
+      res.status(422).send(renderConfirmPhoneForm(pending, {}, refusal, notice));
+      return;
+    }
+  }
+  // The email this person proved may sit unproved on another account, typed
+  // there and never confirmed. It comes off that account first, as it does
+  // when the sign-up ends on the profile form, so the account can be made.
+  if (pending.primary.kind === 'email') await releaseUnprovedEmail(db, pending.primary.email);
+  let coach: CoachRow;
+  try {
+    coach = await createCoach(db, {
+      phone: pending.confirmPhone,
+      email: pending.primary.kind === 'email' ? pending.primary.email : '',
+      emailVerified: pending.primary.kind === 'email',
+      name: pending.name,
+      tz: isValidTimeZone(pending.tz ?? '') ? pending.tz! : DEFAULT_TZ,
+      // Recorded only when the form named the coach who invited them, with
+      // the notice that form showed.
+      invite: signUpInvite(req, invite),
+    });
+  } catch (err) {
+    // The link let in its last coach between the check above and here.
+    if (!(err instanceof CoachInviteRequired)) throw err;
+    res.status(422).send(renderConfirmPhoneForm(pending, {}, err.message));
     return;
   }
-  const coach = await createCoach(db, {
-    phone: pending.confirmPhone,
-    email: pending.primary.kind === 'email' ? pending.primary.email : '',
-    emailVerified: pending.primary.kind === 'email',
-    name: pending.name,
-    tz: isValidTimeZone(pending.tz ?? '') ? pending.tz! : DEFAULT_TZ,
-  });
   if (check.smsConsent) await recordCodeConsent(db, req, pending.confirmPhone, '/signin/profile');
-  await finishSignIn(req, res, coach);
+  await finishSignIn(req, res, coach, { isNew: true });
 });
 
-coachRouter.get('/signin/profile', (req, res) => {
+coachRouter.get('/signin/profile', async (req, res) => {
   const pending = readPending(req);
   if (!pending || pending.mode !== 'profile') {
     res.redirect(303, '/signin');
     return;
   }
-  res.status(200).send(renderProfileForm(pending, {}));
+  res.status(200).send(renderProfileForm(pending, {}, undefined, inviteOnForm(req, await visitorInvite(req), 'profile')));
 });
 
 async function attachPrimaryToExisting(
@@ -752,9 +917,14 @@ coachRouter.post('/signin/profile', async (req, res) => {
   const skip = field(req.body, 'skip') === '1';
   const rawExtra = skip ? '' : field(req.body, 'extra');
   const values = { name, extra: rawExtra, tz };
+  // A coach's invite link this person opened, if it still works.
+  const invite = await visitorInvite(req);
+  const again = (status: number, error: string) => {
+    res.status(status).send(renderProfileForm(pending, values, error, inviteOnForm(req, invite, 'profile')));
+  };
 
   if (!name) {
-    res.status(422).send(renderProfileForm(pending, values, 'Enter your name.'));
+    again(422, 'Enter your name.');
     return;
   }
 
@@ -764,12 +934,12 @@ coachRouter.post('/signin/profile', async (req, res) => {
   if (rawExtra) {
     const extra = parseContact(rawExtra);
     if (!extra) {
-      res.status(422).send(renderProfileForm(pending, values, 'Enter a valid email or US/Canadian mobile number.'));
+      again(422, 'Enter a valid email or US/Canadian mobile number.');
       return;
     }
     if (extra.kind === 'phone') {
       if (!canText(extra.phone)) {
-        res.status(422).send(renderProfileForm(pending, values, NOT_TEXTABLE));
+        again(422, NOT_TEXTABLE);
         return;
       }
       extraPhone = extra.phone;
@@ -782,7 +952,7 @@ coachRouter.post('/signin/profile', async (req, res) => {
     const holder = await findCoachHoldingEmail(db, extraEmail);
     if (holder) {
       if (!holder.email_verified) {
-        res.status(422).send(renderProfileForm(pending, values, emailTakenNotice(holder)));
+        again(422, emailTakenNotice(holder));
         return;
       }
       const linkPending: SigninPending = {
@@ -817,15 +987,20 @@ coachRouter.post('/signin/profile', async (req, res) => {
     }
     if (pending.primary.kind === 'email') {
       if (!smsConsentChecked(req.body)) {
-        res.status(422).send(renderProfileForm(pending, values, 'Check the box to receive texts, or skip adding a mobile for now.'));
+        again(422, 'Check the box to receive texts, or skip adding a mobile for now.');
         return;
       }
-      if (!(await takeRequest(db, SIGNIN_CODE_LIMITS, clientKey(req)))) {
-        res.status(429).send(renderProfileForm(pending, values, TOO_MANY_CODE_REQUESTS));
+      // The text below is one more sign-in code. When the list does not let
+      // this person sign up, only an invite link does, so the text is
+      // settled the way their first code was at /signin/otp: by the list,
+      // whether or not this request still carries the link's cookie.
+      const refused = await codeRequestRefusal(db, req, invite, !signupAllowed(extraPhone, pending.primary.email));
+      if (refused) {
+        again(refused.status, refused.error);
         return;
       }
       if (await isOptedOut(db, extraPhone)) {
-        res.status(422).send(renderProfileForm(pending, values, optedOutAtSignIn()));
+        again(422, optedOutAtSignIn());
         return;
       }
       const sent = await sendCode(db, { kind: 'phone', phone: extraPhone }, { coachId: null, smsConsent: true, visitor: true });
@@ -836,7 +1011,7 @@ coachRouter.post('/signin/profile', async (req, res) => {
             : sent === 'busy'
               ? TEXTS_BUSY
               : SEND_FAILED;
-        res.status(sent === 'failed' ? 502 : 429).send(renderProfileForm(pending, values, err));
+        again(sent === 'failed' ? 502 : 429, err);
         return;
       }
       const next: SigninPending = { ...pending, name, tz, confirmPhone: extraPhone, smsConsent: true };
@@ -844,6 +1019,12 @@ coachRouter.post('/signin/profile', async (req, res) => {
       res.redirect(303, '/signin/confirm-phone');
       return;
     }
+    // They signed in with a mobile, and this second one has no account to
+    // link to. The form asks for an email here: a second number is not
+    // kept, and nothing has shown it is theirs, so it is not taken and no
+    // consent to texts is recorded for it.
+    res.status(422).send(renderProfileForm(pending, values, SECOND_MOBILE_NOT_TAKEN));
+    return;
   }
 
   const unproved =
@@ -853,31 +1034,43 @@ coachRouter.post('/signin/profile', async (req, res) => {
     await releaseUnprovedEmail(db, pending.primary.email);
   }
 
-  if (
-    !signupAllowed(
-      pending.primary.kind === 'phone' ? pending.primary.phone : extraPhone,
-      pending.primary.kind === 'email' ? pending.primary.email : (extraEmail ?? ''),
-    )
-  ) {
-    res.status(422).send(renderProfileForm(pending, values, INVITE_ONLY_SIGNIN));
+  // The list is asked about the phone or email their code proved, and
+  // nothing else. An email typed on this form stays unproved, so it does
+  // not put them on the list.
+  if (!isInvited(pending.primary)) {
+    // Not on the list: an invite link that can still let someone in does.
+    const refusal = inviteRefusal(invite);
+    if (refusal) {
+      again(422, refusal);
+      return;
+    }
+  }
+  let coach: CoachRow;
+  try {
+    coach = await createCoach(db, {
+      phone: pending.primary.kind === 'phone' ? pending.primary.phone : extraPhone,
+      email: pending.primary.kind === 'email' ? pending.primary.email : (extraEmail ?? ''),
+      emailVerified: pending.primary.kind === 'email',
+      name,
+      tz: isValidTimeZone(tz) ? tz : DEFAULT_TZ,
+      // Recorded only when the form named the coach who invited them, with
+      // the notice that form showed.
+      invite: signUpInvite(req, invite),
+    });
+  } catch (err) {
+    // The link let in its last coach between the check above and here.
+    if (!(err instanceof CoachInviteRequired)) throw err;
+    res.status(422).send(renderProfileForm(pending, values, err.message));
     return;
   }
-  const coach = await createCoach(db, {
-    phone: pending.primary.kind === 'phone' ? pending.primary.phone : extraPhone,
-    email: pending.primary.kind === 'email' ? pending.primary.email : (extraEmail ?? ''),
-    emailVerified: pending.primary.kind === 'email',
-    name,
-    tz: isValidTimeZone(tz) ? tz : DEFAULT_TZ,
-  });
 
+  // Consent to texts is recorded only for the number a code proved.
+  // A mobile typed here and not yet confirmed by text does not get consent.
   if (pending.primary.kind === 'phone' && pending.smsConsent) {
     await recordCodeConsent(db, req, pending.primary.phone, '/signin/otp');
   }
-  if (extraPhone && smsConsentChecked(req.body)) {
-    await recordCodeConsent(db, req, extraPhone, '/signin/profile');
-  }
 
-  await finishSignIn(req, res, coach);
+  await finishSignIn(req, res, coach, { isNew: true });
 });
 
 coachRouter.get('/signin/link', async (req, res) => {
@@ -898,8 +1091,13 @@ coachRouter.post('/signin/link', async (req, res) => {
   }
   const db = getDb();
   const target = pending.linkTarget;
-  if (!(await takeRequest(db, SIGNIN_CODE_LIMITS, clientKey(req)))) {
-    res.status(429).send(renderLinkForm(pending, {}, TOO_MANY_CODE_REQUESTS));
+  // This code goes to a phone or email on a coach's account, asked for by
+  // a person who has proved only the one they came in with. When the list
+  // does not let that one in, an invite link is what got them this far, so
+  // the code is settled the way their first one was at /signin/otp.
+  const refused = await codeRequestRefusal(db, req, await visitorInvite(req), !isInvited(pending.primary));
+  if (refused) {
+    res.status(refused.status).send(renderLinkForm(pending, {}, refused.error));
     return;
   }
   if (target.kind === 'phone' && (await isOptedOut(db, target.phone))) {
@@ -1675,7 +1873,33 @@ coachRouter.get('/app/session-types/:id/generate-week', requireAuth, async (req,
   );
 });
 
+/** How many weekly times the form would add, and what the button says. Plain
+ * browser JavaScript, kept apart from the DOM so a test can run it. A day is
+ * { ticked, saved: ['1800'], times: ['18:00', '19:30'] }: a saved day has no
+ * box to tick, and a time it already has is not new (the server refuses it).
+ * Saved times come without the colon so the page shows no 24-hour clock. */
+export const WEEKLY_TIMES_COUNT_JS = `function newTimesOn(d){
+if(!d||!(d.ticked||d.saved.length))return 0;
+var have={},n=0;
+for(var s=0;s<d.saved.length;s+=1)have[d.saved[s].replace(':','')]=1;
+for(var j=0;j<d.times.length;j+=1){
+var t=(d.times[j]||'').replace(':','');
+if(!t||have[t])continue;
+have[t]=1;n+=1;
+}
+return n;
+}
+function countNewTimes(days){
+var n=0;
+for(var i=0;i<days.length;i+=1)n+=newTimesOn(days[i]);
+return n;
+}
+function addButtonLabel(n){
+return n<1?'Choose a day and time':n===1?'Add 1 time':'Add '+n+' times';
+}`;
+
 const WEEKLY_TIMES_ADD_SCRIPT = raw(`<script>(function(){
+${WEEKLY_TIMES_COUNT_JS}
 var form=document.getElementById('weekly-times-form');
 if(!form)return;
 var btn=form.querySelector('button[type=submit]');
@@ -1692,40 +1916,29 @@ form.appendChild(el);
 }
 return el;
 }
-function dayActive(i){
-var day=form.querySelector('input[name="day_'+i+'"]:not([disabled])');
-if(day&&day.checked)return true;
+function readDay(i){
 var box=form.querySelector('.weekday-times[data-day="'+i+'"]');
-if(!box||box.getAttribute('data-has-saved')!=='1')return false;
-var times=box.querySelectorAll('input[type="time"]');
-for(var t=0;t<times.length;t+=1){if(times[t].value)return true;}
-return false;
-}
-function countNew(){
-var n=0;
-for(var i=0;i<7;i+=1){
-if(!dayActive(i))continue;
-var box=form.querySelector('.weekday-times[data-day="'+i+'"]');
-if(!box)continue;
-var flag=box.getAttribute('data-has-saved')==='1'?dayFlag(i):null;
-if(flag)flag.name='day_'+i;
-else flag=null;
-var seen={};
-var times=box.querySelectorAll('input[type="time"][name^="time_'+i+'"]');
-for(var j=0;j<times.length;j+=1){
-var tm=times[j];
-if(!tm.value||seen[tm.value])continue;
-seen[tm.value]=1;n+=1;
-}
-if(flag&&n<1)flag.removeAttribute('name');
-}
-return n;
+if(!box)return null;
+var day=form.querySelector('input[type=checkbox][name="day_'+i+'"]');
+var saved=(box.getAttribute('data-saved-times')||'').split(' ').filter(Boolean);
+var times=[];
+box.querySelectorAll('input[type="time"]').forEach(function(t){times.push(t.value);});
+return {ticked:!!(day&&day.checked),saved:saved,times:times};
 }
 function sync(){
-var n=countNew();
+var n=0;
+for(var i=0;i<7;i+=1){
+var d=readDay(i);
+var own=newTimesOn(d);
+n+=own;
+if(d&&d.saved.length){
+if(own>0)dayFlag(i).name='day_'+i;
+else dayFlag(i).removeAttribute('name');
+}
+}
 if(!btn)return;
-if(n<1){btn.disabled=true;btn.textContent='Tick a day to add times';}
-else{btn.disabled=false;btn.textContent='Add times';}
+btn.disabled=n<1;
+btn.textContent=addButtonLabel(n);
 }
 form.addEventListener('change',sync);
 form.addEventListener('input',sync);
@@ -1733,10 +1946,13 @@ form.addEventListener('click',sync);
 sync();
 })();</script>`);
 
-function weeklyAddedConfirmation(labels: string[]): string {
-  if (labels.length === 0) return '';
-  if (labels.length === 1) return `Added ${labels[0]}.`;
-  return `Added ${labels.join(', ')}.`;
+function weeklyAddedNote(labels: string[]): SafeHtml {
+  if (labels.length === 0) return raw('');
+  const count = labels.length === 1 ? '1 weekly time' : `${labels.length} weekly times`;
+  return html`<div class="card weekly-added-note">
+    <p><strong>Added ${count}.</strong> ${labels.join(', ')}.</p>
+    <p><a href="/app/schedule">See your schedule</a> · <a href="#weekly-times-form">Add more times</a></p>
+  </div>`;
 }
 
 function renderWeeklyTimes(
@@ -1754,7 +1970,6 @@ function renderWeeklyTimes(
     onDay.push(slot);
     slotsByWeekday.set(slot.weekday, onDay);
   }
-  const addedNote = weeklyAddedConfirmation(addedLabels);
   return page(
     'Weekly times',
     html`${coachAppHeader(coach, 'types')}
@@ -1763,9 +1978,7 @@ function renderWeeklyTimes(
       <p class="weekly-type-name"><strong>${type.name}</strong></p>
       <p class="muted">${formatTypeMeta(type.duration_min, type.capacity, type.price_cents)}</p>
       <p class="muted weekly-policy-note">Sessions are created 8 weeks ahead and kept up to date. Existing bookings are never changed.</p>
-      ${addedNote
-        ? html`<div class="card weekly-added-note"><p><strong>${addedNote}</strong></p></div>`
-        : raw('')}
+      ${weeklyAddedNote(addedLabels)}
       ${kept > 0
         ? html`<p class="muted">${kept} upcoming ${kept === 1 ? 'session has' : 'sessions have'} bookings and stayed. Cancel ${kept === 1 ? 'it' : 'them'} from the schedule if you need to.</p>`
         : raw('')}
@@ -1789,7 +2002,7 @@ function renderWeeklyTimes(
                 ? html`<input type="checkbox" checked disabled class="weekday-existing-check" id="weekday-${type.id}-${i}" aria-label="${label} (already saved)" />`
                 : html`<input type="checkbox" name="day_${i}" value="1" id="weekday-${type.id}-${i}" />`}
               <label class="weekday-name" for="weekday-${type.id}-${i}">${label}</label>
-              <div class="weekday-times" data-day="${i}" data-label="${label}"${hasSaved ? raw(' data-has-saved="1"') : raw('')}>
+              <div class="weekday-times" data-day="${i}" data-label="${label}"${hasSaved ? html` data-has-saved="1" data-saved-times="${existing.map((s) => s.time_local.slice(0, 5).replace(':', '')).join(' ')}"` : raw('')}>
                 ${hasSaved
                   ? existing.map(
                       (slot) =>
@@ -1801,7 +2014,7 @@ function renderWeeklyTimes(
             </div>`;
         })}
         ${where}
-        <button type="submit" disabled>Tick a day to add times</button>
+        <button type="submit" disabled>Choose a day and time</button>
       </form>
       ${error ? html`<p class="error">${error}</p>` : raw('')}
       ${WEEKLY_TIMES_SCRIPT}
@@ -1993,6 +2206,17 @@ const SETUP_NOTICES: Record<string, string> = {
   stale: 'That setup already went live or was cleared.',
 };
 
+/** Says what the kept text is missing, so the coach adds that instead of
+ * starting over. */
+function setupReadNotice(text: string): string {
+  const missing = text ? missingSetupDetails(text) : [];
+  if (missing.length === 0) {
+    return "I couldn't read that just now. Your words are kept below: tap Set it up again, or set up with a form instead.";
+  }
+  const list = missing.length === 1 ? missing[0] : `${missing.slice(0, -1).join(', ')} and ${missing.at(-1)}`;
+  return `I couldn't read that. I didn't find ${list}. Add ${missing.length === 1 ? 'it' : 'them'} in the box below and tap Set it up again, or set up with a form instead.`;
+}
+
 // Every time says am or pm: a bare hour is read as pm (src/domain/setup.ts).
 const SETUP_EXAMPLE =
   'Keeper group Tuesdays and Thursdays at 6pm at Field 3, an hour, 8 kids, $35. Backup coach gets $80. Privates Saturday at 9am, 10am and 11am, 45 minutes, $70. 10-pack for $300.';
@@ -2065,28 +2289,18 @@ const FINISH_CONNECTING_PAYMENTS = 'Finish connecting payments';
 const TEST_ONLY_PAYMENTS = 'This payment account takes test payments only, so clients cannot book paid sessions yet.';
 const PAYMENTS_SCREEN = '/app/payments';
 
-/** Schedule's line and link for a coach who cannot take payments yet. */
-function paymentsStepCard(step: PaymentsStep) {
-  if (step === 'test-only') {
-    return html`<div class="banner-warn">${TEST_ONLY_PAYMENTS}</div>
-      <a class="action" href="${PAYMENTS_SCREEN}">See payments</a>`;
-  }
-  return html`<div class="banner-warn">Clients can't book until payments are set up.</div>
-    <a class="action" href="${PAYMENTS_SCREEN}">${step === 'finish' ? FINISH_CONNECTING_PAYMENTS : CONNECT_PAYMENTS}</a>`;
-}
-
 /** Top-of-schedule notice when parents cannot pay yet. */
 function renderPaymentsBanner(step: PaymentsStep) {
   if (step === 'test-only') {
-    return html`<div class="card payments-banner" role="status">
+    return html`<div class="payments-banner" role="status">
       <p><strong>Clients can't book yet</strong></p>
       <p class="muted">${TEST_ONLY_PAYMENTS}</p>
       <a class="action" href="${PAYMENTS_SCREEN}">See payments</a>
     </div>`;
   }
-  return html`<div class="card payments-banner" role="status">
+  return html`<div class="payments-banner" role="status">
     <p><strong>Clients can't book yet</strong></p>
-    <p class="muted">Clients can't book until payments are set up.</p>
+    <p class="muted">Finish connecting payments to open your booking page.</p>
     <a class="action" href="${PAYMENTS_SCREEN}">${step === 'finish' ? FINISH_CONNECTING_PAYMENTS : CONNECT_PAYMENTS}</a>
   </div>`;
 }
@@ -2104,8 +2318,8 @@ type PageLinkOpts = {
  * sharing it, or, until payments work, the next payments step. Money has
  * its own. */
 function renderPublicPageEditCard(coach: CoachRow, error?: string): SafeHtml {
-  return html`<details class="public-page-edit"${error ? raw(' open') : raw('')}>
-    <summary>Your booking page</summary>
+  return html`<details class="public-page-edit" id="public-page"${error ? raw(' open') : raw('')}>
+    <summary>Edit page description</summary>
     <p class="muted">Parents see this on ${coachPageUrl(coach.handle).replace(/^https?:\/\//, '')}.</p>
     <form method="post" action="/app/schedule/public-page">
       <label for="public_bio">What you teach and who it is for</label>
@@ -2119,36 +2333,31 @@ function renderPublicPageEditCard(coach: CoachRow, error?: string): SafeHtml {
 }
 
 function renderPageLinkCard(coach: CoachRow, opts: PageLinkOpts) {
-  const layout = opts.layout ?? 'card';
   const sharingOpen = opts.sharingOpen ?? true;
-  const paymentsInCard = opts.paymentsInCard ?? true;
   const link = coachPageUrl(coach.handle);
+  const linkLabel = link.replace(/^https?:\/\//, '');
   const share = `sms:?&body=${encodeURIComponent(`Book with me: ${link}`)}`;
-  const wrapClass = layout === 'compact' ? 'page-link page-link-compact' : 'card page-link';
   const copyBtn = sharingOpen
     ? html`<button type="button" class="ghost" onclick="${COPY_LINK_SCRIPT}">Copy link</button>`
     : html`<button type="button" class="ghost" disabled>Copy link</button>`;
   const shareCtrl = sharingOpen
-    ? html`<a class="action${opts.main === 'share' ? '' : ' ghost'}" href="${share}">Share your link</a>`
-    : html`<span class="action ghost" aria-disabled="true">Share your link</span>`;
-  const shareNote =
-    !sharingOpen && layout === 'compact'
-      ? html`<p class="muted page-link-share-note">${
-          opts.main === 'test-only' ? TEST_ONLY_PAYMENTS : "Clients can't book until payments are set up."
-        }</p>`
-      : raw('');
-  return html`<div class="${wrapClass}">
-    ${opts.justPublished
-      ? html`<p><strong>You're live.</strong> Clients book at ${link.replace(/^https?:\/\//, '')}</p>`
-      : raw('')}
-    <label for="page-link">Your page</label>
-    <input id="page-link" type="text" readonly value="${link}" onfocus="this.select()" />
+    ? html`<a class="action ghost" href="${share}">Share</a>`
+    : html`<span class="action ghost" aria-disabled="true">Share</span>`;
+  const shareNote = !sharingOpen
+    ? html`<p class="muted page-link-share-note">${
+        opts.main === 'test-only' ? TEST_ONLY_PAYMENTS : 'Available once payments are connected.'
+      }</p>`
+    : raw('');
+  return html`<div class="card page-link">
+    ${opts.justPublished ? html`<p><strong>You're live.</strong> Clients book at ${linkLabel}</p>` : raw('')}
+    <h2 class="schedule-card-title">Your booking page</h2>
+    <p class="page-link-url">${linkLabel}</p>
+    <input id="page-link" class="page-link-copy-src" type="text" readonly value="${link}" tabindex="-1" aria-hidden="true" />
     <div class="btn-row">
       ${copyBtn}
       ${shareCtrl}
     </div>
     ${shareNote}
-    ${paymentsInCard && opts.main !== 'share' && opts.main !== 'none' ? paymentsStepCard(opts.main) : raw('')}
   </div>`;
 }
 
@@ -2168,12 +2377,17 @@ function renderScheduleSession(s: ScheduleSessionRow): SafeHtml {
   const booked = Number(s.booked);
   const holding = Number(s.holding);
   return html`<a class="card session-card" href="/app/sessions/${s.id}">
-    <div class="meta">
-      <span class="session-when">${formatTimeRange(s.starts_at_utc, s.duration_min, s.tz)}</span>
-      <span class="spots">${spotsBookedLabel(booked, s.capacity, holding)}</span>
+    <div class="session-card-row">
+      <div class="session-card-main">
+        <span class="session-when">${formatTimeRange(s.starts_at_utc, s.duration_min, s.tz)}</span>
+        <strong>${s.name}</strong>
+        <p class="session-price">${schedulePriceLabel(s.price_cents, s.capacity)}</p>
+      </div>
+      <div class="session-card-aside">
+        <span class="spots-pill">${spotsBookedLabel(booked, s.capacity, holding)}</span>
+        <span class="session-chevron" aria-hidden="true">›</span>
+      </div>
     </div>
-    <strong>${s.name}</strong>
-    <p class="session-price">${formatCoachDollars(s.price_cents)}</p>
   </a>`;
 }
 
@@ -2248,9 +2462,10 @@ coachRouter.get('/app/schedule', requireAuth, async (req, res) => {
   const hasSchedule = await coachHasSchedule(db, coachId);
   if (!hasSchedule || req.query.setup === '1') {
     const code = typeof req.query.e === 'string' ? req.query.e : '';
-    const notice = Object.hasOwn(SETUP_NOTICES, code) ? SETUP_NOTICES[code] : null;
+    let notice = Object.hasOwn(SETUP_NOTICES, code) ? SETUP_NOTICES[code] : null;
     const draft = await getOpenDraft(db, coachId, new Date());
     const startText = draft && !notice ? '' : readStartText(req.headers.cookie);
+    if (code === 'read') notice = setupReadNotice(startText);
     res.status(200).send(renderSetupScreen(coach, draft, notice, hasSchedule, startText));
     return;
   }
@@ -2260,21 +2475,21 @@ coachRouter.get('/app/schedule', requireAuth, async (req, res) => {
   const live = renderPageLinkCard(coach, {
     main: sharingOpen ? 'share' : paymentsStepNow!,
     justPublished: req.query.published === '1',
-    layout: 'compact',
     sharingOpen,
-    paymentsInCard: false,
   });
   const askCard = renderAskCard(await pendingAskForCoach(db, coachId));
   const cascadeCards = renderRunningCascades(await runningCascadesForCoach(db, coachId));
   const phoneState = typeof req.query.phone === 'string' ? req.query.phone : '';
   const phoneCard = coach.phone
-    ? phoneState === 'done'
-      ? html`<p class="muted">Texts about your sessions will go to ${coach.phone}.</p>`
-      : (await hasActiveConsent(db, coach.phone))
-        ? raw('')
-        : coach.texts_consent_prompt_dismissed_at
+    ? (await isOptedOut(db, coach.phone))
+      ? renderTextsStoppedCard()
+      : phoneState === 'done'
+        ? html`<p class="muted">Texts about your sessions will go to ${coach.phone}.</p>`
+        : (await hasActiveConsent(db, coach.phone))
           ? raw('')
-          : renderTextsOnCard(phoneState)
+          : coach.texts_consent_prompt_dismissed_at
+            ? raw('')
+            : renderTextsOnCard(phoneState)
     : renderAddPhoneCard(
         typeof req.query.phone === 'string' ? req.query.phone : '',
         typeof req.query.to === 'string' ? req.query.to : '',
@@ -2305,17 +2520,19 @@ coachRouter.get('/app/schedule', requireAuth, async (req, res) => {
       'Schedule',
       html`<div class="screen-main">
           ${coachAppHeader(coach, 'schedule')}
-          <h1>${weekLabel}</h1>
           ${paymentsBanner}
+          <h1>${weekLabel}</h1>
           ${req.query.published === '1' ? await ownPlacesNote(db, coachId) : raw('')}
           ${askCard}
           ${cascadeCards}
           ${req.query.linked === '1' ? html`<p class="muted">That contact was added to your account. You can sign in with either one.</p>` : raw('')}
           ${assistant.reply
             ? html`<div class="card ask-reply">
+                ${assistant.livePendingId ? html`<p><strong>Proposed change</strong></p>` : raw('')}
                 <p>${assistant.reply.body}</p>
                 ${assistant.livePendingId
-                  ? html`<form class="btn-row" method="post" action="/app/schedule/confirm">
+                  ? html`<p class="muted">Nothing changes until you choose.</p>
+                      <form class="btn-row" method="post" action="/app/schedule/confirm">
                       <input type="hidden" name="id" value="${assistant.livePendingId}" />
                       <button type="submit" name="answer" value="yes">Yes</button>
                       <button type="submit" name="answer" value="no" class="ghost">No</button>
@@ -2330,8 +2547,8 @@ coachRouter.get('/app/schedule', requireAuth, async (req, res) => {
           ${weekOffset === 0
             ? html`<p><a class="action ghost" href="/app/schedule?week=1">Show next week</a></p>`
             : html`<p><a class="action ghost" href="/app/schedule">Back to this week</a></p>`}
-          ${calendar}
           ${live}
+          ${calendar}
           ${renderPublicPageEditCard(coach)}
           ${phoneCard}
           ${emailCard}
@@ -2411,6 +2628,14 @@ function phoneNotice(state: string): string | null {
 /** For a coach who signed in with a mobile but left the box unchecked: the
  * same box, to turn on texts when a session fills. Until then those go by
  * email when there is one, and always wait on this screen. */
+/** A coach who texted STOP (or cancel/end/quit): the box cannot turn
+ * texts back on while the carrier still blocks them. */
+function renderTextsStoppedCard() {
+  return html`<div class="card">
+    <p class="muted">${optedOutNotice('to get texts about your sessions')}</p>
+  </div>`;
+}
+
 function renderTextsOnCard(state: string) {
   const notice = state === 'consent' ? PHONE_NOTICES.consent : null;
   return html`<div class="card">
@@ -2476,7 +2701,7 @@ function renderConfirmEmailCard(coach: CoachRow, state: string) {
   const notice = Object.hasOwn(EMAIL_NOTICES, state) ? EMAIL_NOTICES[state] : null;
   if (state === 'sent' || state === 'wrong' || state === 'slow') {
     return html`<div class="card">
-      <h2>Also sign in with your email.</h2>
+      <h2 class="schedule-card-title">Also sign in with your email</h2>
       <p>We emailed a code to ${coach.email}.</p>
       <form method="post" action="/app/email/verify">
         <label for="email-code">Code</label>
@@ -2487,11 +2712,13 @@ function renderConfirmEmailCard(coach: CoachRow, state: string) {
     </div>`;
   }
   return html`<div class="card">
-    <h2>Also sign in with your email.</h2>
-    <p class="muted">Confirm ${coach.email} with a code to use it as a second way in.</p>
-    <form method="post" action="/app/email">
-      <button type="submit" class="ghost">Email me a code</button>
-    </form>
+    <h2 class="schedule-card-title">Also sign in with your email</h2>
+    <div class="email-signin-row">
+      <p class="muted">Confirm ${coach.email} with a code to use it as a second way in.</p>
+      <form method="post" action="/app/email">
+        <button type="submit" class="ghost">Email me a code</button>
+      </form>
+    </div>
     ${notice ? html`<p class="error">${notice}</p>` : raw('')}
   </div>`;
 }
@@ -2588,6 +2815,10 @@ coachRouter.post('/app/phone/consent', requireAuth, async (req, res) => {
   }
   if (!smsConsentChecked(req.body)) {
     res.redirect(303, '/app/schedule?phone=consent');
+    return;
+  }
+  if (await isOptedOut(db, coach.phone)) {
+    res.redirect(303, '/app/schedule?phone=stopped');
     return;
   }
   // The coach's own number, proved when it was added to the account.
@@ -2772,6 +3003,7 @@ coachRouter.get('/app/sessions/:id', requireAuth, async (req, res) => {
     Number.isInteger(confirmId) && confirmId > 0 && bookings.rows.some((b) => b.id === confirmId)
       ? await checkRefund(db, coachId, { bookingId: confirmId })
       : null;
+  const confirmFeeLowered = await refundFeeLowered(db, confirm);
   const notice = refundNotice(req.query.notice);
 
   res.status(200).send(
@@ -2785,6 +3017,7 @@ coachRouter.get('/app/sessions/:id', requireAuth, async (req, res) => {
           ? renderRefundConfirm(confirm, {
               action: `/app/sessions/${sessionId}/bookings/${confirmId}/refund`,
               keepHref: `/app/sessions/${sessionId}`,
+              feeLowered: confirmFeeLowered,
             })
           : raw('')}
         ${reach ? renderCancelReach(reach) : raw('')}
@@ -2980,6 +3213,13 @@ function creditPurchaseLink(block: Extract<RefundBlock, { kind: 'paid_with_credi
     : html`<a class="action ghost" href="${PAYMENTS_SCREEN}?refund=b${block.purchaseBookingId}#refund">See the payment the credit came from</a>`;
 }
 
+/** Whether the payment a refund confirmation is about was charged less than
+ * the standard fee. A payment that cannot be refunded here shows no fee
+ * sentence, so nothing is read for it. */
+async function refundFeeLowered(db: DbClient, check: Refundability | null): Promise<boolean> {
+  return check !== null && check.ok && (await paymentFeeWasReduced(db, check.plan.paymentRef));
+}
+
 const PLAN_KIND: Record<string, string> = {
   'drop-in': 'drop-in',
   package: 'package',
@@ -2989,7 +3229,12 @@ const PLAN_KIND: Record<string, string> = {
 
 /** The step before a refund is sent (screens 3 and 7): what it refunds and
  * what else it changes, or why this payment cannot be refunded here. */
-function renderRefundConfirm(check: Refundability, opts: { action: string; keepHref: string; hidden?: Record<string, string> }) {
+function renderRefundConfirm(
+  check: Refundability,
+  /** `feeLowered`: Coachatron took less than its standard fee from this
+   * payment (SPEC.md §9.6), so the confirmation does not name the rate. */
+  opts: { action: string; keepHref: string; hidden?: Record<string, string>; feeLowered?: boolean },
+) {
   if (!check.ok) {
     return html`<div class="card" id="refund">
       <p><strong>Refund</strong></p>
@@ -3023,7 +3268,8 @@ function renderRefundConfirm(check: Refundability, opts: { action: string; keepH
     effects.push(`The ${plan.creditsWithdrawn} unused session ${plan.creditsWithdrawn === 1 ? 'credit' : 'credits'} it bought ${plan.creditsWithdrawn === 1 ? 'is' : 'are'} withdrawn.`);
   }
   if (plan.kind === 'kept-payment') effects.push('This payment booked nothing, so nothing else changes.');
-  effects.push(`The whole ${amount} goes back to the card it came from. Coachatron's ${APP_FEE_BPS / 100}% fee is returned with it; Stripe keeps its card processing fee.`);
+  const feeReturned = opts.feeLowered ? "Coachatron's fee on this payment is returned with it" : `Coachatron's ${platformFeePercent()} fee is returned with it`;
+  effects.push(`The whole ${amount} goes back to the card it came from. ${feeReturned}; Stripe keeps its card processing fee.`);
   effects.push(
     plan.reachable
       ? 'The client is told by text if they chose texts, and by email if they gave one.'
@@ -3358,8 +3604,21 @@ const RETURN_NOTICES: Record<string, string> = {
 
 const PAYMENTS_CONNECT_PATH = '/app/money/payments';
 
+/** While a monthly cap is set (SPEC.md §9.3): what counts toward it so far
+ * this month, or that it is reached. */
+function renderFeeCapLine(standing: { capCents: number; countedCents: number } | null): SafeHtml {
+  if (!standing) return raw('');
+  const cap = formatCoachDollars(standing.capCents);
+  if (standing.countedCents >= standing.capCents) {
+    return html`
+          <p class="muted fee-cap-line">You reached ${cap} this month. Coachatron takes 1 cent a payment until next month. If we ever take more, the difference comes off your next fees.</p>`;
+  }
+  return html`
+          <p class="muted fee-cap-line">Coachatron's fee this month: ${formatCoachDollars(standing.countedCents)}. It never goes over ${cap}.</p>`;
+}
+
 function netAfterPlatformFee(grossCents: number): number {
-  return Math.round((grossCents * (10000 - APP_FEE_BPS)) / 10000);
+  return Math.round((grossCents * (10000 - platformFeeBps())) / 10000);
 }
 
 function sessionCreditsLabel(count: number): string {
@@ -3368,7 +3627,7 @@ function sessionCreditsLabel(count: number): string {
 
 function renderPaymentsPageTopBanner(state: PaymentsState, notice: string | null, error: string | null) {
   if (state.kind !== 'start' && state.kind !== 'finish') return raw('');
-  const feePercent = `${APP_FEE_BPS / 100}%`;
+  const feePercent = platformFeePercent();
   if (state.kind === 'finish') {
     return html`<div class="payments-banner" role="status">
         <p><strong>Clients can't book yet</strong></p>
@@ -3382,7 +3641,7 @@ function renderPaymentsPageTopBanner(state: PaymentsState, notice: string | null
   }
   return html`<div class="payments-banner" role="status">
       <p><strong>Clients can't book yet</strong></p>
-      <p class="payments-banner-lead">Connect a payment account so clients can pay you when they book. Coachatron keeps ${feePercent} of each payment.</p>
+      <p class="payments-banner-lead">Connect a payment account so clients can pay you when they book. Coachatron keeps ${feePercent} of each payment${platformFeeCapWords()}.</p>
       ${notice ? html`<p>${notice}</p>` : raw('')}
       <form method="post" action="${PAYMENTS_CONNECT_PATH}">
         <label><input type="checkbox" name="agree" value="1" /> I accept the Coachatron marketplace terms (${SELLER_AGREEMENT_VERSION}).</label>
@@ -3506,11 +3765,19 @@ function parseRefundTarget(value: unknown): RefundTarget | null {
 async function renderPaymentsPage(
   res: Response,
   coach: CoachRow,
-  opts: { status?: number; notice?: string | null; error?: string | null; refund?: RefundTarget | null } = {},
+  /** `invite`: the page's ?invite= value, the state of the invite block. */
+  opts: { status?: number; notice?: string | null; error?: string | null; refund?: RefundTarget | null; invite?: unknown } = {},
 ) {
   const db = getDb();
   const summary = await summarizeMoney(db, coach.id, new Date());
   const payments = await loadPaymentsState(db, coach);
+  // After the line above, which saves what the relay says now about whether
+  // clients can pay this coach: the block reads that saved answer. Nothing,
+  // and no query, while invite links are off.
+  const invite = await inviteBlock(db, coach.id, opts.invite);
+  // For a coach who joined with a link before an invite could lower a fee:
+  // the card that asks them. Nothing, and no query, for everyone else.
+  const inviteAsk = await inviteNoticeCard(db, coach.id);
   const attention = await listPaymentAttention(db, coach.id);
   const refundList = await listRefunds(db, coach.id);
   const disputes = await listDisputes(db, coach.id);
@@ -3524,10 +3791,13 @@ async function renderPaymentsPage(
   const attentionRefs = new Set(attention.flatMap((a) => (a.payment_ref ? [a.payment_ref] : [])));
   const needing = refundList.filter((r) => needsAttention(r) && !attentionRefs.has(r.payment_ref));
   const confirm = opts.refund ? await checkRefund(db, coach.id, opts.refund) : null;
+  const confirmFeeLowered = await refundFeeLowered(db, confirm);
   const confirmTarget = opts.refund ? ('bookingId' in opts.refund ? `b${opts.refund.bookingId}` : `a${opts.refund.attentionId}`) : '';
 
   const formatDollars = (cents: number) => `$${(cents / 100).toFixed(2)}`;
-  const receiveCents = netAfterPlatformFee(summary.collectedThisWeekCents);
+  // What came off Coachatron's fee this week reached the coach as well.
+  const feeOffCents = summary.feeReducedThisWeekCents;
+  const receiveCents = netAfterPlatformFee(summary.collectedThisWeekCents) + feeOffCents;
   const now = new Date();
   const nextWeekNetCents = netAfterPlatformFee(summary.nextWeekCents);
   const nextWeekDates = formatCoachWeekHeading(now, coach.tz, 1);
@@ -3535,24 +3805,26 @@ async function renderPaymentsPage(
   const weekDates = formatWeekRangeLabel(weekFrom, weekTo, coach.tz);
   const notice = opts.notice ?? null;
   const error = opts.error ?? null;
+  const capLine = renderFeeCapLine(await monthCapStanding(db, coach.id, now));
 
   res.status(opts.status ?? 200).send(
     page(
       'Payments',
       html`${coachAppHeader(coach, 'payments')}
         <h1>Payments</h1>
-        ${confirm ? renderRefundConfirm(confirm, { action: '/app/payments/refund', keepHref: PAYMENTS_SCREEN, hidden: { target: confirmTarget } }) : raw('')}
-        ${renderPaymentsPageTopBanner(payments, notice, error)}
+        ${confirm ? renderRefundConfirm(confirm, { action: '/app/payments/refund', keepHref: PAYMENTS_SCREEN, hidden: { target: confirmTarget }, feeLowered: confirmFeeLowered }) : raw('')}
+        ${renderPaymentsPageTopBanner(payments, notice, error)}${inviteAsk}
         <h2>This week <span class="muted">· ${weekDates}</span></h2>
         <div class="card">
           <p class="muted money-card-hero-label">You receive, after fees</p>
-          <p class="money-figure">${formatDollars(receiveCents)}</p>
+          <p class="money-figure">${formatDollars(receiveCents)}</p>${feeOffCents > 0 ? html`
+          <p class="muted">Includes ${formatDollars(feeOffCents)} off Coachatron's fee.</p>` : raw('')}
           <div class="meta"><span>Paid by clients</span><span>${formatDollars(summary.collectedThisWeekCents)}</span></div>
           <div class="meta"><span>Sessions booked</span><span>${summary.bookedThisWeekCount} · ${formatDollars(summary.bookedThisWeekCents)}</span></div>
           ${summary.refundedThisWeekCount > 0
             ? html`<p class="muted">Refunded: ${formatDollars(summary.refundedThisWeekCents)} (${summary.refundedThisWeekCount} ${summary.refundedThisWeekCount === 1 ? 'payment' : 'payments'}). Refunded bookings are not counted above.</p>`
             : raw('')}
-          <p class="muted">${PLATFORM_FEE_DISCLOSURE}</p>
+          <p class="muted">${feeOffCents > 0 ? platformFeeDisclosureLowered() : platformFeeDisclosure()}</p>${capLine}
         </div>
         <h2>Session credits held by clients</h2>
         <div class="card">
@@ -3571,7 +3843,8 @@ async function renderPaymentsPage(
         ${renderPaymentsStatusCompact(payments, notice, error)}
         ${renderRecentPayments(recent, refunds, checks)}
         ${renderRefunds(refundList.filter((r) => !needsAttention(r)))}
-        ${renderDownloadBlock(coach.tz)}`,
+        ${renderDownloadBlock(coach.tz)}
+        ${invite}`,
     ),
   );
 }
@@ -3586,11 +3859,16 @@ async function sendPaymentsPage(req: Request, res: Response): Promise<void> {
   await renderPaymentsPage(res, coach, {
     notice: Object.hasOwn(RETURN_NOTICES, returned) ? RETURN_NOTICES[returned] : refundNotice(req.query.notice),
     refund: parseRefundTarget(req.query.refund),
+    invite: req.query.invite,
   });
 }
 
 // The payments and bookings downloads behind the Payments screen's Download block.
 coachRouter.use(moneyDownloadRouter(requireAuth));
+
+// The Payments screen's "Invite a coach to Coachatron" block: its form, and
+// the link a coach sends, which goes on to sign-in (src/routes/coachInvite.ts).
+coachRouter.use(coachInviteRoutes(requireAuth));
 
 coachRouter.get('/app/payments', requireAuth, sendPaymentsPage);
 

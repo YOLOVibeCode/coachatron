@@ -39,7 +39,7 @@ const from = (address: string) => ({ 'x-forwarded-for': address });
 /** The link the Schedule screen shows, or null when it shows none. */
 async function linkOnSchedule(base: string, cookie: string, query = ''): Promise<string | null> {
   const page = await getPage(base, `/app/schedule${query}`, cookie);
-  const match = /<input id="calendar-link" type="text" readonly value="https:\/\/coachatron\.com\/cal\/([^"]+)\.ics"/.exec(page);
+  const match = /<input id="calendar-link"[^>]*value="https:\/\/coachatron\.com\/cal\/([^"]+)\.ics"/.exec(page);
   return match ? match[1] : null;
 }
 
@@ -99,21 +99,19 @@ test('Schedule offers the calendar link, and first use makes one and shows how t
     const cookie = await coachCookie(db, seed.coach.id);
     await withServer(async (base) => {
       const before = await getPage(base, '/app/schedule', cookie);
-      assert.match(before, /<h2 id="calendar">Add to your calendar<\/h2>/);
-      assert.match(before, /<button type="submit" name="action" value="on" class="ghost">Get your calendar link<\/button>/);
+      assert.match(before, /id="calendar"[\s\S]*<h2 class="schedule-card-title">Add to your calendar<\/h2>/);
+      assert.match(before, /<button type="submit" name="action" value="on" class="ghost"[^>]*>Get your calendar link<\/button>/);
       assert.doesNotMatch(before, /webcal:/, 'no link until the coach asks for one');
       assert.equal(await getCalendarToken(db, seed.coach.id), null);
 
       const token = await turnOnFromSchedule(base, cookie);
       assert.equal(await getCalendarToken(db, seed.coach.id), token);
       const page = await getPage(base, '/app/schedule', cookie);
-      assert.ok(page.includes(`<a class="action ghost" href="webcal://coachatron.com/cal/${token}.ics">Add to calendar</a>`), 'a webcal link to tap');
-      assert.ok(page.includes(`value="https://coachatron.com/cal/${token}.ics"`), 'the https link to copy');
-      assert.match(page, /<label for="calendar-link">Or copy the link<\/label>/);
-      assert.match(page, /<p class="muted">Apple \(iPhone, iPad or Mac\): [^<]+<\/p>/, 'one line for Apple');
-      assert.match(page, /<p class="muted">Google: [^<]+<\/p>/, 'one line for Google');
-      assert.match(page, /<a class="action ghost" href="\/app\/schedule\?calendar=new#calendar">Get a new link<\/a>/);
-      assert.match(page, /<a class="action ghost" href="\/app\/schedule\?calendar=off#calendar">Turn off<\/a>/);
+      assert.ok(page.includes(`<a class="action ghost" href="webcal://coachatron.com/cal/${token}.ics">Apple</a>`), 'Apple webcal link');
+      assert.match(page, /calendar\.google\.com\/calendar\/r\?cid=/);
+      assert.match(page, /outlook\.live\.com\/calendar/);
+      assert.ok(page.includes(`id="calendar-link"`), 'feed URL kept for copy');
+      assert.match(page, /Make a new link/);
 
       // Sending the form again keeps the link a calendar may already use.
       assert.equal(await turnOnFromSchedule(base, cookie), token);

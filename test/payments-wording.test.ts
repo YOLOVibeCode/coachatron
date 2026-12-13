@@ -47,7 +47,7 @@ test('Schedule and Money name each payments step with the same words', async () 
       assert.match(schedule, /Clients can(&#39;|')t book yet/);
       assert.match(schedule, /<a class="action" href="\/app\/payments">Connect payments<\/a>/);
       assert.match(schedule, /<button type="button" class="ghost" disabled>Copy link<\/button>/);
-      assert.match(schedule, /<span class="action ghost" aria-disabled="true">Share your link<\/span>/);
+      assert.match(schedule, /<span class="action ghost" aria-disabled="true">Share<\/span>/);
       const sessionAt = schedule.indexOf(`/app/sessions/${seed.sessionId}`);
       const pageLinkAt = schedule.indexOf('id="page-link"');
       assert.ok(sessionAt >= 0 && pageLinkAt > sessionAt, 'sessions appear before the page link');
@@ -82,7 +82,7 @@ test('Schedule and Money name each payments step with the same words', async () 
       // The same account outside production takes payments: Share is the main action.
       const open = await screen('/app/schedule');
       assert.doesNotMatch(open, /Connect payments|Finish connecting payments|See payments/);
-      assert.match(open, /<a class="action" href="sms:/);
+      assert.match(open, /<a class="action ghost" href="sms:/);
     });
   });
 });

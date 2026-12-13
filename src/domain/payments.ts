@@ -292,7 +292,10 @@ export async function sendReadyTextIfDue(db: DbClient, coach: CoachRow, now: Dat
     [coach.id, now.toISOString()],
   );
   if (claimed.rows.length === 0) return false;
-  return textCoach(db, coach, readyText(coach.handle), READY_TEMPLATE, now);
+  const sent = await textCoach(db, coach, readyText(coach.handle), READY_TEMPLATE, now);
+  // Not sent (a ceiling, or the relay): the next tick tries again.
+  if (!sent) await db.query('update coach_payments set ready_texted_at = null where coach_id = $1', [coach.id]);
+  return sent;
 }
 
 // ---- Publishing ----
@@ -386,8 +389,8 @@ export async function sendDueReadyTexts(db: DbClient, now: Date): Promise<number
  * again about a day and about three days after publishing: two at most,
  * never in quiet hours, a day apart, and none once charges work. */
 export async function sendPaymentReminders(db: DbClient, now: Date): Promise<number> {
-  const due = await db.query<{ coach_id: number; reminders_sent: number }>(
-    `select coach_id, reminders_sent from coach_payments
+  const due = await db.query<{ coach_id: number; reminders_sent: number; last_reminder_at: string | null }>(
+    `select coach_id, reminders_sent, last_reminder_at from coach_payments
      where published_at is not null and charges_enabled = false and reminders_sent < $1
        and published_at <= case when reminders_sent = 0 then $2::timestamptz else $3::timestamptz end
        and (last_reminder_at is null or last_reminder_at <= $4)
@@ -399,20 +402,29 @@ export async function sendPaymentReminders(db: DbClient, now: Date): Promise<num
       new Date(now.getTime() - REMINDER_GAP_MS).toISOString(),
     ],
   );
-  const sentBefore = new Map(due.rows.map((r) => [r.coach_id, r.reminders_sent]));
+  const prior = new Map(due.rows.map((r) => [r.coach_id, { sent: r.reminders_sent, last: r.last_reminder_at }]));
   let sent = 0;
-  await eachCoach(db, [...sentBefore.keys()], async (coach) => {
+  await eachCoach(db, [...prior.keys()], async (coach) => {
     if (inQuietHours(now, coach.tz) || !(await canTextCoach(db, coach))) return;
     // Ask once more right before: a coach who just finished gets no reminder.
     if ((await refreshPaymentsStatus(db, coach, now)) !== false) return;
+    const before = prior.get(coach.id);
+    if (!before) return;
     const claimed = await db.query(
       `update coach_payments set reminders_sent = reminders_sent + 1, last_reminder_at = $3
        where coach_id = $1 and reminders_sent = $2 returning coach_id`,
-      [coach.id, sentBefore.get(coach.id), now.toISOString()],
+      [coach.id, before.sent, now.toISOString()],
     );
     if (claimed.rows.length === 0) return;
     const url = paymentsLinkUrl(await createPaymentsLink(db, coach.id, now));
     if (await textCoach(db, coach, reminderText(url), REMINDER_TEMPLATE, now)) sent += 1;
+    else {
+      await db.query(
+        `update coach_payments set reminders_sent = $2, last_reminder_at = $3
+         where coach_id = $1 and reminders_sent = $2 + 1`,
+        [coach.id, before.sent, before.last],
+      );
+    }
   });
   return sent;
 }

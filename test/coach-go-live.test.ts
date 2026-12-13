@@ -312,11 +312,12 @@ test('the page link stays on Schedule in a box made to copy, not on Payments', a
       const money = await (await fetch(`${base}/app/payments`, { headers: { cookie } })).text();
       assert.doesNotMatch(money, /id="page-link"/);
       const schedule = await (await fetch(`${base}/app/schedule`, { headers: { cookie } })).text();
-      assert.match(schedule, new RegExp(`<input id="page-link" type="text" readonly value="${link}"`), '/app/schedule');
+      assert.match(schedule, new RegExp(`<input id="page-link"[^>]*value="${link.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"`));
       assert.match(schedule, /<h1>This week<\/h1>/);
       assert.match(schedule, /payments-banner/);
       assert.match(schedule, /Clients can(&#39;|')t book yet/);
-      assert.match(schedule, /Clients can't book until payments are set up\./);
+      assert.match(schedule, /Finish connecting payments to open your booking page/);
+      assert.doesNotMatch(schedule, /Clients can't book until payments are set up\./);
       assert.doesNotMatch(schedule, /<a class="action" href="sms:\?&amp;body=Book%20with%20me/);
       assert.match(schedule, /<a class="action" href="\/app\/payments">Connect payments<\/a>/);
       assert.match(schedule, /<button type="button" class="ghost" disabled>Copy link<\/button>/);
