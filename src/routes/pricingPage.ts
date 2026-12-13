@@ -71,18 +71,23 @@ function wantsDuplicateConfirm(body: Record<string, unknown>): boolean {
 }
 
 const PRICING_PER_SESSION_SCRIPT = raw(`<script>(function(){
+  function formatDollars(d){
+    if(!isFinite(d))return '';
+  var s=d.toFixed(2);
+  return s.endsWith('.00')?'$'+Math.round(d):'$'+s;
+  }
   function bindForm(form){
     if(!form||form.dataset.perSessionBound)return;
     form.dataset.perSessionBound='1';
     var credits=form.querySelector('[name="credits"],[name="credits_per_month"]');
     var price=form.querySelector('[name="price_dollars"]');
-    var out=form.querySelector('.pricing-per-session');
+    var out=form.querySelector('.pricing-pack-description');
     if(!credits||!price||!out)return;
     function update(){
       var n=parseFloat(credits.value),d=parseFloat(price.value);
       if(!n||!d||n<1){out.textContent='';return;}
-      var per=(d/n).toFixed(2);
-      out.textContent=n+' sessions for $'+d.toFixed(2)+' is $'+per+' per session';
+      var sw=n===1?'session':'sessions';
+      out.textContent='One payment of '+formatDollars(d)+' covers '+n+' '+sw+'.';
     }
     credits.addEventListener('input',update);
     price.addEventListener('input',update);
@@ -90,6 +95,11 @@ const PRICING_PER_SESSION_SCRIPT = raw(`<script>(function(){
   }
   document.querySelectorAll('form.pricing-offer-form').forEach(bindForm);
 })();</script>`);
+
+function packPaymentDescription(credits: number, priceCents: number): string {
+  const sessionWord = credits === 1 ? 'session' : 'sessions';
+  return `One payment of ${formatCoachDollars(priceCents)} covers ${credits} ${sessionWord}.`;
+}
 
 function bodyField(body: unknown, key: string): string {
   if (body === null || typeof body !== 'object') return '';
@@ -253,7 +263,7 @@ function renderPackageForm(
     <label for="${idPrefix}price_dollars">Price (in dollars, charged once)</label>
     <input id="${idPrefix}price_dollars" name="price_dollars" type="number" inputmode="decimal" min="${(LIMITS.priceCents.min / 100).toFixed(2)}" max="${LIMITS.priceCents.max / 100}" step="0.01" required placeholder="e.g. 150" value="${values?.priceDollars ?? ''}" />
     ${fieldErr(errors, 'price_dollars')}
-    <p class="muted pricing-per-session" aria-live="polite"></p>
+    <p class="muted pricing-pack-description" aria-live="polite"></p>
     <label for="${idPrefix}expires_days">Credits expire</label>
     <select id="${idPrefix}expires_days" name="expires_days">
       ${PACKAGE_EXPIRY_PRESETS.map(
@@ -308,7 +318,7 @@ function renderPlanForm(
     <label for="${idPrefix}price_dollars">Price (in dollars, charged once)</label>
     <input id="${idPrefix}price_dollars" name="price_dollars" type="number" inputmode="decimal" min="${(LIMITS.priceCents.min / 100).toFixed(2)}" max="${LIMITS.priceCents.max / 100}" step="0.01" required placeholder="e.g. 120" value="${values?.priceDollars ?? ''}" />
     ${fieldErr(errors, 'price_dollars')}
-    <p class="muted pricing-per-session" aria-live="polite"></p>
+    <p class="muted pricing-pack-description" aria-live="polite"></p>
     ${fieldErr(errors, '_form')}
     <div class="btn-row">
       <button type="submit">${submitLabel}</button>
@@ -317,19 +327,12 @@ function renderPlanForm(
   </form>`;
 }
 
-function coachPackPriceNote(
-  credits: number,
-  priceCents: number,
-  dropInCents: number | null,
-): SafeHtml {
+function coachPackSavePill(credits: number, priceCents: number, dropInCents: number | null): SafeHtml {
   if (dropInCents === null) return raw('');
   const per = perSessionCents(priceCents, credits);
   const savings = packSavingsCents(per, dropInCents);
   if (savings !== null && savings > 0) {
     return html`<span class="coach-pack-save">Save ${formatCoachDollars(savings)}</span>`;
-  }
-  if (per > dropInCents) {
-    return html`<p class="muted">This costs more per session than booking one at a time.</p>`;
   }
   return raw('');
 }
@@ -360,8 +363,9 @@ function renderPackCard(
       <strong>${p.name}</strong>
       <div class="meta"><span>${sessions} · ${formatCoachDollars(p.price_cents)}</span></div>
       <div class="meta"><span>${per} per session</span></div>
+      <p class="muted">${packPaymentDescription(p.credits, p.price_cents)}</p>
       <span class="coach-pack-pill">${packageExpiryLabel(p.expires_days)}</span>
-      ${coachPackPriceNote(p.credits, p.price_cents, dropInCents)}
+      ${coachPackSavePill(p.credits, p.price_cents, dropInCents)}
       <div class="btn-row type-card-actions">
         <details class="pricing-edit"${editing ? raw(' open') : raw('')}>
           <summary class="action ghost">Edit</summary>
@@ -408,8 +412,9 @@ function renderPackCard(
     <strong>${p.name}</strong>
     <div class="meta"><span>${sessions} · ${formatCoachDollars(p.price_cents)}</span></div>
     <div class="meta"><span>${per} per session</span></div>
+    <p class="muted">${packPaymentDescription(p.credits_per_month, p.price_cents)}</p>
     <span class="coach-pack-pill">Credits never expire</span>
-    ${coachPackPriceNote(p.credits_per_month, p.price_cents, dropInCents)}
+    ${coachPackSavePill(p.credits_per_month, p.price_cents, dropInCents)}
     <div class="btn-row type-card-actions">
       <details class="pricing-edit"${editing ? raw(' open') : raw('')}>
         <summary class="action ghost">Edit</summary>

@@ -95,6 +95,8 @@ test('the pricing page lists session packs with edit and delete chrome', async (
       assert.match(html, /\$150/);
       assert.match(html, /\$15 per session/);
       assert.doesNotMatch(html, /\$15\.00 per session/);
+      assert.match(html, /One payment of \$150 covers 10 sessions\./);
+      assert.doesNotMatch(html, /This costs more per session than booking one at a time/);
       assert.match(html, /Credits expire after 60 days/);
       assert.match(html, /coach-pack-pill/);
       assert.match(html, />Edit</);
@@ -106,7 +108,7 @@ test('the pricing page lists session packs with edit and delete chrome', async (
       assert.match(html, /\+ New pack/);
       assert.match(html, /inputmode="numeric"/);
       assert.match(html, /inputmode="decimal"/);
-      assert.match(html, /pricing-per-session/);
+      assert.match(html, /pricing-pack-description/);
       assert.match(html, /action ghost" href="\/app\/pricing">Cancel/);
     });
   });
@@ -126,7 +128,7 @@ test('pack card shows save when cheaper per session than drop-in', async () => {
   });
 });
 
-test('pack card warns when more expensive per session than drop-in', async () => {
+test('expensive pack card shows payment description without a cost comparison note', async () => {
   await withRelay(async () => {
     const db = await freshDb();
     const seed = await seedCoachWithSession(db, { priceCents: 1000 });
@@ -134,7 +136,9 @@ test('pack card warns when more expensive per session than drop-in', async () =>
     const cookie = `cx_session=${await createCoachSession(db, seed.coach.id)}`;
     await withServer(async (base) => {
       const html = await (await fetch(`${base}/app/pricing`, { headers: { cookie } })).text();
-      assert.match(html, /This costs more per session than booking one at a time/);
+      assert.match(html, /One payment of \$120 covers 4 sessions\./);
+      assert.doesNotMatch(html, /This costs more per session than booking one at a time/);
+      assert.doesNotMatch(html, /<span class="coach-pack-save">/);
     });
   });
 });
