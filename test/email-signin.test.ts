@@ -266,23 +266,23 @@ test('a coach who joined by email adds a mobile with a text code', async () => {
     await createCoach(db, { phone: '+15550004444', email: '', name: 'Taken', tz: 'America/Chicago' });
     await withServer(async (base) => {
       const cookie = `cx_session=${await createCoachSession(db, coach.id)}`;
-      const schedule = await (await fetch(`${base}/app/schedule`, { headers: { cookie } })).text();
-      assert.match(schedule, /Your mobile \(US or Canada\)/);
-      assert.match(schedule, /name="sms_consent"/);
+      const account = await (await fetch(`${base}/app/account`, { headers: { cookie } })).text();
+      assert.match(account, /Your mobile \(US or Canada\)/);
+      assert.match(account, /name="sms_consent"/);
 
-      assert.equal((await post(base, '/app/phone', { phone: '+44 7700 900123', sms_consent: '1' }, cookie)).headers.get('location'), '/app/schedule?phone=bad');
+      assert.equal((await post(base, '/app/phone', { phone: '+44 7700 900123', sms_consent: '1' }, cookie)).headers.get('location'), '/app/account?phone=bad');
 
       const sent = await post(base, '/app/phone', { phone: '(555) 000-3333', sms_consent: '1' }, cookie);
-      assert.equal(sent.headers.get('location'), '/app/schedule?phone=sent&to=%2B15550003333');
+      assert.equal(sent.headers.get('location'), '/app/account?phone=sent&to=%2B15550003333');
       const code = /is (\d{6})/.exec(relay.sms.at(-1)!.body)![1];
       const wrong = await post(base, '/app/phone/verify', { phone: '+15550003333', code: '000000' }, cookie);
-      assert.equal(wrong.headers.get('location'), '/app/schedule?phone=wrong&to=%2B15550003333');
+      assert.equal(wrong.headers.get('location'), '/app/account?phone=wrong&to=%2B15550003333');
       const ok = await post(base, '/app/phone/verify', { phone: '+15550003333', code }, cookie);
-      assert.equal(ok.headers.get('location'), '/app/schedule?phone=done');
+      assert.equal(ok.headers.get('location'), '/app/account?saved=1');
       assert.equal((await db.query<{ phone: string }>('select phone from coach where id = $1', [coach.id])).rows[0].phone, '+15550003333');
-      const done = await (await fetch(`${base}/app/schedule?phone=done`, { headers: { cookie } })).text();
-      assert.match(done, /Texts about your sessions will go to \+15550003333/);
-      assert.doesNotMatch(done, /Your mobile \(US or Canada\)/);
+      const done = await (await fetch(`${base}/app/account?saved=1`, { headers: { cookie } })).text();
+      assert.match(done, /<strong>Saved<\/strong>/);
+      assert.match(done, /\+1 555 000 3333/);
 
       // A number that belongs to another coach is refused.
       const second = await createCoach(db, { phone: null, email: 'sam@example.com', name: 'Sam', tz: 'America/Chicago' });
@@ -290,7 +290,7 @@ test('a coach who joined by email adds a mobile with a text code', async () => {
       await post(base, '/app/phone', { phone: '5550004444', sms_consent: '1' }, secondCookie);
       const takenCode = /is (\d{6})/.exec(relay.sms.at(-1)!.body)![1];
       const taken = await post(base, '/app/phone/verify', { phone: '+15550004444', code: takenCode }, secondCookie);
-      assert.equal(taken.headers.get('location'), '/app/schedule?phone=taken');
+      assert.equal(taken.headers.get('location'), '/app/account?phone=taken');
     });
   });
 });

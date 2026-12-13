@@ -12,8 +12,10 @@ import {
   emailTakenNotice,
   markEmailVerified,
   releaseUnprovedEmail,
+  replaceCoachEmailVerified,
   setCoachEmailVerified,
   setCoachPhone,
+  updateCoachProfile,
   type Contact,
   createOtp,
   checkOtp,
@@ -1427,33 +1429,6 @@ async function sendSessionTypesPage(
   res.status(status).send(await renderSessionTypesPage(db, coachId, coach, state));
 }
 
-function renderAccountPage(coach: CoachRow): string {
-  const emailLine = coach.email.trim()
-    ? html`<p><strong>Email:</strong> ${coach.email}${coach.email_verified ? raw('') : html` <span class="muted">(not confirmed)</span>`}</p>`
-    : html`<p class="muted">No email on this account.</p>`;
-  const phoneLine = coach.phone
-    ? html`<p><strong>Mobile:</strong> ${coach.phone}</p>`
-    : html`<p class="muted">No mobile on this account yet.</p>`;
-  return page(
-    'Account',
-    html`${coachAppHeader(coach, 'schedule')}
-      <h1>Account</h1>
-      <div class="card">
-        <p><strong>Name:</strong> ${coach.name}</p>
-        ${emailLine}
-        ${phoneLine}
-        <p><strong>Time zone:</strong> ${coach.tz}</p>
-      </div>
-      <p class="muted"><a href="/app/schedule">Manage sign-in contacts on Schedule</a></p>
-      <p><a class="action ghost" href="/app/schedule">Back to Schedule</a></p>`,
-  );
-}
-
-coachRouter.get('/app/account', requireAuth, (req, res) => {
-  const coach = res.locals.coach as CoachRow;
-  res.status(200).send(renderAccountPage(coach));
-});
-
 coachRouter.get('/app/session-types', requireAuth, async (_req, res) => {
   const coachId = res.locals.coachId as number;
   const createdRaw = typeof _req.query.created === 'string' ? rowId(_req.query.created) : null;
@@ -2255,19 +2230,12 @@ coachRouter.get('/app/schedule', requireAuth, async (req, res) => {
   const askCard = renderAskCard(await pendingAskForCoach(db, coachId));
   const cascadeCards = renderRunningCascades(await runningCascadesForCoach(db, coachId));
   const phoneState = typeof req.query.phone === 'string' ? req.query.phone : '';
-  const phoneCard = coach.phone
-    ? phoneState === 'done'
-      ? html`<p class="muted">Texts about your sessions will go to ${coach.phone}.</p>`
-      : (await hasActiveConsent(db, coach.phone))
-        ? raw('')
-        : coach.texts_consent_prompt_dismissed_at
-          ? raw('')
-          : renderTextsOnCard(phoneState)
-    : renderAddPhoneCard(
-        typeof req.query.phone === 'string' ? req.query.phone : '',
-        typeof req.query.to === 'string' ? req.query.to : '',
-      );
-  const emailCard = renderConfirmEmailCard(coach, typeof req.query.email === 'string' ? req.query.email : '');
+  const phoneCard =
+    coach.phone && phoneState !== 'done' && !(await hasActiveConsent(db, coach.phone)) && !coach.texts_consent_prompt_dismissed_at
+      ? renderTextsOnCard(phoneState)
+      : phoneState === 'done' && coach.phone
+        ? html`<p class="muted">Texts about your sessions will go to ${readableMobile(coach.phone)}.</p>`
+        : raw('');
   const now = new Date();
   const weekOffset = req.query.week === '1' ? 1 : 0;
   const weekLabel = weekOffset === 1 ? 'Next week' : 'This week';
@@ -2322,7 +2290,6 @@ coachRouter.get('/app/schedule', requireAuth, async (req, res) => {
           ${calendar}
           ${renderPublicPageEditCard(coach)}
           ${phoneCard}
-          ${emailCard}
         </div>
         ${renderScheduleEditPanel()}`,
     ),
@@ -2415,35 +2382,6 @@ function renderTextsOnCard(state: string) {
   </div>`;
 }
 
-/** For a coach who joined by email: add a mobile to get texts when a
- * session fills, and to run the week by text. Verified with a text code. */
-function renderAddPhoneCard(state: string, to: string) {
-  const notice = phoneNotice(state);
-  const parsed = to ? normalizePhone(to) : null;
-  if ((state === 'sent' || state === 'wrong' || state === 'slow') && parsed) {
-    return html`<div class="card">
-      <p>We texted a code to ${parsed}.</p>
-      <form method="post" action="/app/phone/verify">
-        <input type="hidden" name="phone" value="${parsed}" />
-        <label for="phone-code">Code</label>
-        <input id="phone-code" name="code" inputmode="numeric" autocomplete="one-time-code" required />
-        <button type="submit" class="ghost">Add this mobile</button>
-      </form>
-      ${notice ? html`<p class="error">${notice}</p>` : raw('')}
-    </div>`;
-  }
-  return html`<div class="card">
-    <p class="muted">Get a text when a session fills, and run your week by text.</p>
-    <form method="post" action="/app/phone">
-      <label for="add-phone">Your mobile (US or Canada)</label>
-      <input id="add-phone" name="phone" type="tel" autocomplete="tel" placeholder="(555) 555-0100" required />
-      ${smsConsentCheckbox()}
-      <button type="submit" class="ghost">Send code</button>
-    </form>
-    ${notice ? html`<p class="error">${notice}</p>` : raw('')}
-  </div>`;
-}
-
 const EMAIL_NOTICES: Record<string, string> = {
   wrong: 'That code did not match. Try again.',
   used: 'That code had too many wrong tries. Ask for a new one.',
@@ -2454,76 +2392,314 @@ const EMAIL_NOTICES: Record<string, string> = {
   failed: SEND_FAILED,
 };
 
-/** For a coach whose email was typed, not proved: a code by email makes
- * it a way to sign in. Until then only the mobile signs in. */
-function renderConfirmEmailCard(coach: CoachRow, state: string) {
-  if (state === 'done' && coach.email_verified) {
-    return html`<p class="muted"><strong>Email confirmed.</strong> You can sign in with ${coach.email} too.</p>`;
-  }
-  if (!coach.email || coach.email_verified) return raw('');
-  const notice = Object.hasOwn(EMAIL_NOTICES, state) ? EMAIL_NOTICES[state] : null;
-  if (state === 'sent' || state === 'wrong' || state === 'slow') {
-    return html`<div class="card">
-      <h2 class="schedule-card-title">Also sign in with your email</h2>
-      <p>We emailed a code to ${coach.email}.</p>
-      <form method="post" action="/app/email/verify">
-        <label for="email-code">Code</label>
-        <input id="email-code" name="code" inputmode="numeric" autocomplete="one-time-code" required />
-        <button type="submit" class="ghost">Confirm email</button>
+const ACCOUNT_SCREEN = '/app/account';
+
+function accountUrl(query: Record<string, string> = {}): string {
+  const params = new URLSearchParams(query);
+  const q = params.toString();
+  return q ? `${ACCOUNT_SCREEN}?${q}` : ACCOUNT_SCREEN;
+}
+
+function readableMobile(e164: string): string {
+  if (/^\+1\d{10}$/.test(e164)) return `+1 ${e164.slice(2, 5)} ${e164.slice(5, 8)} ${e164.slice(8)}`;
+  return displayPhone(e164);
+}
+
+type AccountViewState = {
+  saved?: boolean;
+  profileError?: string;
+  profileEdit?: boolean;
+  phone: string;
+  phoneTo: string;
+  email: string;
+  emailChange: string;
+  emailChangeTo: string;
+};
+
+function renderAccountSignInPhone(coach: CoachRow, state: string, to: string): SafeHtml {
+  const notice = phoneNotice(state);
+  const parsed = to ? normalizePhone(to) : null;
+  const changeLabel = coach.phone ? 'New mobile' : 'Your mobile';
+  if ((state === 'sent' || state === 'wrong' || state === 'slow') && parsed) {
+    return html`<div class="account-contact-block">
+      <p class="muted">We texted a code to ${readableMobile(parsed)}.</p>
+      <form method="post" action="/app/phone/verify">
+        <input type="hidden" name="phone" value="${parsed}" />
+        <label for="phone-code">Code</label>
+        <input id="phone-code" name="code" inputmode="numeric" autocomplete="one-time-code" required />
+        <button type="submit">Save mobile</button>
       </form>
       ${notice ? html`<p class="error">${notice}</p>` : raw('')}
     </div>`;
   }
-  return html`<div class="card">
-    <h2 class="schedule-card-title">Also sign in with your email</h2>
-    <div class="email-signin-row">
-      <p class="muted">Confirm ${coach.email} with a code to use it as a second way in.</p>
-      <form method="post" action="/app/email">
-        <button type="submit" class="ghost">Email me a code</button>
-      </form>
-    </div>
+  return html`<div class="account-contact-block">
+    <form method="post" action="/app/phone">
+      <label for="add-phone">${changeLabel} (US or Canada)</label>
+      <input id="add-phone" name="phone" type="tel" autocomplete="tel" placeholder="(555) 555-0100" required />
+      ${smsConsentCheckbox()}
+      <button type="submit" class="ghost">Send code</button>
+    </form>
     ${notice ? html`<p class="error">${notice}</p>` : raw('')}
   </div>`;
 }
+
+function renderAccountSignInEmail(coach: CoachRow, state: AccountViewState): SafeHtml {
+  const emailChangeTo = state.emailChangeTo ? normalizeEmail(state.emailChangeTo) : null;
+  if (state.emailChange === 'sent' || state.emailChange === 'wrong' || state.emailChange === 'slow') {
+    if (!emailChangeTo) return raw('');
+    const notice = Object.hasOwn(EMAIL_NOTICES, state.emailChange) ? EMAIL_NOTICES[state.emailChange] : null;
+    return html`<div class="account-contact-block">
+      <p class="muted">We emailed a code to ${emailChangeTo}.</p>
+      <form method="post" action="/app/account/email-change/verify">
+        <input type="hidden" name="email" value="${emailChangeTo}" />
+        <label for="email-change-code">Code</label>
+        <input id="email-change-code" name="code" inputmode="numeric" autocomplete="one-time-code" required />
+        <button type="submit">Save email</button>
+      </form>
+      ${notice ? html`<p class="error">${notice}</p>` : raw('')}
+    </div>`;
+  }
+  if (!coach.email_verified && coach.email) {
+    const notice = Object.hasOwn(EMAIL_NOTICES, state.email) ? EMAIL_NOTICES[state.email] : null;
+    if (state.email === 'sent' || state.email === 'wrong' || state.email === 'slow') {
+      return html`<div class="account-contact-block">
+        <p class="muted">We emailed a code to ${coach.email}.</p>
+        <form method="post" action="/app/email/verify">
+          <label for="email-code">Code</label>
+          <input id="email-code" name="code" inputmode="numeric" autocomplete="one-time-code" required />
+          <button type="submit">Confirm email</button>
+        </form>
+        ${notice ? html`<p class="error">${notice}</p>` : raw('')}
+      </div>`;
+    }
+    return html`<div class="account-contact-block">
+      <p class="muted">Confirm ${coach.email} with a code to use it to sign in.</p>
+      <form method="post" action="/app/email">
+        <button type="submit" class="ghost">Email me a code</button>
+      </form>
+      ${notice ? html`<p class="error">${notice}</p>` : raw('')}
+    </div>`;
+  }
+  const emailNotice =
+    state.emailChange === 'bad'
+      ? 'Enter a valid email address.'
+      : state.emailChange === 'taken'
+        ? 'That email is already on another account.'
+        : null;
+  return html`<div class="account-contact-block">
+    <form method="post" action="/app/account/email-change">
+      <label for="new-email">${coach.email_verified ? 'New email' : 'Email'}</label>
+      <input id="new-email" name="email" type="email" autocomplete="email" value="${emailChangeTo ?? ''}" required />
+      <button type="submit" class="ghost">Send code</button>
+    </form>
+    ${emailNotice ? html`<p class="error">${emailNotice}</p>` : raw('')}
+  </div>`;
+}
+
+function renderAccountPage(coach: CoachRow, view: AccountViewState): string {
+  const profileOpen = view.profileEdit || Boolean(view.profileError);
+  const emailLine = coach.email.trim()
+    ? html`<p><strong>Email:</strong> ${coach.email}${coach.email_verified ? raw('') : html` <span class="muted">(not confirmed)</span>`}</p>`
+    : html`<p class="muted">No email on this account yet.</p>`;
+  const phoneLine = coach.phone
+    ? html`<p><strong>Mobile:</strong> <a href="tel:${coach.phone}">${readableMobile(coach.phone)}</a></p>`
+    : html`<p class="muted">No mobile on this account yet.</p>`;
+  return page(
+    'Account',
+    html`${coachAppHeader(coach, 'schedule')}
+      <h1>Account</h1>
+      ${view.saved ? html`<p class="account-saved" role="status"><strong>Saved</strong></p>` : raw('')}
+      <div class="card account-card">
+        ${profileOpen
+          ? html`<form method="post" action="/app/account/profile">
+              <label for="account-name">Name</label>
+              <input id="account-name" name="name" autocomplete="name" value="${coach.name}" required />
+              <label for="account-tz">Time zone</label>
+              <input id="account-tz" name="tz" value="${coach.tz}" required />
+              <div class="btn-row">
+                <button type="submit">Save changes</button>
+                <a class="action ghost" href="${ACCOUNT_SCREEN}">Cancel</a>
+              </div>
+              ${view.profileError ? html`<p class="error">${view.profileError}</p>` : raw('')}
+              ${TZ_SCRIPT}
+            </form>`
+          : html`<p><strong>Name:</strong> ${coach.name}</p>
+              ${emailLine}
+              ${phoneLine}
+              <p><strong>Time zone:</strong> ${coach.tz}</p>
+              <p><a class="action ghost" href="${accountUrl({ edit: '1' })}">Edit</a></p>`}
+      </div>
+      <div class="card" id="sign-in-contacts">
+        <h2 class="schedule-card-title">Sign-in contacts</h2>
+        <p class="muted">Change the email or mobile you use to sign in. We confirm each change with a code.</p>
+        ${renderAccountSignInEmail(coach, view)}
+        ${renderAccountSignInPhone(coach, view.phone, view.phoneTo)}
+      </div>
+      <p class="muted account-schedule-link"><a class="text-link" href="/app/schedule#public-page">Edit your public page on Schedule</a></p>
+      <p><a class="action ghost" href="/app/schedule">Back to Schedule</a></p>`,
+  );
+}
+
+coachRouter.get('/app/account', requireAuth, async (req, res) => {
+  const db = getDb();
+  const coach = await findCoachById(db, res.locals.coachId as number);
+  if (!coach) {
+    res.redirect(303, '/signin');
+    return;
+  }
+  const phone = typeof req.query.phone === 'string' ? req.query.phone : '';
+  const phoneTo = typeof req.query.to === 'string' && phone ? req.query.to : '';
+  const email = typeof req.query.email === 'string' ? req.query.email : '';
+  const emailChange = typeof req.query.email_change === 'string' ? req.query.email_change : '';
+  const emailChangeTo = typeof req.query.email_to === 'string' ? req.query.email_to : '';
+  res.status(200).send(
+    renderAccountPage(coach, {
+      saved: req.query.saved === '1',
+      profileEdit: req.query.edit === '1',
+      phone,
+      phoneTo,
+      email,
+      emailChange,
+      emailChangeTo,
+    }),
+  );
+});
+
+coachRouter.post('/app/account/profile', requireAuth, async (req, res) => {
+  const db = getDb();
+  const coachId = res.locals.coachId as number;
+  const name = field(req.body, 'name').trim();
+  const tz = field(req.body, 'tz').trim();
+  if (!name) {
+    const coach = await findCoachById(db, coachId);
+    if (!coach) {
+      res.redirect(303, '/signin');
+      return;
+    }
+    res.status(422).send(
+      renderAccountPage(coach, { profileEdit: true, profileError: 'Enter your name.', phone: '', phoneTo: '', email: '', emailChange: '', emailChangeTo: '' }),
+    );
+    return;
+  }
+  if (!isValidTimeZone(tz)) {
+    const coach = await findCoachById(db, coachId);
+    if (!coach) {
+      res.redirect(303, '/signin');
+      return;
+    }
+    res.status(422).send(
+      renderAccountPage(coach, { profileEdit: true, profileError: 'Enter a valid time zone, like America/Chicago.', phone: '', phoneTo: '', email: '', emailChange: '', emailChangeTo: '' }),
+    );
+    return;
+  }
+  await updateCoachProfile(db, coachId, { name, tz });
+  res.redirect(303, accountUrl({ saved: '1' }));
+});
+
+coachRouter.post('/app/account/email-change', requireAuth, async (req, res) => {
+  const db = getDb();
+  const coachId = res.locals.coachId as number;
+  const coach = await findCoachById(db, coachId);
+  if (!coach) {
+    res.redirect(303, '/signin');
+    return;
+  }
+  const email = normalizeEmail(field(req.body, 'email'));
+  if (!email) {
+    res.redirect(303, accountUrl({ email_change: 'bad' }));
+    return;
+  }
+  if (coach.email_verified && email.toLowerCase() === coach.email.toLowerCase()) {
+    res.redirect(303, ACCOUNT_SCREEN);
+    return;
+  }
+  const holder = await findCoachHoldingEmail(db, email);
+  if (holder && holder.id !== coachId) {
+    res.redirect(303, accountUrl({ email_change: 'taken' }));
+    return;
+  }
+  if (!(await takeRequest(db, SIGNIN_CODE_LIMITS, clientKey(req)))) {
+    res.redirect(303, accountUrl({ email_change: 'wait' }));
+    return;
+  }
+  const outcome = await sendCode(db, { kind: 'email', email }, { coachId, smsConsent: false });
+  if (outcome !== 'sent') {
+    res.redirect(303, accountUrl({ email_change: outcome === 'refused' ? 'failed' : outcome }));
+    return;
+  }
+  res.redirect(303, accountUrl({ email_change: 'sent', email_to: email }));
+});
+
+coachRouter.post('/app/account/email-change/verify', requireAuth, async (req, res) => {
+  const db = getDb();
+  const coachId = res.locals.coachId as number;
+  const email = normalizeEmail(field(req.body, 'email'));
+  if (!email) {
+    res.redirect(303, accountUrl({ email_change: 'bad' }));
+    return;
+  }
+  const contact: Contact = { kind: 'email', email };
+  if (!(await takeCodeCheck(db, req, contact))) {
+    res.redirect(303, accountUrl({ email_change: 'slow', email_to: email }));
+    return;
+  }
+  const check = await checkOtp(db, contact, field(req.body, 'code'));
+  if (!check.ok) {
+    res.redirect(303, accountUrl({ email_change: check.reason === 'used-up' ? 'used' : 'wrong', email_to: email }));
+    return;
+  }
+  if (!(await consumeOtp(db, check.id))) {
+    res.redirect(303, accountUrl({ email_change: 'wrong', email_to: email }));
+    return;
+  }
+  const current = await findCoachById(db, coachId);
+  const result =
+    !current || current.email === '' ? await setCoachEmailVerified(db, coachId, email) : await replaceCoachEmailVerified(db, coachId, email);
+  if (result === 'taken') {
+    res.redirect(303, accountUrl({ email_change: 'taken' }));
+    return;
+  }
+  res.redirect(303, accountUrl({ saved: '1' }));
+});
 
 coachRouter.post('/app/email', requireAuth, async (req, res) => {
   const db = getDb();
   const coach = await findCoachById(db, res.locals.coachId as number);
   if (!coach?.email || coach.email_verified) {
-    res.redirect(303, '/app/schedule');
+    res.redirect(303, ACCOUNT_SCREEN);
     return;
   }
   if (!(await takeRequest(db, SIGNIN_CODE_LIMITS, clientKey(req)))) {
-    res.redirect(303, '/app/schedule?email=wait');
+    res.redirect(303, accountUrl({ email: 'wait' }));
     return;
   }
   const outcome = await sendCode(db, { kind: 'email', email: coach.email }, { coachId: coach.id, smsConsent: false });
-  res.redirect(303, `/app/schedule?email=${outcome === 'refused' ? 'failed' : outcome}`);
+  res.redirect(303, accountUrl({ email: outcome === 'refused' ? 'failed' : outcome }));
 });
 
 coachRouter.post('/app/email/verify', requireAuth, async (req, res) => {
   const db = getDb();
   const coach = await findCoachById(db, res.locals.coachId as number);
   if (!coach?.email || coach.email_verified) {
-    res.redirect(303, '/app/schedule');
+    res.redirect(303, ACCOUNT_SCREEN);
     return;
   }
   const contact: Contact = { kind: 'email', email: coach.email };
   if (!(await takeCodeCheck(db, req, contact))) {
-    res.redirect(303, '/app/schedule?email=slow');
+    res.redirect(303, accountUrl({ email: 'slow' }));
     return;
   }
   const check = await checkOtp(db, contact, field(req.body, 'code'));
   if (!check.ok) {
-    res.redirect(303, `/app/schedule?email=${check.reason === 'used-up' ? 'used' : 'wrong'}`);
+    res.redirect(303, accountUrl({ email: check.reason === 'used-up' ? 'used' : 'wrong' }));
     return;
   }
   if (!(await consumeOtp(db, check.id))) {
-    res.redirect(303, '/app/schedule?email=wrong');
+    res.redirect(303, accountUrl({ email: 'wrong' }));
     return;
   }
   await markEmailVerified(db, coach.id, coach.email);
-  res.redirect(303, '/app/schedule?email=done');
+  res.redirect(303, accountUrl({ saved: '1' }));
 });
 
 coachRouter.post('/app/overflow/:sessionId', requireAuth, async (req, res) => {
@@ -2541,32 +2717,32 @@ coachRouter.post('/app/phone', requireAuth, async (req, res) => {
   const db = getDb();
   const phone = normalizePhone(field(req.body, 'phone'));
   if (!phone || !canText(phone)) {
-    res.redirect(303, '/app/schedule?phone=bad');
+    res.redirect(303, accountUrl({ phone: 'bad' }));
     return;
   }
   if (!smsConsentChecked(req.body)) {
-    res.redirect(303, '/app/schedule?phone=consent');
+    res.redirect(303, accountUrl({ phone: 'consent' }));
     return;
   }
   if (!(await takeRequest(db, SIGNIN_CODE_LIMITS, clientKey(req)))) {
-    res.redirect(303, '/app/schedule?phone=wait');
+    res.redirect(303, accountUrl({ phone: 'wait' }));
     return;
   }
   if (await isOptedOut(db, phone)) {
-    res.redirect(303, '/app/schedule?phone=stopped');
+    res.redirect(303, accountUrl({ phone: 'stopped' }));
     return;
   }
   // The ticked box is recorded once the code proves the number.
   const outcome = await sendCode(db, { kind: 'phone', phone }, {
     coachId: res.locals.coachId as number,
     smsConsent: true,
-    text: (code) => `Coachatron: your code to add this mobile is ${code}. Expires in 10 minutes.`,
+    text: (code) => `Coachatron: your code to change this mobile is ${code}. Expires in 10 minutes.`,
   });
   if (outcome !== 'sent') {
-    res.redirect(303, `/app/schedule?phone=${outcome === 'refused' ? 'stopped' : outcome}`);
+    res.redirect(303, accountUrl({ phone: outcome === 'refused' ? 'stopped' : outcome }));
     return;
   }
-  res.redirect(303, `/app/schedule?phone=sent&to=${encodeURIComponent(phone)}`);
+  res.redirect(303, accountUrl({ phone: 'sent', to: phone }));
 });
 
 coachRouter.post('/app/phone/consent', requireAuth, async (req, res) => {
@@ -2602,30 +2778,30 @@ coachRouter.post('/app/phone/verify', requireAuth, async (req, res) => {
   const coachId = res.locals.coachId as number;
   const phone = normalizePhone(field(req.body, 'phone'));
   if (!phone) {
-    res.redirect(303, '/app/schedule?phone=bad');
+    res.redirect(303, accountUrl({ phone: 'bad' }));
     return;
   }
   const contact: Contact = { kind: 'phone', phone };
   if (!(await takeCodeCheck(db, req, contact))) {
-    res.redirect(303, `/app/schedule?phone=slow&to=${encodeURIComponent(phone)}`);
+    res.redirect(303, accountUrl({ phone: 'slow', to: phone }));
     return;
   }
   const check = await checkOtp(db, contact, field(req.body, 'code'));
   if (!check.ok) {
-    res.redirect(303, check.reason === 'used-up' ? '/app/schedule?phone=used' : `/app/schedule?phone=wrong&to=${encodeURIComponent(phone)}`);
+    res.redirect(303, accountUrl({ phone: check.reason === 'used-up' ? 'used' : 'wrong', to: phone }));
     return;
   }
   if (!(await consumeOtp(db, check.id))) {
-    res.redirect(303, `/app/schedule?phone=wrong&to=${encodeURIComponent(phone)}`);
+    res.redirect(303, accountUrl({ phone: 'wrong', to: phone }));
     return;
   }
   const result = await setCoachPhone(db, coachId, phone);
   if (result === 'taken') {
-    res.redirect(303, '/app/schedule?phone=taken');
+    res.redirect(303, accountUrl({ phone: 'taken' }));
     return;
   }
   if (check.smsConsent) await recordCodeConsent(db, req, phone, '/app/phone');
-  res.redirect(303, '/app/schedule?phone=done');
+  res.redirect(303, accountUrl({ saved: '1' }));
 });
 
 coachRouter.post('/app/setup', requireAuth, async (req, res) => {

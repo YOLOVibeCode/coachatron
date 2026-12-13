@@ -249,7 +249,7 @@ test('a mobile sign-in code needs no box; the box records consent once the code 
       const coach = await createCoach(db, { phone: null, email: 'add@example.com', name: 'Add', tz: 'America/Chicago' });
       const cookie = `cx_session=${await createCoachSession(db, coach.id)}`;
       const added = await post('/app/phone', { phone: '5550009999' }, cookie);
-      assert.equal(added.headers.get('location'), '/app/schedule?phone=consent');
+      assert.equal(added.headers.get('location'), '/app/account?phone=consent');
       assert.equal(relay.sms.length, 2);
     });
   });
