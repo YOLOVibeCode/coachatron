@@ -139,7 +139,7 @@ update();
 })();</script>`);
 
 /** Whole dollars with a thousands comma, cents only when there are some. */
-function landingDollars(cents: number): string {
+export function landingDollars(cents: number): string {
   return new Intl.NumberFormat('en-US', {
     style: 'currency',
     currency: 'USD',
@@ -259,7 +259,7 @@ function renderLanding(): string {
       </section>
       <section class="price" id="pricing">
         <h2>Pricing</h2>
-        <p class="price-lede">Free to start. We only take ${platformFeePercent()} when a client pays you${platformFeeCapWords()}.</p>
+        <p class="price-lede">Free to start. We only take ${platformFeePercent()} when a client pays you. Money goes straight to your own account. We never hold it. Card processing is extra, on top.</p>
         <p>Money goes straight to your own account. We never hold it. Card processing is extra, on top.</p>
       </section>
       ${bringACoach ? renderBringACoach() : raw('')}
