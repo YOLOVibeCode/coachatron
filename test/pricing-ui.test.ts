@@ -112,6 +112,8 @@ test('the pricing page lists session packs with edit and delete chrome', async (
       assert.match(html, />Price</);
       assert.doesNotMatch(html, /Price \(in dollars, charged once\)/);
       assert.match(html, /pricing-price-field/);
+      assert.match(html, /\.pricing-price-field \.pricing-price-prefix[\s\S]*position: absolute/);
+      assert.match(html, /\.pricing-price-field input[\s\S]*padding-left: 1\.65rem/);
       assert.match(html, /data-drop-in-cents/);
       assert.match(html, /pricing-pack-save/);
       assert.match(html, />Never</);

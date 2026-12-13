@@ -421,19 +421,29 @@ export const POSTCARD_TOKENS_CSS = `
   form.pricing-offer-form .pricing-per-session,
   form.pricing-offer-form .pricing-pack-save { margin: 4px 0 0; font-size: 0.85rem; }
   .pricing-price-field {
-    display: flex;
-    align-items: center;
-    gap: 6px;
+    position: relative;
+    display: block;
     width: 100%;
   }
   .pricing-price-field .pricing-price-prefix {
+    position: absolute;
+    left: 12px;
+    top: 50%;
+    transform: translateY(-50%);
+    pointer-events: none;
     font-family: ui-sans-serif, system-ui, sans-serif;
     font-size: 1rem;
     font-weight: 600;
-    color: var(--screen-ink);
-    flex-shrink: 0;
+    color: var(--screen-muted);
+    line-height: 1;
+    z-index: 1;
   }
-  .pricing-price-field input { flex: 1; min-width: 0; margin: 0; }
+  .pricing-price-field input {
+    width: 100%;
+    margin: 0;
+    padding-left: 1.65rem;
+    box-sizing: border-box;
+  }
   .weekly-chip-readonly { padding-right: 12px; cursor: default; }
   .payments-banner { margin-bottom: 12px; }
   .payments-banner p { margin: 0 0 8px; }
