@@ -65,7 +65,7 @@ test('unset, blank, 0 or not a whole number of cents: no cap', () => {
 // ---- The plan ----
 
 test('the plan with a cap at 2%: what the parent is charged and what comes off always add up to the standard fee', () => {
-  setEnv({ PLATFORM_FEE_BPS: '200' });
+  setEnv({ PLATFORM_FEE_BPS: undefined });
   // $100.00 with $1.50 left under the cap: the fee is $1.50 and the cap takes 50 cents.
   assert.deepEqual(planFeeCheckout(10_000, 0, 150), { fullFeeCents: 200, feeBps: 150, feeCents: 150, useCents: 0, capOffCents: 50 });
   // With 30 cents of credit as well: the fee is $1.20 and the 30 cents are used.
@@ -107,23 +107,20 @@ test('the fee line and the landing page name the cap while it is set', async () 
   setEnv({ PLATFORM_FEE_BPS: undefined, PLATFORM_FEE_CAP_CENTS: CAP });
   assert.equal(
     platformFeeDisclosure(),
-    "Coachatron keeps 15% of each payment, never more than $79 a month, plus the card company's processing fee from your account.",
+    "Coachatron keeps 2% of each payment, never more than $79 a month, plus the card company's processing fee from your account.",
   );
   assert.equal(
     platformFeeDisclosureLowered(),
-    "Coachatron keeps up to 15% of each payment, never more than $79 a month, plus the card company's processing fee from your account.",
+    "Coachatron keeps up to 2% of each payment, never more than $79 a month, plus the card company's processing fee from your account.",
   );
   await withServer(async (base) => {
-    assert.match(
-      await (await fetch(`${base}/`)).text(),
-      /Free to start\. We only take 15% when a client pays you\. Money goes straight to your own account/,
-    );
+    assert.match(await (await fetch(`${base}/`)).text(), /Free to start\. We only take 2% when a client pays you, never more than \$79 a month/);
     setEnv({ PLATFORM_FEE_CAP_CENTS: undefined });
     const page = await (await fetch(`${base}/`)).text();
-    assert.match(page, /Free to start\. We only take 15% when a client pays you/);
+    assert.match(page, /Free to start\. We only take 2% when a client pays you/);
     assert.doesNotMatch(page, /never more than/);
   });
-  assert.equal(platformFeeDisclosure(), "Coachatron keeps 15% of each payment, plus the card company's processing fee from your account.");
+  assert.equal(platformFeeDisclosure(), "Coachatron keeps 2% of each payment, plus the card company's processing fee from your account.");
 });
 
 // ---- Settling each month ----
@@ -191,7 +188,7 @@ test('a week after a month ends, what it took above the cap becomes fee credit, 
 });
 
 test("what counts: the coach's own month, the fee and the credit used on it, a fee nobody could name at the standard rate; not a refund, not a payment from before the cap", async () => {
-  setEnv({ PLATFORM_FEE_CAP_CENTS: CAP, PLATFORM_FEE_BPS: '200', APP_ENV: undefined, RAILWAY_ENVIRONMENT_NAME: undefined });
+  setEnv({ PLATFORM_FEE_CAP_CENTS: CAP, PLATFORM_FEE_BPS: undefined, APP_ENV: undefined, RAILWAY_ENVIRONMENT_NAME: undefined });
   const db = await freshDb();
   const { coachId, sessionId } = await chicagoCoach(db);
   // 11:30 at night on November 30 in Chicago: November.
