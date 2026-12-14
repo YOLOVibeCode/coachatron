@@ -35,7 +35,7 @@ booking to confirm they are the parent or guardian.]
 
 - **You pay the coach, not Coachatron.** The coach is the merchant. Your
   payment is processed by Stripe on the coach's own Stripe account.
-- **The price you see is the price you pay.** Coachatron's fee (up to 15%)
+- **The price you see is the price you pay.** Coachatron's fee (up to 5%)
   comes out of the coach's side of the payment; nothing is added on top for
   you.
 - **Your card details go to Stripe, not to us.** You enter them on the hosted

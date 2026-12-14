@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { platformFeePercent } from '../config.js';
-import { html, landingPage } from '../lib/html.js';
+import { html, landingPage, platformFeeCapWords } from '../lib/html.js';
 
 /** Public positioning page: why a person might teach what they love, and
  * how Coachatron is one tool for taking bookings and getting paid. SPEC §12
@@ -70,7 +70,7 @@ function renderMakeItPay(): string {
 
       <section class="story-block" id="the-tool">
         <h2>One tool for that</h2>
-        <p>Coachatron is built for this. Say your week in plain words. Get a link. Clients pick a time and pay. Free to start. We only take ${fee} when a client pays you. Money goes straight to your own account — we never hold it.</p>
+        <p>Coachatron is built for this. Say your week in plain words. Get a link. Clients pick a time and pay. Free to start. We only take ${fee} when a client pays you${platformFeeCapWords()}. Money goes straight to your own account — we never hold it.</p>
         <p>You stay the person who teaches. The product handles the booking and the money.</p>
       </section>
 

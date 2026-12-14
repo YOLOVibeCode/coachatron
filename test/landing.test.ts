@@ -14,7 +14,6 @@ import {
 import {
   APP_BASE_URL,
   platformFeeBps,
-  platformFeePercent,
   INVITE_COUNTED_MAX,
   INVITE_CREDIT_BPS,
   INVITE_CREDIT_WAIT_DAYS,
@@ -22,7 +21,7 @@ import {
 } from "../src/config.js";
 import { standardFeeCents } from "../src/domain/feeCredit.js";
 import { inviteCreditCents } from "../src/domain/inviteCredit.js";
-import { BRING_A_COACH_EXAMPLE_CENTS, landingDollars } from "../src/routes/landing.js";
+import { BRING_A_COACH_EXAMPLE_CENTS } from "../src/routes/landing.js";
 import { feePicture } from "../src/routes/coachInvite.js";
 import { LANDING_CSS } from "../src/lib/html.js";
 import { BANNED_WORD } from "./helpers/invite-words.js";
@@ -575,11 +574,11 @@ test("with COACH_INVITE_LINKS=credit the landing page shows Bring a coach, after
       const section = visibleText(bringACoachSection(body));
       assert.match(
         section,
-        /^Bring a coach you know Your fee goes down while they coach here\. Our fee on a \$100 payment A client pays the coach you invited \$15 A week later, a client pays you \$11\.25 \$3\.75 off Once clients can pay you/,
+        /^Bring a coach you know Your fee goes down while they coach here\. Our fee on a \$100 payment A client pays the coach you invited \$2 A week later, a client pays you \$1\.50 \$0\.50 off Once clients can pay you/,
         "the fee picture comes right under the lede",
       );
       assert.match(section, /25% of our fee comes off our fee on your own client payments, a week later\. Their fee stays the same\./);
-      assert.match(section, /a coach you invited is paid \$1,000 in a month\. We keep \$150 of it as our 15%, and \$37\.50 comes off your fees\./);
+      assert.match(section, /a coach you invited is paid \$1,000 in a month\. We keep \$20 of it as our 2%, and \$5 comes off your fees\./);
       assert.match(section, /The coach you invite gets \$10 off our fee on their first client payments\./);
       assert.match(section, /Nothing is paid out, and a sign-up alone changes nothing\./);
       assert.match(section, /Coaches they invite do not count for you\. Up to 25 coaches count\./);
@@ -621,20 +620,20 @@ test("with a monthly cap, Bring a coach says once that what comes off still lowe
 test("the Bring a coach figures are the ones the fee arithmetic gives", async () => {
   const fee = standardFeeCents(BRING_A_COACH_EXAMPLE_CENTS);
   const off = inviteCreditCents(fee);
-  const dollars = landingDollars;
+  const dollars = (cents: number) => `$${(cents / 100).toLocaleString("en-US")}`;
   assert.equal(dollars(BRING_A_COACH_EXAMPLE_CENTS), "$1,000");
-  assert.equal(dollars(fee), "$150");
-  assert.equal(dollars(off), "$37.50");
+  assert.equal(dollars(fee), "$20");
+  assert.equal(dollars(off), "$5");
   assert.equal(dollars(INVITE_WELCOME_CENTS), "$10");
   assert.equal(INVITE_CREDIT_BPS, 2500);
-  assert.equal(platformFeeBps(), 1500);
+  assert.equal(platformFeeBps(), 200);
   assert.equal(INVITE_CREDIT_WAIT_DAYS, 7);
   assert.equal(INVITE_COUNTED_MAX, 25);
   await withInviteLinks("credit", async () => {
     await withServer(async (base) => {
       const section = visibleText(bringACoachSection(await (await fetch(`${base}/`)).text()));
       assert.ok(section.includes(`paid ${dollars(BRING_A_COACH_EXAMPLE_CENTS)} in a month`));
-      assert.ok(section.includes(`We keep ${dollars(fee)} of it as our ${platformFeePercent()}`));
+      assert.ok(section.includes(`We keep ${dollars(fee)} of it as our ${platformFeeBps() / 100}%`));
       assert.ok(section.includes(`and ${dollars(off)} comes off your fees`));
       assert.ok(section.includes(`gets ${dollars(INVITE_WELCOME_CENTS)} off our fee`));
       assert.ok(section.includes(`${INVITE_CREDIT_BPS / 100}% of our fee`));

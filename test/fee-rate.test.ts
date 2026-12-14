@@ -25,11 +25,11 @@ function setRate(value: string | undefined): void {
   else process.env.PLATFORM_FEE_BPS = value;
 }
 
-test('unset, the fee is 15% (QA pricing, 2026-12-13)', () => {
+test('unset, the fee is 2% (owner, 2026-12-03)', () => {
   setRate(undefined);
-  assert.equal(DEFAULT_PLATFORM_FEE_BPS, 1500);
-  assert.equal(platformFeeBps(), 1500);
-  assert.equal(platformFeePercent(), '15%');
+  assert.equal(DEFAULT_PLATFORM_FEE_BPS, 200);
+  assert.equal(platformFeeBps(), 200);
+  assert.equal(platformFeePercent(), '2%');
 });
 
 test('a whole number of basis points from 0 to 1000 is the rate; anything else is the default', () => {
@@ -38,14 +38,14 @@ test('a whole number of basis points from 0 to 1000 is the rate; anything else i
     [' 250 ', 250],
     ['0', 0],
     ['1000', 1000],
-    ['', 1500],
-    ['   ', 1500],
-    ['10001', 1500],
-    ['2.5', 1500],
-    ['-1', 1500],
-    ['5%', 1500],
-    ['abc', 1500],
-    ['12345', 1500],
+    ['', 200],
+    ['   ', 200],
+    ['1001', 200],
+    ['2.5', 200],
+    ['-1', 200],
+    ['5%', 200],
+    ['abc', 200],
+    ['12345', 200],
   ];
   for (const [raw, bps] of cases) {
     setRate(raw);
@@ -67,9 +67,9 @@ test('the rate as a coach reads it', () => {
 
 test('the standard fee follows the rate, rounded down to the cent', () => {
   setRate(undefined);
-  assert.equal(standardFeeCents(3500), 525, '15% of $35.00');
-  assert.equal(standardFeeCents(6000), 900, '15% of $60.00');
-  assert.equal(standardFeeCents(49), 7);
+  assert.equal(standardFeeCents(3500), 70, '2% of $35.00');
+  assert.equal(standardFeeCents(6000), 120, '2% of $60.00');
+  assert.equal(standardFeeCents(49), 0);
   setRate('500');
   assert.equal(standardFeeCents(3500), 175, '5% of $35.00');
   assert.equal(standardFeeCents(6000), 300);
@@ -79,7 +79,7 @@ test("the landing page's pricing names the rate in force", async () => {
   await withServer(async (base) => {
     setRate(undefined);
     const now = await (await fetch(`${base}/`)).text();
-    assert.match(now, /Free to start\. We only take 15% when a client pays you/);
+    assert.match(now, /Free to start\. We only take 2% when a client pays you/);
     assert.doesNotMatch(now, /5% when they pay/);
 
     setRate('500');
@@ -96,7 +96,7 @@ test('Payments names the rate in force before a coach connects', async () => {
     await withServer(async (base) => {
       const page = async () => (await fetch(`${base}/app/payments`, { headers: { cookie } })).text();
       setRate(undefined);
-      assert.match(await page(), /Coachatron keeps 15% of each payment/);
+      assert.match(await page(), /Coachatron keeps 2% of each payment/);
       setRate('250');
       assert.match(await page(), /Coachatron keeps 2\.5% of each payment/);
     });
