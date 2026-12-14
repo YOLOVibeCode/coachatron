@@ -14,6 +14,8 @@ import {
 } from '../src/domain/scheduling.js';
 import type { DbClient } from '../src/db/client.js';
 import { clockTime } from '../src/lib/input.js';
+import { WEEKLY_TIMES_COUNT_JS } from '../src/routes/coach.js';
+import vm from 'node:vm';
 
 const TZ = 'America/Chicago';
 // Tuesday Oct 20 2026, 7am in Chicago. Chicago leaves daylight time on Nov 1.
@@ -115,7 +117,9 @@ test('weekly times screen: add with a location, list, remove; schedule links eac
       const confirmPage = await (
         await fetch(`${base}${addRes.headers.get('location')}`, { headers: { cookie } })
       ).text();
-      assert.match(confirmPage, /<strong>Added Tue 6:00pm, Thu 6:00pm\.<\/strong>/);
+      assert.match(confirmPage, /<strong>Added 2 weekly times\.<\/strong> Tue 6:00pm, Thu 6:00pm\./);
+      assert.match(confirmPage, /<a href="\/app\/schedule">See your schedule<\/a>/);
+      assert.match(confirmPage, /<a href="#weekly-times-form">Add more times<\/a>/);
 
       const page = await (await fetch(`${base}/app/session-types/${seed.sessionTypeId}/generate-week`, { headers: { cookie } })).text();
       assert.match(page, /class="screen-back" href="\/app\/session-types">‹ Session types/);
@@ -126,7 +130,9 @@ test('weekly times screen: add with a location, list, remove; schedule links eac
       assert.match(page, /Sessions are created 8 weeks ahead and kept up to date\. Existing bookings are never changed\./);
       assert.match(page, /placeholder="e\.g\. Field 3, or Zoom link"/);
       assert.match(page, /id="weekly-times-form"/);
-      assert.match(page, /<button type="submit" disabled>Tick a day to add times<\/button>/);
+      assert.match(page, /<button type="submit" disabled>Choose a day and time<\/button>/);
+      assert.doesNotMatch(page, /Tick a day to add times/);
+      assert.match(page, /data-day="2" data-label="Tue" data-has-saved="1" data-saved-times="1800"/);
       assert.match(page, /weekday-row--has-saved/);
       assert.match(page, /class="weekday-saved-time">6:00pm/);
       assert.match(page, /weekly-times-form/);
@@ -239,4 +245,28 @@ test('weekly times take a clock time from 00:00 to 23:59, and a time already the
       assert.equal((await slotRows()).filter((r) => r.weekday === 5).length, 0);
     });
   });
+});
+
+test('the add button counts only new day-and-time pairs, and says to choose one until there is one', () => {
+  type Day = { ticked: boolean; saved: string[]; times: string[] };
+  const run = (days: Array<Day | null>) => {
+    const out = vm.runInNewContext(`${WEEKLY_TIMES_COUNT_JS}; var n = countNewTimes(days); ({ n: n, label: addButtonLabel(n) })`, { days });
+    return { n: out.n as number, label: out.label as string };
+  };
+  const day = (ticked: boolean, times: string[], saved: string[] = []): Day => ({ ticked, saved, times });
+
+  assert.deepEqual(run([]), { n: 0, label: 'Choose a day and time' });
+  assert.deepEqual(run([day(true, [''])]), { n: 0, label: 'Choose a day and time' }, 'ticked with no time');
+  assert.deepEqual(run([day(false, ['18:00'])]), { n: 0, label: 'Choose a day and time' }, 'a time on a day not ticked');
+  // The Jam: every ticked day is already saved and nothing new is set.
+  assert.deepEqual(
+    run([day(false, [], ['1800']), day(false, [], ['1800', '1900'])]),
+    { n: 0, label: 'Choose a day and time' },
+  );
+  assert.deepEqual(run([day(false, ['18:00'], ['1800'])]), { n: 0, label: 'Choose a day and time' }, 'a time the day already has');
+
+  assert.deepEqual(run([day(true, ['18:00'])]), { n: 1, label: 'Add 1 time' });
+  assert.deepEqual(run([day(true, ['18:00']), null, day(true, ['18:00', '19:30'])]), { n: 3, label: 'Add 3 times' });
+  assert.deepEqual(run([day(true, ['18:00', '18:00'])]), { n: 1, label: 'Add 1 time' }, 'the same time twice is one');
+  assert.deepEqual(run([day(false, ['18:00', '19:00'], ['1800'])]), { n: 1, label: 'Add 1 time' }, 'a new time on a saved day');
 });
