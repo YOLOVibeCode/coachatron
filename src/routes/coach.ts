@@ -1873,7 +1873,33 @@ coachRouter.get('/app/session-types/:id/generate-week', requireAuth, async (req,
   );
 });
 
+/** How many weekly times the form would add, and what the button says. Plain
+ * browser JavaScript, kept apart from the DOM so a test can run it. A day is
+ * { ticked, saved: ['1800'], times: ['18:00', '19:30'] }: a saved day has no
+ * box to tick, and a time it already has is not new (the server refuses it).
+ * Saved times come without the colon so the page shows no 24-hour clock. */
+export const WEEKLY_TIMES_COUNT_JS = `function newTimesOn(d){
+if(!d||!(d.ticked||d.saved.length))return 0;
+var have={},n=0;
+for(var s=0;s<d.saved.length;s+=1)have[d.saved[s].replace(':','')]=1;
+for(var j=0;j<d.times.length;j+=1){
+var t=(d.times[j]||'').replace(':','');
+if(!t||have[t])continue;
+have[t]=1;n+=1;
+}
+return n;
+}
+function countNewTimes(days){
+var n=0;
+for(var i=0;i<days.length;i+=1)n+=newTimesOn(days[i]);
+return n;
+}
+function addButtonLabel(n){
+return n<1?'Choose a day and time':n===1?'Add 1 time':'Add '+n+' times';
+}`;
+
 const WEEKLY_TIMES_ADD_SCRIPT = raw(`<script>(function(){
+${WEEKLY_TIMES_COUNT_JS}
 var form=document.getElementById('weekly-times-form');
 if(!form)return;
 var btn=form.querySelector('button[type=submit]');
@@ -1890,40 +1916,29 @@ form.appendChild(el);
 }
 return el;
 }
-function dayActive(i){
-var day=form.querySelector('input[name="day_'+i+'"]:not([disabled])');
-if(day&&day.checked)return true;
+function readDay(i){
 var box=form.querySelector('.weekday-times[data-day="'+i+'"]');
-if(!box||box.getAttribute('data-has-saved')!=='1')return false;
-var times=box.querySelectorAll('input[type="time"]');
-for(var t=0;t<times.length;t+=1){if(times[t].value)return true;}
-return false;
-}
-function countNew(){
-var n=0;
-for(var i=0;i<7;i+=1){
-if(!dayActive(i))continue;
-var box=form.querySelector('.weekday-times[data-day="'+i+'"]');
-if(!box)continue;
-var flag=box.getAttribute('data-has-saved')==='1'?dayFlag(i):null;
-if(flag)flag.name='day_'+i;
-else flag=null;
-var seen={};
-var times=box.querySelectorAll('input[type="time"][name^="time_'+i+'"]');
-for(var j=0;j<times.length;j+=1){
-var tm=times[j];
-if(!tm.value||seen[tm.value])continue;
-seen[tm.value]=1;n+=1;
-}
-if(flag&&n<1)flag.removeAttribute('name');
-}
-return n;
+if(!box)return null;
+var day=form.querySelector('input[type=checkbox][name="day_'+i+'"]');
+var saved=(box.getAttribute('data-saved-times')||'').split(' ').filter(Boolean);
+var times=[];
+box.querySelectorAll('input[type="time"]').forEach(function(t){times.push(t.value);});
+return {ticked:!!(day&&day.checked),saved:saved,times:times};
 }
 function sync(){
-var n=countNew();
+var n=0;
+for(var i=0;i<7;i+=1){
+var d=readDay(i);
+var own=newTimesOn(d);
+n+=own;
+if(d&&d.saved.length){
+if(own>0)dayFlag(i).name='day_'+i;
+else dayFlag(i).removeAttribute('name');
+}
+}
 if(!btn)return;
-if(n<1){btn.disabled=true;btn.textContent='Tick a day to add times';}
-else{btn.disabled=false;btn.textContent='Add times';}
+btn.disabled=n<1;
+btn.textContent=addButtonLabel(n);
 }
 form.addEventListener('change',sync);
 form.addEventListener('input',sync);
@@ -1931,10 +1946,13 @@ form.addEventListener('click',sync);
 sync();
 })();</script>`);
 
-function weeklyAddedConfirmation(labels: string[]): string {
-  if (labels.length === 0) return '';
-  if (labels.length === 1) return `Added ${labels[0]}.`;
-  return `Added ${labels.join(', ')}.`;
+function weeklyAddedNote(labels: string[]): SafeHtml {
+  if (labels.length === 0) return raw('');
+  const count = labels.length === 1 ? '1 weekly time' : `${labels.length} weekly times`;
+  return html`<div class="card weekly-added-note">
+    <p><strong>Added ${count}.</strong> ${labels.join(', ')}.</p>
+    <p><a href="/app/schedule">See your schedule</a> · <a href="#weekly-times-form">Add more times</a></p>
+  </div>`;
 }
 
 function renderWeeklyTimes(
@@ -1952,7 +1970,6 @@ function renderWeeklyTimes(
     onDay.push(slot);
     slotsByWeekday.set(slot.weekday, onDay);
   }
-  const addedNote = weeklyAddedConfirmation(addedLabels);
   return page(
     'Weekly times',
     html`${coachAppHeader(coach, 'types')}
@@ -1961,9 +1978,7 @@ function renderWeeklyTimes(
       <p class="weekly-type-name"><strong>${type.name}</strong></p>
       <p class="muted">${formatTypeMeta(type.duration_min, type.capacity, type.price_cents)}</p>
       <p class="muted weekly-policy-note">Sessions are created 8 weeks ahead and kept up to date. Existing bookings are never changed.</p>
-      ${addedNote
-        ? html`<div class="card weekly-added-note"><p><strong>${addedNote}</strong></p></div>`
-        : raw('')}
+      ${weeklyAddedNote(addedLabels)}
       ${kept > 0
         ? html`<p class="muted">${kept} upcoming ${kept === 1 ? 'session has' : 'sessions have'} bookings and stayed. Cancel ${kept === 1 ? 'it' : 'them'} from the schedule if you need to.</p>`
         : raw('')}
@@ -1987,7 +2002,7 @@ function renderWeeklyTimes(
                 ? html`<input type="checkbox" checked disabled class="weekday-existing-check" id="weekday-${type.id}-${i}" aria-label="${label} (already saved)" />`
                 : html`<input type="checkbox" name="day_${i}" value="1" id="weekday-${type.id}-${i}" />`}
               <label class="weekday-name" for="weekday-${type.id}-${i}">${label}</label>
-              <div class="weekday-times" data-day="${i}" data-label="${label}"${hasSaved ? raw(' data-has-saved="1"') : raw('')}>
+              <div class="weekday-times" data-day="${i}" data-label="${label}"${hasSaved ? html` data-has-saved="1" data-saved-times="${existing.map((s) => s.time_local.slice(0, 5).replace(':', '')).join(' ')}"` : raw('')}>
                 ${hasSaved
                   ? existing.map(
                       (slot) =>
@@ -1999,7 +2014,7 @@ function renderWeeklyTimes(
             </div>`;
         })}
         ${where}
-        <button type="submit" disabled>Tick a day to add times</button>
+        <button type="submit" disabled>Choose a day and time</button>
       </form>
       ${error ? html`<p class="error">${error}</p>` : raw('')}
       ${WEEKLY_TIMES_SCRIPT}

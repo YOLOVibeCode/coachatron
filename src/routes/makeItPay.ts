@@ -76,7 +76,7 @@ function renderMakeItPay(): string {
 
       <section class="landing-close" aria-label="Get started">
         <p class="closing-cta"><a href="/#week">Ready? Tell us your week.</a></p>
-        <a class="action" href="/#week">Set it up</a>
+        <a class="action" href="/#week" data-umami-event="signup-click">Set it up</a>
       </section>
       <footer class="colophon">
         <p>Already set up? <a href="/signin">Sign in</a></p>

@@ -295,6 +295,10 @@ publicRouter.get('/privacy', (_req, res) => {
         <p>
           We do not share, sell, or provide your mobile phone number or SMS opt-in data to third parties or affiliates for marketing or promotional purposes.
         </p>
+        <h2>Page visits</h2>
+        <p>
+          We count page visits on our public pages with Umami, an open-source counter we run on our own server. It sets no cookies, is not used on signed-in pages, and does not collect names, emails or IP addresses we can tie to you.
+        </p>
         ${coachInviteStage() === 'off' ? raw('') : invitesBetweenCoaches(coachInviteStage() === 'credit')}`,
       { canonicalPath: '/privacy' },
     ),
