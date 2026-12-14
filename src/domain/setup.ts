@@ -226,7 +226,7 @@ export function validateSetupPlan(
     if (type.capacity === null) questions.push(`How many athletes fit in ${type.name}?`);
   }
   if (types.length === 0) {
-    questions.push('What do you coach? Say the name, how long, how many athletes, and the price.');
+    questions.push('What do you coach? Say the name, how long, how many clients, and the price.');
   } else if (weekly.length === 0) {
     questions.push('What days and times do you run each week?');
   }
