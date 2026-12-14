@@ -3,8 +3,9 @@
 # Privacy Policy additions: payments
 
 *Draft of 2026-11-03. Proposed new sections for the Privacy Policy at
-coachatron.com/privacy, which today covers text messages only. Not wired into
-the app; the /privacy page is unchanged.*
+coachatron.com/privacy. That page covers text messages and, since 2026-11-30
+and only while coach invite links are switched on, has a short section on
+invites between coaches. Nothing else in this draft is wired into the app.*
 
 Notes in square brackets, "[Attorney: ...]", are open questions for review. They
 are not part of the policy.
@@ -41,6 +42,10 @@ When you choose to pay, Coachatron creates a signed payment link that carries:
 - a booking reference (a Coachatron booking number and how you chose to pay);
 - your email address, if you gave one; and
 - the Coachatron page to return you to.
+
+For some payments Coachatron asks the relay for the checkout directly instead
+of creating a signed link. The request carries the same details and nothing
+more, and you pay on the same hosted checkout page.
 
 [Attorney: when a parent gives no email, Coachatron puts a placeholder address
 made from the digits of the parent's mobile number in the email field
@@ -138,3 +143,38 @@ photos. A parent or guardian makes the booking and the payment.
 
 [Attorney: confirm Coachatron stays outside COPPA, given that it collects no
 information directly from children under 13 (`SPEC.md` §13).]
+
+---
+
+## Invites between coaches
+
+*Proposed with the coach invite rules (`invite-rules.md`). Built behind a
+switch (`COACH_INVITE_LINKS=credit`) that is not set in production. While
+the switch is set, coachatron.com/privacy carries a shorter form of this.*
+
+A coach can send another coach an invite link. When someone signs up with it:
+
+- **What Coachatron keeps:** which coach's link was used and when, whether the
+  link was what let the new coach sign up, the version of the notice the new
+  coach was shown and when, and the version of the invite rules the inviting
+  coach accepted and when.
+- **What the inviting coach sees:** the name of each coach who joined with
+  their link, and how much came off their own Coachatron fee each week. From
+  that amount they can tell about how much the coaches they invited are paid
+  in total. With one invited coach, that is about that coach's total. They see
+  nothing else about an invited coach's clients, sessions, prices or payments.
+- **What the invited coach sees:** the name of the coach who invited them.
+- **Messages:** Coachatron does not text or email the invited coach. Behind
+  `COACH_INVITE_BY_TEXT`, a coach can open their own Messages with a
+  pre-written invite; the other person's number is used once to address that
+  message, rides after `#` so the request never carries it to the server, and
+  is masked in logs. The Payments block still takes no other person's number
+  or email.
+- **Choice:** when sign-up is open to everyone, a coach can sign up without the
+  invite, and then nothing above is kept. A coach who joined with a link
+  before these rules applied is asked once, on their Payments screen. If
+  they say no, nothing counts for the coach who invited them.
+
+[Attorney: whether showing a coach's name to the coach who invited them, and
+letting that coach estimate their sales, needs more than notice at sign-up;
+and what the live /privacy page must say before the first invite link is made.]

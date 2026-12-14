@@ -143,11 +143,15 @@ export function readSigninPending(value: string | undefined, now: Date = new Dat
 }
 
 const RETURN_PATH = /^\/app\/[a-z0-9/-]+$/i;
+const RETURN_QUERY = /^[a-z0-9_=&%.+-]{1,200}$/i;
 
+/** An /app page, with its query when that is plain (so a setup or booking
+ * link comes back as it was); anything else is not returned to. */
 export function safeReturnPath(raw: string): string | null {
-  const path = raw.split('?')[0]?.split('#')[0] ?? '';
+  const withoutHash = raw.split('#')[0] ?? '';
+  const [path = '', query = ''] = withoutHash.split('?', 2);
   if (!RETURN_PATH.test(path) || path.includes('..')) return null;
-  return path;
+  return query && RETURN_QUERY.test(query) ? `${path}?${query}` : path;
 }
 
 export function signReturnPath(path: string, now: Date = new Date()): string | null {

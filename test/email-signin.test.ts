@@ -158,7 +158,7 @@ test('a phone join cannot claim an email another coach already has', async () =>
     const db = await freshDb();
     await createCoach(db, { phone: null, email: 'dana@example.com', name: 'Dana', tz: 'America/Chicago' });
     await withServer(async (base) => {
-      await post(base, '/signin/otp', { contact: '5550007777', sms_consent: '1' });
+      await post(base, '/signin/otp', { contact: '+15550007777', sms_consent: '1' });
       const code = /code is (\d{6})/.exec(relay.sms.at(-1)!.body)![1];
       const verify = await postVerify(base, '+15550007777', code);
       const jar = [cookieJar(verify)].filter(Boolean).join('; ');

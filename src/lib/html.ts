@@ -2,8 +2,10 @@
  * template that escapes interpolated values by default, plus a `raw()`
  * escape hatch for pre-built markup. */
 
-import { APP_FEE_BPS, SMS_BRAND, SMS_PURPOSE, SUPPORT_EMAIL } from '../config.js';
+import { platformFeeCapCents, platformFeePercent, SMS_BRAND, SMS_PURPOSE, SUPPORT_EMAIL } from '../config.js';
 import { canonicalUrl } from './siteHost.js';
+import { formatCoachDollars } from './time.js';
+import { counterScriptTag } from './visitorCounter.js';
 
 export function escapeHtml(value: unknown): string {
   return String(value)
@@ -36,6 +38,40 @@ export function html(strings: TemplateStringsArray, ...values: unknown[]): SafeH
   });
   return new SafeHtml(out);
 }
+
+/** The fee picture (`feePicture`, src/routes/coachInvite.ts): Coachatron's
+ * fee on one example payment as two bars drawn to scale, the part no longer
+ * paid as a dashed outline. The same in the app and on the landing page, and
+ * placed after each sheet's own rules so it wins a tie with them. */
+const FEE_PICTURE_CSS = `
+  .fee-picture {
+    margin: 14px 0;
+    padding: 12px 14px;
+    background: var(--screen);
+    border: 1px solid var(--line);
+    border-left: 3px solid var(--teal);
+    border-radius: 10px;
+    font-family: ui-sans-serif, system-ui, sans-serif;
+  }
+  .fee-picture figcaption { margin: 0 0 10px; font-weight: 700; font-size: 0.95rem; color: var(--ink); }
+  .fee-picture .fee-picture-who { margin: 0; font-size: 0.85rem; color: var(--muted); }
+  .fee-picture-row { display: flex; align-items: center; gap: 12px; margin: 4px 0 12px; }
+  .fee-picture-row:last-child { margin-bottom: 0; }
+  .fee-picture-bar { flex: 1; display: flex; height: 18px; }
+  .fee-picture-fee { background: var(--clay); border-radius: 9px 0 0 9px; }
+  .fee-picture-fee:only-child { border-radius: 9px; }
+  .fee-picture-off { border: 2px dashed var(--teal); border-left: 0; border-radius: 0 9px 9px 0; }
+  .fee-picture .fee-picture-figure {
+    margin: 0;
+    min-width: 3.5rem;
+    text-align: right;
+    font-weight: 700;
+    font-size: 1.05rem;
+    line-height: 1.2;
+    color: var(--ink);
+  }
+  .fee-picture-off-label { display: block; font-size: 0.8rem; color: var(--teal); }
+`;
 
 /** Postcard design tokens, copied verbatim from design/index.html. Do not
  * invent new colors — see ROADMAP.md "Design tokens". */
@@ -256,6 +292,10 @@ export const POSTCARD_TOKENS_CSS = `
     font: inherit;
     font-family: ui-sans-serif, system-ui, sans-serif;
     font-size: 16px;
+  }
+  input:focus-visible, select:focus-visible, textarea:focus-visible {
+    outline: 2px solid var(--teal);
+    outline-offset: 2px;
   }
   button, .action {
     display: inline-block;
@@ -488,6 +528,28 @@ export const POSTCARD_TOKENS_CSS = `
   form.pricing-offer-form .pricing-form-actions { margin-top: 16px; }
   form.pricing-offer-form .pricing-per-session,
   form.pricing-offer-form .pricing-pack-save { margin: 4px 0 0; font-size: 0.85rem; }
+  details.type-create[open] + .pack-card,
+  details.type-create[open] + p.muted { margin-top: 20px; }
+  .pack-card-actions { margin-top: 10px; }
+  .pack-card-actions > details { flex: 1 1 calc(50% - 4px); min-width: 0; }
+  .pack-card-actions > details > summary.action {
+    display: block;
+    width: 100%;
+    box-sizing: border-box;
+    margin-top: 8px;
+    text-align: center;
+    list-style: none;
+    cursor: pointer;
+  }
+  .pack-card-actions > details > summary::-webkit-details-marker { display: none; }
+  .pack-card-actions > details > summary.pack-delete-trigger { color: var(--alert); border-color: var(--alert); }
+  .pack-card-actions > details[open] { flex-basis: 100%; }
+  .pack-card-actions > details[open] > summary,
+  .pack-card-actions:has(> details[open]) > details:not([open]) { display: none; }
+  .pack-card:has(details.pack-edit[open]) > .pack-summary { display: none; }
+  .pack-card .type-delete-confirm { margin-top: 8px; }
+  .pack-card .type-delete-confirm > p { margin-top: 0; }
+  .card.policy .row > span:last-child { text-align: right; }
   .pricing-price-field {
     display: flex;
     align-items: center;
@@ -604,6 +666,14 @@ export const POSTCARD_TOKENS_CSS = `
     font-weight: 600;
   }
   .download-custom[hidden] { display: none; }
+  .download-range-span { margin: 4px 0 0; font-size: 0.85rem; }
+  .download-custom-pair {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px 12px;
+    margin-top: 8px;
+  }
+  .download-custom-field label { margin-top: 0; }
   .download-rows { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; }
   .download-row {
     display: flex;
@@ -630,6 +700,12 @@ export const POSTCARD_TOKENS_CSS = `
     pointer-events: none;
   }
   .page-link label { margin-top: 0; }
+  details.invite-coach { margin: 18px 0 10px; }
+  details.invite-coach > summary { cursor: pointer; padding: 10px 0; }
+  details.invite-coach > summary h2 { display: inline; margin: 0; }
+  .invite-rules { margin: 8px 0 0; padding-left: 1.2rem; }
+${FEE_PICTURE_CSS}
+  .invite-notice a { color: var(--teal); }
   button.ghost { background: transparent; color: var(--teal); border: 1px solid var(--teal); }
   a.card { display: block; color: inherit; text-decoration: none; }
   textarea { min-height: 9rem; resize: vertical; line-height: 1.4; }
@@ -650,22 +726,28 @@ export const POSTCARD_TOKENS_CSS = `
   .coach-nav a[aria-current="page"] { color: var(--teal); font-weight: 600; }
   .sms-consent {
     display: flex;
-    gap: 12px;
+    gap: 10px;
     align-items: flex-start;
     margin: 12px 0;
     font-size: 0.95rem;
+    line-height: 1.4;
     color: var(--screen-muted);
     font-family: ui-sans-serif, system-ui, sans-serif;
     cursor: pointer;
   }
+  /* The whole label is the touch target, so the box itself stays
+     checkbox-sized and sits on the first line of the text. */
   .sms-consent input[type="checkbox"] {
-    width: auto;
-    min-width: var(--touch-min);
-    min-height: var(--touch-min);
-    flex-shrink: 0;
-    margin: 0;
+    width: 20px;
+    height: 20px;
+    min-width: 0;
+    min-height: 0;
+    padding: 0;
+    flex: none;
+    margin: 1px 0 0;
     accent-color: var(--teal);
   }
+  .sms-consent-text { flex: 1; min-width: 0; }
   .sms-consent a { color: var(--teal); }
   @media (min-width: 768px) {
     :root { --shell-max: min(640px, 100%); }
@@ -764,13 +846,30 @@ export function coachHeader(active: CoachNavKey, coach: CoachAccountInfo): SafeH
 export const SESSION_CREDITS_EXPLANATION =
   'Session credits are sessions clients paid for but have not used yet.';
 
-export const PLATFORM_FEE_DISCLOSURE =
-  `Coachatron keeps ${APP_FEE_BPS / 100}% of each payment, plus the card company's processing fee from your account.`;
+/** ", never more than $79 a month" while a monthly cap is set
+ * (platformFeeCapCents), else nothing. */
+export function platformFeeCapWords(): string {
+  const cap = platformFeeCapCents();
+  return cap === null ? '' : `, never more than ${formatCoachDollars(cap)} a month`;
+}
+
+/** What Coachatron keeps, at the rate it takes now (platformFeeBps), and
+ * the monthly cap when one is set. */
+export function platformFeeDisclosure(): string {
+  return `Coachatron keeps ${platformFeePercent()} of each payment${platformFeeCapWords()}, plus the card company's processing fee from your account.`;
+}
+
+/** The same line for a week in which Coachatron took less than that from a
+ * payment (SPEC.md §9.6): the rate is then the most it keeps, not what it
+ * kept from each. */
+export function platformFeeDisclosureLowered(): string {
+  return `Coachatron keeps up to ${platformFeePercent()} of each payment${platformFeeCapWords()}, plus the card company's processing fee from your account.`;
+}
 
 export function smsConsentCheckbox(): SafeHtml {
   return html`<label class="sms-consent">
     <input type="checkbox" name="sms_consent" value="1" />
-    Text me booking confirmations, reminders, and session updates from Coachatron. Message frequency varies. Message and data rates may apply. Reply STOP to opt out, HELP for help. Consent is not a condition of purchase. See our <a href="/terms#sms">SMS Terms</a> and <a href="/privacy">Privacy Policy</a>.
+    <span class="sms-consent-text">Text me booking confirmations, reminders, and session updates from Coachatron. Message frequency varies. Message and data rates may apply. Reply STOP to opt out, HELP for help. Consent is not a condition of purchase. See our <a href="/terms#sms">SMS Terms</a> and <a href="/privacy">Privacy Policy</a>.</span>
   </label>`;
 }
 
@@ -839,8 +938,6 @@ ${FAVICON_LINK}
   ${SIGNIN_PAGE_CSS}
   .site-footer { margin-top: 24px; font-size: 0.9rem; }
   .site-footer a { color: var(--teal); }
-  .sms-consent { display: block; margin: 12px 0; font-size: 0.95rem; color: var(--screen-muted); }
-  .sms-consent input { margin-right: 8px; }
   .sms-once { font-size: 0.95rem; }
   .operator { font-size: 0.9rem; color: var(--screen-muted); }
 </style>
@@ -851,23 +948,35 @@ ${FAVICON_LINK}
 </html>`;
 }
 
+// Put inside single-quoted script strings: no apostrophes or backslashes.
+export const CONTACT_HINT_EMAIL = 'We will email a code to this address.';
+export const CONTACT_HINT_EMAIL_INCOMPLETE = 'Finish the email address, like you@example.com.';
+export const CONTACT_HINT_PHONE = 'We will text a code to this phone number.';
+export const CONTACT_HINT_COUNTRY_CODE = 'Start with your country code, like +1 for the US and Canada.';
+export const CONTACT_HINT_NEITHER = 'Enter an email address, or a phone number with its country code, like +1 555 555 0100.';
+
 export const CONTACT_HINT_SCRIPT = raw(`<script>
 (function(){
   var input=document.getElementById('contact');
   var hint=document.getElementById('contact-hint');
+  var consent=document.getElementById('contact-sms-consent');
   if(!input||!hint)return;
+  function show(phone){if(consent)consent.hidden=!phone;}
   function up(){
     var v=input.value.trim();
-    if(!v){hint.textContent='';return;}
+    if(!v){hint.textContent='';show(false);return;}
     if(v.indexOf('@')!==-1){
-      hint.textContent='We will email a code to this address.';
+      hint.textContent=/^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$/.test(v)?'${CONTACT_HINT_EMAIL}':'${CONTACT_HINT_EMAIL_INCOMPLETE}';
+      show(false);
       return;
     }
-    if(/^[\\d\\s()+.-]+$/.test(v)&&/[\\d]/.test(v)){
-      hint.textContent='We will text a code to this phone number (US or Canada +1 only).';
+    if(/^[\\d\\s()+.-]+$/.test(v)&&/\\d/.test(v)){
+      hint.textContent=v.charAt(0)==='+'?'${CONTACT_HINT_PHONE}':'${CONTACT_HINT_COUNTRY_CODE}';
+      show(true);
       return;
     }
-    hint.textContent='Enter an email address or a phone number with country code.';
+    hint.textContent='${CONTACT_HINT_NEITHER}';
+    show(false);
   }
   input.addEventListener('input',up);
   up();
@@ -879,13 +988,28 @@ export const VERIFY_CODE_SCRIPT = raw(`<script>
   var input=document.getElementById('code');
   var form=input&&input.closest('form');
   if(!input||!form)return;
+  var sent=false;
   function digits(v){return v.replace(/\\D/g,'').slice(0,6);}
+  // One submission per page: a second (autofill, then Enter or Continue)
+  // would find the code already used and replace the signed-in page.
+  form.addEventListener('submit',function(e){
+    if(sent){e.preventDefault();return;}
+    sent=true;
+    var b=form.querySelector('button[type=submit]');
+    if(b)b.disabled=true;
+  });
   function onInput(){
     var v=digits(input.value);
     if(input.value!==v)input.value=v;
-    if(v.length===6)form.requestSubmit();
+    if(v.length===6&&!sent)form.requestSubmit();
   }
   input.addEventListener('input',onInput);
+  window.addEventListener('pageshow',function(e){
+    if(!e.persisted)return;
+    sent=false;
+    var b=form.querySelector('button[type=submit]');
+    if(b)b.disabled=false;
+  });
 })();
 </script>`);
 
@@ -927,6 +1051,15 @@ export interface PageHead {
   canonicalPath?: string;
   /** Adds a Message link in the footer on a coach's public pages. */
   coachMessage?: { handle: string; name: string };
+  /** schema.org data for search engines, written as one JSON-LD block in
+   * the head (landing pages only). */
+  jsonLd?: unknown;
+}
+
+/** A JSON-LD block, safe inside <script>: "<" is written as \u003c, so no
+ * value can close the tag. */
+export function jsonLdScript(data: unknown): string {
+  return `<script type="application/ld+json">${JSON.stringify(data).replace(/</g, '\\u003c')}</script>`;
 }
 
 /** The <link rel="canonical"> line, or nothing when the page names no path
@@ -942,7 +1075,7 @@ export function page(title: string, body: SafeHtml, head: PageHead = {}): string
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-${FAVICON_LINK}${canonicalLink(head)}
+${FAVICON_LINK}${canonicalLink(head)}${counterScriptTag(head.canonicalPath)}
 <title>${escapeHtml(title)} — Coachatron</title>
 <style>${POSTCARD_TOKENS_CSS}
   .site-footer { margin-top: 24px; font-size: 0.9rem; }
@@ -1073,11 +1206,12 @@ export const LANDING_CSS = `
   h1 {
     font-weight: 500;
     font-size: clamp(2rem, 4.5vw, 3.25rem);
-    line-height: 1;
+    line-height: 1.05;
     letter-spacing: -0.03em;
     margin: 8px 0 10px;
-    max-width: 22ch;
+    max-width: none;
   }
+  .headline-line { display: block; }
   .lede {
     max-width: 36rem;
     font-size: 1.1rem;
@@ -1088,7 +1222,7 @@ export const LANDING_CSS = `
     gap: 24px;
     align-items: start;
   }
-  #how-it-works, #pricing, #faq { scroll-margin-top: 72px; }
+  #how-it-works, #pricing, #questions { scroll-margin-top: 72px; }
   .box label {
     display: block;
     font-family: ui-sans-serif, system-ui, sans-serif;
@@ -1110,20 +1244,55 @@ export const LANDING_CSS = `
     margin: 0;
   }
   .week-voice {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
     align-self: flex-start;
     width: 56px;
     min-width: 56px;
     height: 56px;
     min-height: 56px;
     margin: 0;
-    padding: 0;
+    padding: 0 10px;
     border-radius: 14px;
     border: 1px solid var(--line);
     background: var(--card);
     color: var(--teal);
-    font-size: 1.35rem;
-    line-height: 1;
+    font-family: ui-sans-serif, system-ui, sans-serif;
+    font-size: 0.9rem;
+    font-weight: 600;
+    line-height: 1.2;
     cursor: pointer;
+  }
+  .week-voice-text { display: none; }
+  .week-voice-glyph { font-size: 1.35rem; line-height: 1; }
+  .field-hint {
+    margin: 8px 0 0;
+    color: var(--muted);
+    font-family: ui-sans-serif, system-ui, sans-serif;
+    font-size: 0.9rem;
+  }
+  .invite-note {
+    margin: 12px 0 0;
+    font-family: ui-sans-serif, system-ui, sans-serif;
+    font-size: 0.9rem;
+    color: var(--muted);
+  }
+  .invite-note a { color: var(--teal); font-weight: 600; }
+  .invite-note-compact { margin-top: 8px; font-size: 0.85rem; }
+  .closing-cta {
+    margin: 0 0 8px;
+    font-family: ui-sans-serif, system-ui, sans-serif;
+    font-size: 1.15rem;
+    font-weight: 600;
+  }
+  .closing-cta a { color: var(--teal); text-decoration: none; }
+  .sms-card-detail {
+    margin: 6px 0 0;
+    font-size: 0.95rem;
+    color: var(--muted);
+    font-weight: 400;
   }
   .week-voice[hidden] { display: none; }
   .voice-status {
@@ -1331,6 +1500,17 @@ export const LANDING_CSS = `
   }
   .faq dd:last-child { border-bottom: 0; margin-bottom: 0; padding-bottom: 0; }
   .price p { color: var(--muted); margin: 0; }
+  #bring-a-coach p + p { margin-top: 12px; }
+  #bring-a-coach .bring-example {
+    background: var(--screen);
+    border: 1px solid var(--line);
+    border-left: 3px solid var(--teal);
+    border-radius: 10px;
+    padding: 12px 14px;
+    color: var(--ink);
+  }
+  #bring-a-coach .fine { font-size: 0.9rem; }
+${FEE_PICTURE_CSS}
   .landing-close {
     margin-top: 36px;
     max-width: 36rem;
@@ -1468,6 +1648,56 @@ export const LANDING_CSS = `
   }
   footer.colophon p { margin: 0 0 8px; }
   footer.colophon a { color: var(--teal); }
+  .story-hero { grid-template-columns: 1fr; max-width: 40rem; }
+  .story-hero .lede { margin-bottom: 20px; }
+  .story-cta-row { margin: 0 0 8px; }
+  .story-action {
+    display: inline-flex;
+    width: auto;
+    min-width: min(100%, 16rem);
+    margin-top: 0;
+  }
+  .story-block {
+    margin-top: 40px;
+    max-width: 38rem;
+    animation: story-in 0.7s ease both;
+  }
+  .story-block:nth-of-type(1) { animation-delay: 0.05s; }
+  .story-block:nth-of-type(2) { animation-delay: 0.12s; }
+  .story-block:nth-of-type(3) { animation-delay: 0.18s; }
+  .story-block:nth-of-type(4) { animation-delay: 0.24s; }
+  .story-block h2 {
+    font-family: "Iowan Old Style", Palatino, Georgia, serif;
+    font-weight: 500;
+    font-size: clamp(1.6rem, 4vw, 2.1rem);
+    letter-spacing: -0.02em;
+    margin: 0 0 12px;
+  }
+  .story-block p {
+    margin: 0 0 14px;
+    font-size: 1.08rem;
+    color: var(--ink);
+  }
+  .story-way {
+    padding: 16px 0;
+    border-top: 1px solid var(--line);
+  }
+  .story-way:last-of-type { border-bottom: 1px solid var(--line); }
+  .story-way strong {
+    display: block;
+    font-family: ui-sans-serif, system-ui, sans-serif;
+    font-size: 0.95rem;
+    font-weight: 700;
+    color: var(--teal);
+    margin-bottom: 6px;
+  }
+  @keyframes story-in {
+    from { opacity: 0; transform: translateY(10px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .story-block { animation: none; }
+  }
   @media (min-width: 900px) {
     .landing-mobile-cta { display: none !important; }
     body.landing-mobile-cta-on { padding-bottom: 0; }
@@ -1487,11 +1717,20 @@ export const LANDING_CSS = `
       align-items: stretch;
     }
     .week-voice {
-      width: 52px;
+      width: auto;
       min-width: 52px;
+      max-width: 11rem;
       height: auto;
       min-height: var(--touch-min);
       align-self: stretch;
+      flex-direction: column;
+      gap: 4px;
+      padding: 8px 6px;
+    }
+    .week-voice-text {
+      display: block;
+      font-size: 0.72rem;
+      text-align: center;
     }
   }
 `;
@@ -1502,12 +1741,13 @@ export function landingPage(title: string, description: string, body: SafeHtml, 
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-${FAVICON_LINK}${canonicalLink(head)}
+${FAVICON_LINK}${canonicalLink(head)}${counterScriptTag(head.canonicalPath)}
 <title>${escapeHtml(title)}</title>
 <meta name="description" content="${escapeHtml(description)}">
 <meta property="og:title" content="${escapeHtml(title)}">
 <meta property="og:description" content="${escapeHtml(description)}">
 <meta property="og:type" content="website">
+<meta property="og:site_name" content="Coachatron">${head.jsonLd === undefined ? '' : `\n${jsonLdScript(head.jsonLd)}`}
 <style>${LANDING_CSS}
   .site-footer { padding: 0 20px 32px; text-align: center; font-size: 0.9rem; }
   .site-footer a { color: var(--teal); }

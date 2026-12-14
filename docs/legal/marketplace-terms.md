@@ -114,9 +114,21 @@ link to show coaches.]
   without a new version of these terms. A higher fee applies to you only
   through a new version that you accept.
 
-[Attorney: lowering or waiving the fee for one coach needs a relay change
-before it can be offered. Today the fee is one rate for every coach in an
-environment, set on the relay and applied at each charge.]
+[Attorney: the relay can take a lower fee on a single payment, and
+Coachatron asks for one only to apply fee credit a coach holds: credit that
+lowers Coachatron's own fee on that coach's client payments, with at least 1
+cent of fee left on each, and is never paid out. A coach comes to hold it
+under the invite rules (`invite-rules.md`), which are built behind a switch
+that is not set in production.
+A lower or waived rate for one coach as such is still not built: without fee
+credit the fee is one rate for every coach in an environment, set on the
+relay and applied at each charge.]
+
+[Attorney: on 2026-12-03 the owner set the fee to 2%, never more than $79
+a month, for every coach. Both lower the fee, so they apply under "We may
+lower or waive the platform fee" without a new version. The 5% above stays
+the most this version allows; a v2 that states 2% and the monthly cap is
+for your pass.]
 
 [Attorney: raising that rate raises it at once for every connected coach,
 including any who never accepted a new version. Accepting a version gates

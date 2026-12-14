@@ -33,6 +33,22 @@ test('the Node running these tests meets engines', () => {
   );
 });
 
+/** Node's test runner starts one worker per core unless told otherwise, and
+ * every worker loads tsx and its own PGlite. Three runs at once on a 16-core
+ * Mac meant about fifty workers, no idle CPU and 44 GB (2026-11-30). The npm
+ * scripts cap it; this keeps the cap from being dropped. */
+test('every npm script that runs the test runner caps its workers at four or fewer', () => {
+  const scripts = (JSON.parse(read('package.json')) as { scripts: Record<string, string> }).scripts;
+  const runners = Object.entries(scripts).filter(([, cmd]) => /(^|\s)--test(\s|$)/.test(cmd));
+  assert.ok(runners.length >= 1, 'no npm script runs node --test');
+  for (const [name, cmd] of runners) {
+    const m = /(^|\s)--test-concurrency=(\d+)(\s|$)/.exec(cmd);
+    assert.ok(m, `script "${name}" runs node --test without --test-concurrency=N`);
+    const workers = Number(m[2]);
+    assert.ok(workers >= 1 && workers <= 4, `script "${name}" asks for ${workers} workers; keep it at 4 or fewer`);
+  }
+});
+
 test('Railway takes its Node version from .nvmrc and no longer has railway.json', () => {
   const iac = read('.railway/railway.ts');
   assert.match(iac, /RAILPACK_NODE_VERSION: nodeVersion\(\)/);

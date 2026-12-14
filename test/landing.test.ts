@@ -11,7 +11,20 @@ import {
   decodeStartCookie,
   START_TEXT_MAX_BYTES,
 } from "../src/lib/startCookie.js";
-import { APP_BASE_URL } from "../src/config.js";
+import {
+  APP_BASE_URL,
+  platformFeeBps,
+  INVITE_COUNTED_MAX,
+  INVITE_CREDIT_BPS,
+  INVITE_CREDIT_WAIT_DAYS,
+  INVITE_WELCOME_CENTS,
+} from "../src/config.js";
+import { standardFeeCents } from "../src/domain/feeCredit.js";
+import { inviteCreditCents } from "../src/domain/inviteCredit.js";
+import { BRING_A_COACH_EXAMPLE_CENTS } from "../src/routes/landing.js";
+import { feePicture } from "../src/routes/coachInvite.js";
+import { LANDING_CSS } from "../src/lib/html.js";
+import { BANNED_WORD } from "./helpers/invite-words.js";
 import { postSignedSms } from "./helpers/sms-webhook.js";
 
 const WEEK = {
@@ -71,7 +84,7 @@ async function signInWithStart(
   await fetch(`${base}/signin/otp`, {
     method: "POST",
     headers: { "content-type": "application/json", cookie: startCookie },
-    body: JSON.stringify({ contact: digits, sms_consent: "1" }),
+    body: JSON.stringify({ contact: `+1${digits}`, sms_consent: "1" }),
     redirect: "manual",
   });
   const code = /code is (\d{6})/.exec(
@@ -131,21 +144,31 @@ test("landing header, hero, sections, voice control, and footer sign-in", async 
     assert.match(body, /site-header[\s\S]*btn-outline[\s\S]*href="\/signin">Sign in</);
     assert.match(body, /href="#how-it-works">How it works</);
     assert.match(body, /href="#pricing">Pricing</);
-    assert.match(body, /href="#faq">FAQ</);
+    assert.match(body, /href="#questions">Questions</);
+    assert.match(body, /href="\/make-it-pay">Make it pay</);
+    assert.match(body, /Looking for ideas\?[\s\S]*href="\/make-it-pay"/);
     assert.match(body, /id="how-it-works"/);
     assert.match(body, /id="pricing"/);
-    assert.match(body, /id="faq"/);
+    assert.match(body, /id="questions"/);
+    assert.match(body, /<h2>Questions<\/h2>/);
     assert.match(body, /For coaches and trainers/);
-    assert.match(body, /<h1>Say your week\. Start taking bookings\.<\/h1>/);
-    assert.match(body, /Tell us your week in plain words/);
+    assert.match(body, /headline-line">Say your week\.<\/span>/);
+    assert.match(body, /headline-line">Start taking bookings\.<\/span>/);
+    assert.match(body, /give you a link clients can book and pay on, in about five minutes, right from your phone/);
+    assert.match(body, /Tell us about your week/);
+    assert.match(body, /Include your days, times, prices, and how many can join/);
     assert.match(body, /id="week-voice"/);
     assert.match(body, /aria-label="Talk instead of typing"/);
     assert.match(body, /SpeechRecognition/);
-    assert.match(body, /Voice isn't available here/);
+    assert.match(body, /Voice isn't available here, but you can type it in instead/);
+    assert.match(body, /Listening… tap when you're done/);
+    assert.match(body, /Got it! Feel free to edit anything below/);
+    assert.match(body, /We only take .+ when a client pays you/);
     assert.match(body, /Already set up\? <a href="\/signin">Sign in<\/a>/);
     assert.doesNotMatch(body, /Tap the mic on your keyboard/);
+    assert.doesNotMatch(body, /href="#faq"/);
     assert.match(body, /class="landing-close"/);
-    assert.match(body, /Ready\? Say your week\./);
+    assert.match(body, /Ready\? Tell us your week/);
     assert.match(body, /landing-close[\s\S]*href="#week">Set it up</);
     assert.match(body, /id="week-cta"/);
     assert.match(body, /id="landing-mobile-cta"/);
@@ -154,6 +177,23 @@ test("landing header, hero, sections, voice control, and footer sign-in", async 
     assert.match(body, /landing-mobile-cta[\s\S]*min-height:\s*54px/);
     assert.match(body, /mailto:support@coachatron\.com">Contact</);
   });
+});
+
+test("with COACH_INVITES set the landing shows the invite-only note and request mailto", async () => {
+  const prev = process.env.COACH_INVITES;
+  process.env.COACH_INVITES = "email:coach@example.com";
+  try {
+    await withServer(async (base) => {
+      const body = await (await fetch(`${base}/`)).text();
+      assert.match(body, /Coachatron is invite-only while we test/);
+      assert.match(body, /Ask us for one/);
+      assert.match(body, /mailto:support@coachatron\.com\?subject=Coachatron%20invite%20request/);
+      assert.match(body, /Invite-only while we test/);
+    });
+  } finally {
+    if (prev === undefined) delete process.env.COACH_INVITES;
+    else process.env.COACH_INVITES = prev;
+  }
 });
 
 test("the text line is hidden until COACHATRON_SMS_NUMBER is set", async () => {
@@ -165,6 +205,7 @@ test("the text line is hidden until COACHATRON_SMS_NUMBER is set", async () => {
       assert.match(body, /sms:\+15551230000/);
       assert.match(body, /\(555\) 123-0000/);
       assert.match(body, /Or just text it/);
+      assert.match(body, /set it up with you/);
       assert.match(body, /sms-card/);
       assert.match(body, /sms-number/);
       assert.match(body, /href="\/sms"/);
@@ -272,12 +313,14 @@ test("the start cookie survives a model error and prefills the setup box", async
   await withRelay(async (relay) => {
     await freshDb();
     setComplete(fakeComplete(new Error("timeout")));
+    // No day or time in it, so the text alone cannot make a draft either.
+    const said = "I coach keepers and the kids love it";
     try {
       await withServer(async (base) => {
         const startRes = await fetch(`${base}/start`, {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ text: WEEK_TEXT }),
+          body: JSON.stringify({ text: said }),
           redirect: "manual",
         });
         const startCookie = cookieNamed(startRes, "cx_start")!;
@@ -305,9 +348,9 @@ test("the start cookie survives a model error and prefills the setup box", async
           })
         ).text();
         assert.match(page, /couldn&#39;t read that/);
-        assert.ok(page.includes(`>${WEEK_TEXT}<`));
+        assert.ok(page.includes(`>${said}<`));
 
-        const edited = `${WEEK_TEXT} Privates Saturday at 9am, 45 minutes, $70.`;
+        const edited = `${said}. Sessions are an hour, $35.`;
         const retry = await fetch(`${base}/app/setup`, {
           method: "POST",
           headers: {
@@ -477,4 +520,152 @@ test("the landing page still has no sport-specific words when the SMS number is 
     if (prev === undefined) delete process.env.COACHATRON_SMS_NUMBER;
     else process.env.COACHATRON_SMS_NUMBER = prev;
   }
+});
+
+// ---- "Bring a coach": only while an invite can lower a fee ----
+
+/** Runs `fn` with COACH_INVITE_LINKS set to `value` (undefined unsets it). */
+async function withInviteLinks(value: string | undefined, fn: () => Promise<void>): Promise<void> {
+  const prev = process.env.COACH_INVITE_LINKS;
+  if (value === undefined) delete process.env.COACH_INVITE_LINKS;
+  else process.env.COACH_INVITE_LINKS = value;
+  try {
+    await fn();
+  } finally {
+    if (prev === undefined) delete process.env.COACH_INVITE_LINKS;
+    else process.env.COACH_INVITE_LINKS = prev;
+  }
+}
+
+function bringACoachSection(body: string): string {
+  const m = body.match(/<section class="price" id="bring-a-coach">[\s\S]*?<\/section>/);
+  assert.ok(m, "the Bring a coach section is on the page");
+  return m[0];
+}
+
+function bringACoachFaq(body: string): string {
+  const m = body.match(/<dt>Do I get paid for inviting coaches\?<\/dt>\s*<dd>[\s\S]*?<\/dd>/);
+  assert.ok(m, "the FAQ answer is on the page");
+  return m[0];
+}
+
+const visibleText = (fragment: string) => fragment.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+
+for (const value of [undefined, "on"]) {
+  test(`the landing page says nothing about a lower fee with COACH_INVITE_LINKS ${value ?? "unset"}`, async () => {
+    await withInviteLinks(value, async () => {
+      await withServer(async (base) => {
+        const body = await (await fetch(`${base}/`)).text();
+        assert.doesNotMatch(body, /id="bring-a-coach"/);
+        assert.doesNotMatch(body, /Bring a coach you know/);
+        assert.doesNotMatch(body, /Do I get paid for inviting coaches\?/);
+        assert.doesNotMatch(body, /fee goes down/i);
+      });
+    });
+  });
+}
+
+test("with COACH_INVITE_LINKS=credit the landing page shows Bring a coach, after Pricing, with no database", async () => {
+  await withInviteLinks("credit", async () => {
+    await withServer(async (base) => {
+      const res = await fetch(`${base}/`);
+      assert.equal(res.status, 200);
+      const body = await res.text();
+      const section = visibleText(bringACoachSection(body));
+      assert.match(
+        section,
+        /^Bring a coach you know Your fee goes down while they coach here\. Our fee on a \$100 payment A client pays the coach you invited \$2 A week later, a client pays you \$1\.50 \$0\.50 off Once clients can pay you/,
+        "the fee picture comes right under the lede",
+      );
+      assert.match(section, /25% of our fee comes off our fee on your own client payments, a week later\. Their fee stays the same\./);
+      assert.match(section, /a coach you invited is paid \$1,000 in a month\. We keep \$20 of it as our 2%, and \$5 comes off your fees\./);
+      assert.match(section, /The coach you invite gets \$10 off our fee on their first client payments\./);
+      assert.match(section, /Nothing is paid out, and a sign-up alone changes nothing\./);
+      assert.match(section, /Coaches they invite do not count for you\. Up to 25 coaches count\./);
+      assert.match(section, /A refunded payment stops counting\./);
+      assert.match(section, /will say so on your Payments screen first\./);
+      assert.match(
+        visibleText(bringACoachFaq(body)),
+        /No\. Nothing is paid out\. Your fee goes down while coaches you invited are paid here\./,
+      );
+      assert.ok(body.indexOf('id="pricing"') < body.indexOf('id="bring-a-coach"'), "after Pricing");
+      assert.ok(body.indexOf('id="bring-a-coach"') < body.indexOf('class="landing-close"'), "before the close");
+      assert.doesNotMatch(body, /keeper|goalie|soccer/i);
+    });
+  });
+});
+
+test("with a monthly cap, Bring a coach says once that what comes off still lowers a capped fee, and without one says nothing of it", async () => {
+  const prev = process.env.PLATFORM_FEE_CAP_CENTS;
+  try {
+    await withInviteLinks("credit", async () => {
+      await withServer(async (base) => {
+        const section = async () => visibleText(bringACoachSection(await (await fetch(`${base}/`)).text()));
+        process.env.PLATFORM_FEE_CAP_CENTS = "7900";
+        const capped = await section();
+        assert.match(capped, /Their fee stays the same\. If you reach \$79 a month, what comes off still lowers what you pay\. /);
+        assert.equal(capped.split("If you reach").length, 2, "once");
+        delete process.env.PLATFORM_FEE_CAP_CENTS;
+        const uncapped = await section();
+        assert.doesNotMatch(uncapped, /If you reach|\$79/);
+        assert.match(uncapped, /Their fee stays the same\. /);
+      });
+    });
+  } finally {
+    if (prev === undefined) delete process.env.PLATFORM_FEE_CAP_CENTS;
+    else process.env.PLATFORM_FEE_CAP_CENTS = prev;
+  }
+});
+
+test("the Bring a coach figures are the ones the fee arithmetic gives", async () => {
+  const fee = standardFeeCents(BRING_A_COACH_EXAMPLE_CENTS);
+  const off = inviteCreditCents(fee);
+  const dollars = (cents: number) => `$${(cents / 100).toLocaleString("en-US")}`;
+  assert.equal(dollars(BRING_A_COACH_EXAMPLE_CENTS), "$1,000");
+  assert.equal(dollars(fee), "$20");
+  assert.equal(dollars(off), "$5");
+  assert.equal(dollars(INVITE_WELCOME_CENTS), "$10");
+  assert.equal(INVITE_CREDIT_BPS, 2500);
+  assert.equal(platformFeeBps(), 200);
+  assert.equal(INVITE_CREDIT_WAIT_DAYS, 7);
+  assert.equal(INVITE_COUNTED_MAX, 25);
+  await withInviteLinks("credit", async () => {
+    await withServer(async (base) => {
+      const section = visibleText(bringACoachSection(await (await fetch(`${base}/`)).text()));
+      assert.ok(section.includes(`paid ${dollars(BRING_A_COACH_EXAMPLE_CENTS)} in a month`));
+      assert.ok(section.includes(`We keep ${dollars(fee)} of it as our ${platformFeeBps() / 100}%`));
+      assert.ok(section.includes(`and ${dollars(off)} comes off your fees`));
+      assert.ok(section.includes(`gets ${dollars(INVITE_WELCOME_CENTS)} off our fee`));
+      assert.ok(section.includes(`${INVITE_CREDIT_BPS / 100}% of our fee`));
+      assert.ok(section.includes(`Up to ${INVITE_COUNTED_MAX} coaches count`));
+    });
+  });
+});
+
+test("the fee picture on the landing page is the one Payments shows, in the page's own words", async () => {
+  await withInviteLinks("credit", async () => {
+    await withServer(async (base) => {
+      const section = bringACoachSection(await (await fetch(`${base}/`)).text());
+      const picture = section.match(/<figure class="fee-picture">[\s\S]*?<\/figure>/);
+      assert.ok(picture, "the section holds the fee picture");
+      assert.equal(picture[0], feePicture("Our fee").value);
+      // The same bars and figures as on Payments: only the name of the fee differs.
+      assert.equal(picture[0].replace("Our fee", "X"), feePicture("Coachatron's fee").value.replace("Coachatron&#39;s fee", "X"));
+      assert.match(LANDING_CSS, /\.fee-picture-off \{/, "the landing page carries the picture's styles");
+    });
+  });
+});
+
+test("the Bring a coach section and its FAQ answer use none of the invite program's banned words", async () => {
+  await withInviteLinks("credit", async () => {
+    await withServer(async (base) => {
+      const body = await (await fetch(`${base}/`)).text();
+      for (const [label, fragment] of [
+        ["section", bringACoachSection(body)],
+        ["faq", bringACoachFaq(body)],
+      ] as const) {
+        assert.doesNotMatch(visibleText(fragment), BANNED_WORD, label);
+      }
+    });
+  });
 });

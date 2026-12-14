@@ -15,7 +15,7 @@ import {
   type CoachRow,
   type Contact,
 } from '../domain/auth.js';
-import { html, operatorLine, page, raw, smsConsentCheckbox } from '../lib/html.js';
+import { html, operatorLine, page, raw, smsConsentCheckbox, type SafeHtml } from '../lib/html.js';
 import { postAlert } from '../lib/alerts.js';
 import { formatCoachDollars, formatLocal } from '../lib/time.js';
 import { atPlace } from '../domain/locations.js';
@@ -47,7 +47,8 @@ import {
   rosterMemberByOptInToken,
   type RosterOptIn,
 } from '../domain/cascade.js';
-import { buyerEmail, cameBackFromPaying, connectBuyUrl } from '../relay/buy-link.js';
+import { buyerEmail, cameBackFromPaying, connectBuyUrl, type CheckoutPurchase } from '../relay/buy-link.js';
+import { feeCreditCheckoutUrl } from '../domain/feeCredit.js';
 import { hasActiveConsent, isOptedOut, optedOutNotice, recordConsent } from '../domain/sms-consent.js';
 import {
   BOOKING_HOLD_LIMITS,
@@ -93,6 +94,7 @@ import { cancelRefundState, cancelUnderPolicy, inTimeCancel, type CancelRefundSt
 import { cancelRefundNote, checkoutCancelLine, inTimeCancelNote } from './cancelRefund.js';
 import {
   BOOKING_HOLD_MINUTES,
+  coachInviteStage,
   OTP_DAILY_MAX_PER_CONTACT,
   SMS_BRAND,
   SMS_OPT_IN_CONFIRMATION,
@@ -261,6 +263,25 @@ function consentMeta(req: Request, source: string): { ip: string | null; userAge
   };
 }
 
+/** On the Privacy Policy only while coach invite links are on (SPEC.md
+ * §9.6): what is kept when a coach signs up with another coach's link, and
+ * who sees what. `lowersFee`: an invite can lower a fee (COACH_INVITE_LINKS
+ * is "credit"), so the section also says what the coach who invited them
+ * sees of that, and what they can tell from it. */
+function invitesBetweenCoaches(lowersFee: boolean): SafeHtml {
+  return html`<h2>Invites between coaches</h2>
+        <p>
+          A coach can invite another coach with a link. When someone signs up with it, Coachatron keeps a record of which coach invited them, and the coach who invited them sees their name. Coachatron does not text or email anyone because a coach invited them, and no screen takes another person's phone number or email for an invite. When sign-up is open to everyone, a coach can sign up without the invite. A person who opens an invite link sees the name of the coach who sent it.
+        </p>${
+          lowersFee
+            ? html`
+        <p>
+          When clients pay a coach who signed up with an invite link, part of Coachatron's fee on that payment can come off Coachatron's fee for the coach who invited them. Coachatron keeps a record of which notice about this the coach who signed up was shown, and when. The coach who invited them sees how much came off their own Coachatron fee each week. From that amount they can tell about how much the coaches they invited are paid in total. With one invited coach, that is about that coach's total. They see nothing else about an invited coach's clients, sessions, prices or payments.
+        </p>`
+            : raw('')
+        }`;
+}
+
 publicRouter.get('/privacy', (_req, res) => {
   res.status(200).send(
     page(
@@ -273,7 +294,12 @@ publicRouter.get('/privacy', (_req, res) => {
         </p>
         <p>
           We do not share, sell, or provide your mobile phone number or SMS opt-in data to third parties or affiliates for marketing or promotional purposes.
-        </p>`,
+        </p>
+        <h2>Page visits</h2>
+        <p>
+          We count page visits on our public pages with Umami, an open-source counter we run on our own server. It sets no cookies, is not used on signed-in pages, and does not collect names, emails or IP addresses we can tie to you.
+        </p>
+        ${coachInviteStage() === 'off' ? raw('') : invitesBetweenCoaches(coachInviteStage() === 'credit')}`,
       { canonicalPath: '/privacy' },
     ),
   );
@@ -1211,6 +1237,8 @@ const CODE_GONE = {
   'used-up': 'That code had too many wrong tries. Ask for a new one.',
   none: 'That code has expired or was already used. Ask for a new one.',
   expired: 'That code has expired. Send a new code.',
+  used: 'That code was already used. Ask for a new one.',
+  replaced: 'That code was replaced by a newer one. Use the latest code we sent.',
 } as const;
 
 /** Texts a code that proves the booking's phone, and stores it only once
@@ -1233,6 +1261,16 @@ async function sendCreditCode(db: DbClient, phone: string): Promise<SendOutcome 
   }
   if (outcome === 'sent') await createOtp(db, { kind: 'phone', phone }, { code, purpose: 'credits' });
   return outcome;
+}
+
+/** Where a parent goes to pay for a purchase. When the coach holds fee
+ * credit that lowers the fee on it (SPEC.md §9.6), the relay's page for a
+ * checkout the app asked for; in every other case, and in any doubt, the
+ * signed buy link at the standard fee, exactly as before. Only the signed
+ * buy link can throw here. */
+async function payUrl(db: DbClient, req: Request, coach: CoachRow, purchase: CheckoutPurchase): Promise<string> {
+  const lowerFee = await feeCreditCheckoutUrl(db, { ...purchase, coachId: coach.id, clientKey: clientKey(req) }, new Date());
+  return lowerFee ?? connectBuyUrl(purchase);
 }
 
 publicRouter.post('/c/:handle/checkout/:token', async (req, res) => {
@@ -1443,7 +1481,7 @@ publicRouter.post('/c/:handle/checkout/:token', async (req, res) => {
     if (mode === 'dropin') {
       // The relay's buy link names one amount, with no quantity: several
       // children are one charge of the price for each (SPEC.md §9.5).
-      const url = connectBuyUrl({
+      const url = await payUrl(db, req, coach, {
         seller: recipientKey,
         amountCents: ctx.session.price_cents * children,
         bookingId,
@@ -1464,7 +1502,7 @@ publicRouter.post('/c/:handle/checkout/:token', async (req, res) => {
         res.status(404).send(notFound());
         return;
       }
-      const url = connectBuyUrl({
+      const url = await payUrl(db, req, coach, {
         seller: recipientKey,
         amountCents: pkg.price_cents,
         bookingId,
@@ -1486,7 +1524,7 @@ publicRouter.post('/c/:handle/checkout/:token', async (req, res) => {
         res.status(404).send(notFound());
         return;
       }
-      const url = connectBuyUrl({
+      const url = await payUrl(db, req, coach, {
         seller: recipientKey,
         amountCents: plan.price_cents,
         bookingId,

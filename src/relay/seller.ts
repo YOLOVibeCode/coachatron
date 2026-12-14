@@ -108,6 +108,93 @@ export async function startSellerOnboarding(
   return url;
 }
 
+/** How long the app waits for the relay to make a checkout. The parent is
+ * waiting on this call; past it they are sent to the signed buy link. A
+ * caller that has already kept the parent waiting gives the call only what
+ * is left of this (`timeoutMs`). */
+export const CHECKOUT_TIMEOUT_MS = 8000;
+
+export interface SellerCheckout {
+  /** The relay's ref for the hosted checkout; null when the answer named none. */
+  checkoutRef: string | null;
+  /** The relay's ref for the order behind it. */
+  orderRef: string | null;
+  /** Whether the checkout takes test or live money, as the relay says. */
+  mode: 'test' | 'live' | null;
+  /** What the checkout charges; null when the answer named no amount that
+   * is a whole number of cents from 0 to MAX_CENTS. */
+  amountCents: number | null;
+  /** The application fee the checkout takes; null in the same cases. */
+  feeCents: number | null;
+}
+
+/** The most cents the app keeps anywhere: its columns for cents are 32-bit
+ * integers. */
+const MAX_CENTS = 2_147_483_647;
+
+const refOrNull = (value: unknown): string | null => (typeof value === 'string' && value ? value : null);
+/** A whole number of cents from 0 to MAX_CENTS, or null. A number outside
+ * that is not an amount or a fee, so it is read as none and fails the
+ * caller's check like a missing one. It is then never handed to the
+ * database, which would refuse it with a message that quotes it. */
+const centsOrNull = (value: unknown): number | null =>
+  typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= MAX_CENTS ? value : null;
+
+/**
+ * Asks the relay for a hosted checkout of one amount paid to this seller,
+ * through its authenticated charge route
+ * (`POST /connect/:product/recipients/:seller/charge`). With `feeBps` the
+ * checkout takes that application fee, which may be lower than the
+ * product's own; without it the relay takes the product's fee, as it does
+ * for a signed buy link. The parent pays on the relay's page for the
+ * checkout ref this returns. Nothing here moves money. A refusal throws
+ * SellerError with the relay's status and code.
+ */
+export async function createSellerCheckout(
+  sellerKey: string,
+  args: {
+    /** The buyer ref, exactly as a signed buy link carries it. */
+    userId: string;
+    email: string;
+    returnUrl: string;
+    idempotencyKey: string;
+    amountCents: number;
+    description: string;
+    feeBps?: number;
+    /** The seller's payment account takes live money (false: test money),
+     * as the relay itself reported it. The call names that mode, so it asks
+     * for nothing the relay would not choose by itself. */
+    live: boolean;
+    /** How long to wait for the answer. CHECKOUT_TIMEOUT_MS when not given. */
+    timeoutMs?: number;
+  },
+): Promise<SellerCheckout> {
+  const body: Record<string, unknown> = {
+    userId: args.userId,
+    email: args.email,
+    returnUrl: args.returnUrl,
+    idempotencyKey: args.idempotencyKey,
+    amountCents: args.amountCents,
+    description: args.description,
+  };
+  if (args.feeBps !== undefined) body.feeBps = args.feeBps;
+  const res = await relayFetch(sellerPath(sellerKey, '/charge'), {
+    method: 'POST',
+    headers: { 'x-store-mode': args.live ? 'live' : 'test' },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(args.timeoutMs ?? CHECKOUT_TIMEOUT_MS),
+  });
+  if (!res.ok) return fail(res);
+  const out = ((await res.json()) ?? {}) as Record<string, unknown>;
+  return {
+    checkoutRef: refOrNull(out.checkoutRef),
+    orderRef: refOrNull(out.orderRef),
+    mode: relayMode(out.mode),
+    amountCents: centsOrNull(out.amountCents),
+    feeCents: centsOrNull(out.feeCents),
+  };
+}
+
 /** How long a refund call may take before the app stops waiting. The same
  * idempotency key is sent again on the next try, so a refund the relay made
  * while the app was not listening is never made twice. */

@@ -131,21 +131,21 @@ test('an email already on another account cannot be typed at a phone sign-up, pr
     await createCoach(db, { phone: null, email: 'dana@example.com', name: 'Dana', tz: 'America/Chicago' });
     await createCoach(db, { phone: '+15550303030', email: 'lee@example.com', name: 'Lee', tz: 'America/Chicago' });
     await withServer(async (base) => {
-      await post(base, '/signin/otp', { contact: '5550404040' });
+      await post(base, '/signin/otp', { contact: '+15550404040' });
       const code = /code is (\d{6})/.exec(relay.sms.at(-1)!.body)![1];
       const verify = await postVerify(base, '+15550404040', code);
       const jar = cookieJar(verify);
       const proved = await post(base, '/signin/profile', { name: 'Other', extra: 'Dana@example.com', tz: 'America/Chicago' }, jar);
       assert.equal(proved.status, 303);
       assert.match(proved.headers.get('location') ?? '', /\/signin\/link/);
-      await post(base, '/signin/otp', { contact: '5550404040', sms_consent: '1' });
+      await post(base, '/signin/otp', { contact: '+15550404040', sms_consent: '1' });
       const code2 = /code is (\d{6})/.exec(relay.sms.at(-1)!.body)![1];
       const verify2 = await postVerify(base, '+15550404040', code2);
       const jar2 = cookieJar(verify2);
       const unproved = await post(base, '/signin/profile', { name: 'Other', extra: 'lee@example.com', tz: 'America/Chicago' }, jar2);
       assert.equal(unproved.status, 422);
       assert.match(await unproved.text(), /That email is already on another account\. Leave it out, or use a different one\./);
-      await post(base, '/signin/otp', { contact: '5550404040', sms_consent: '1' });
+      await post(base, '/signin/otp', { contact: '+15550404040', sms_consent: '1' });
       const code3 = /code is (\d{6})/.exec(relay.sms.at(-1)!.body)![1];
       assert.equal((await signUpNewCoach(base, '+15550404040', code3, 'Other')).status, 303, 'without it the join goes through');
     });
@@ -195,4 +195,74 @@ test('existing coaches who joined by email, or entered an emailed code, keep ema
     { handle: 'c', verified: false },
     { handle: 'd', verified: false },
   ]);
+});
+
+test('an email proved at sign-up comes off the account that only typed it, also when a mobile is added and confirmed', async () => {
+  await withRelay(async (relay) => {
+    const db = await freshDb();
+    // Lee joined by text and typed this email without ever confirming it.
+    await createCoach(db, { phone: '+15550303030', email: 'robin@example.com', name: 'Lee', tz: 'America/Chicago' });
+    await withServer(async (base) => {
+      // Robin proves the email with an emailed code, then adds a mobile.
+      await post(base, '/signin/otp', { contact: 'robin@example.com' });
+      const verify = await postVerify(base, 'robin@example.com', emailedCode(relay.emails.at(-1)!.subject));
+      assert.match(verify.headers.get('location') ?? '', /\/signin\/profile/);
+      const added = await post(
+        base,
+        '/signin/profile',
+        { name: 'Robin', extra: '5550606060', sms_consent: '1', tz: 'America/Chicago' },
+        cookieJar(verify),
+      );
+      assert.equal(added.headers.get('location'), '/signin/confirm-phone');
+      const code = /code is (\d{6})/.exec(relay.sms.at(-1)!.body)![1];
+      const confirmed = await post(base, '/signin/confirm-phone', { code }, cookieJar(added));
+      assert.equal(confirmed.status, 303, 'the account is made, not an error page');
+      const robinId = await coachOf(db, sessionCookie(confirmed));
+
+      const robin = await findCoachById(db, robinId);
+      assert.equal(robin?.email, 'robin@example.com');
+      assert.equal(robin?.email_verified, true);
+      assert.equal(robin?.phone, '+15550606060');
+      // The account that only typed it keeps its mobile and loses the email.
+      const lee = (await db.query<{ email: string; phone: string }>("select email, phone from coach where name = 'Lee'")).rows[0];
+      assert.deepEqual(lee, { email: '', phone: '+15550303030' });
+      // Consent to texts is recorded for the mobile the code proved.
+      const consent = await db.query<{ source: string }>("select source from sms_consent where phone = '+15550606060'");
+      assert.deepEqual(consent.rows.map((row) => row.source), ['/signin/profile']);
+    });
+  });
+});
+
+test('a second mobile typed at a mobile sign-up is not taken, and no consent to texts is recorded for it', async () => {
+  await withRelay(async (relay) => {
+    const db = await freshDb();
+    await withServer(async (base) => {
+      await post(base, '/signin/otp', { contact: '+15550707070', sms_consent: '1' });
+      const code = /code is (\d{6})/.exec(relay.sms.at(-1)!.body)![1];
+      const verify = await postVerify(base, '+15550707070', code);
+      const jar = cookieJar(verify);
+      const texts = relay.sms.length;
+
+      // The form asks for an email here. A second mobile, sent by hand with
+      // the texts box ticked, has not been shown to be theirs.
+      const second = await post(base, '/signin/profile', { name: 'Kit', extra: '5550808080', sms_consent: '1', tz: 'America/Chicago' }, jar);
+      assert.equal(second.status, 422);
+      assert.match(await second.text(), /You signed in with a mobile already\. Enter an email here, or skip for now\./);
+      assert.equal(relay.sms.length, texts, 'nothing is texted to it');
+      assert.equal(Number((await db.query<{ n: string }>('select count(*)::text as n from coach')).rows[0].n), 0, 'no account yet');
+      assert.equal(
+        Number((await db.query<{ n: string }>("select count(*)::text as n from sms_consent where phone = '+15550808080'")).rows[0].n),
+        0,
+        'no consent for a number nobody proved',
+      );
+
+      // Without it the sign-up finishes, with consent for the number the code proved.
+      const done = await post(base, '/signin/profile', { name: 'Kit', skip: '1', tz: 'America/Chicago' }, jar);
+      assert.equal(done.status, 303);
+      const kit = await findCoachById(db, await coachOf(db, sessionCookie(done)));
+      assert.equal(kit?.phone, '+15550707070');
+      const consent = await db.query<{ phone: string; source: string }>('select phone, source from sms_consent order by phone');
+      assert.deepEqual(consent.rows, [{ phone: '+15550707070', source: '/signin/otp' }]);
+    });
+  });
 });

@@ -147,6 +147,9 @@ export interface OutboundText {
   template: string;
   /** Optional ceiling on this template to this number in 24 hours. */
   perRecipientDailyMax?: number;
+  /** Logged instead of `body` when the send carries a number that must not
+   * land in `message_log` (the other person's number on an invite text). */
+  logBody?: string;
   /** Set off by someone who is not signed in, so it counts against an
    * app-wide budget (visitorTextLimits). From a web form: 'always' (a
    * sign-in code, an opt-in confirmation), or 'new-number' only when no
@@ -194,7 +197,7 @@ export function composeText(body: string, template: string): string {
 /** True when this body goes out whole as one segment, with nothing cut to
  * make room for the brand or the opt-out line. Texts that carry a link use
  * it to pick a shorter wording instead of losing the end of the link, and
- * the assistant's questions to keep their "Reply Y." */
+ * the assistant's questions to keep the review link. */
 export function fitsOneSegment(body: string, template: string): boolean {
   return segmentRoom(body, template) >= 0;
 }
@@ -349,21 +352,22 @@ async function log(
 
 export async function sendText(db: DbClient, msg: OutboundText, now: Date = new Date()): Promise<SendOutcome> {
   const body = composeText(msg.body, msg.template);
+  const recorded = msg.logBody != null ? composeText(msg.logBody, msg.template) : body;
   if (!canText(msg.to)) {
-    await log(db, msg, body, 'refused-destination', null, now);
+    await log(db, msg, recorded, 'refused-destination', null, now);
     return 'refused';
   }
   if (await isOptedOut(db, msg.to)) {
-    await log(db, msg, body, 'refused-opt-out', null, now);
+    await log(db, msg, recorded, 'refused-opt-out', null, now);
     return 'refused';
   }
   if (!ONE_TIME_TEMPLATES.has(msg.template) && !(await hasActiveConsent(db, msg.to))) {
-    await log(db, msg, body, 'refused-no-consent', null, now);
+    await log(db, msg, recorded, 'refused-no-consent', null, now);
     return 'refused';
   }
   const hit = await ceilingHit(db, msg, now);
   if (hit) {
-    await log(db, msg, body, `capped-${hit}`, null, now);
+    await log(db, msg, recorded, `capped-${hit}`, null, now);
     console.warn(`sms: ${hit} ceiling reached, not sending ${msg.template} (coach ${msg.coachId ?? '-'})`);
     return 'capped';
   }
@@ -373,9 +377,9 @@ export async function sendText(db: DbClient, msg: OutboundText, now: Date = new 
   let reservedRow: number | null = null;
   const budget = await budgetOf(db, msg);
   if (budget !== null) {
-    const reserved = await reserveBudgetedText(db, msg, body, budget, now);
+    const reserved = await reserveBudgetedText(db, msg, recorded, budget, now);
     if ('hit' in reserved) {
-      await log(db, msg, body, `capped-${reserved.hit}`, null, now, 'sms', budget);
+      await log(db, msg, recorded, `capped-${reserved.hit}`, null, now, 'sms', budget);
       console.warn(`sms: ${reserved.hit} ceiling reached, not sending ${msg.template} (coach ${msg.coachId ?? '-'})`);
       return 'busy';
     }
@@ -383,7 +387,7 @@ export async function sendText(db: DbClient, msg: OutboundText, now: Date = new 
   }
   // How the send ended: on the reserved row, or on a row of its own.
   const record = async (status: string, providerId: string | null) => {
-    if (reservedRow === null) await log(db, msg, body, status, providerId, now);
+    if (reservedRow === null) await log(db, msg, recorded, status, providerId, now);
     else await db.query('update message_log set status = $2, provider_id = $3 where id = $1', [reservedRow, status, providerId]);
   };
   let sent: SendSmsResult;
@@ -412,6 +416,19 @@ export async function sendText(db: DbClient, msg: OutboundText, now: Date = new 
   }
   await record('failed', null);
   throw new RelayHttpError(`relay sms send failed: ${sent.code} ${sent.message}`, sent.status);
+}
+
+/** Records a reply that rode the inbound TwiML instead of the send path:
+ * the relay was down, busy, or refused, and the coach still needs the
+ * words. Counted as sent (Twilio delivers the TwiML) with provider_id
+ * `twiml`. `body` is the composed one-segment text, same as a relay send. */
+export async function logTwimlReply(
+  db: DbClient,
+  msg: Pick<OutboundText, 'to' | 'template' | 'coachId'>,
+  body: string,
+  now: Date = new Date(),
+): Promise<void> {
+  await log(db, msg, body, 'sent', 'twiml', now);
 }
 
 export interface OutboundEmail {

@@ -268,7 +268,8 @@ Handle generation: slugify `coach.name` (lowercase, `[a-z0-9]+` joined by
 it, never recompute it.
 
 Must not change: `APP_FEE_BPS`, the `coach.fee_bps` default of `500`, or any
-`SPEC.md`/`docs/PLATFORM.md` text. Do not add a password field anywhere —
+`SPEC.md`/`docs/PLATFORM.md` text. *(Superseded 2026-12-03: the owner set the
+fee to 2%, read from `PLATFORM_FEE_BPS`; SPEC.md §9.3.)* Do not add a password field anywhere —
 phone + OTP is the only coach credential per `SPEC.md §7.1`.
 
 ---
@@ -493,7 +494,8 @@ Routes `src/routes/public.ts` additions:
   (`{ name, price_cents, credits_per_month }`) rows for the signed-in coach
 
 Must not change: `appFeeBps` stays `500` on every call, in both `charge()`
-and `subscribe()`. Do not import a Stripe or Square SDK — `connectHub.ts` only ever
+and `subscribe()`. *(Superseded 2026-12-03: the rate is 2%, read from
+`PLATFORM_FEE_BPS`; SPEC.md §9.3.)* Do not import a Stripe or Square SDK — `connectHub.ts` only ever
 calls `fetch` against `RELAY_BASE_URL`.
 
 ---

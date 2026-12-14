@@ -1,8 +1,18 @@
 import crypto from 'node:crypto';
-import type { DbClient } from '../db/client.js';
+import { inTransaction, type DbClient } from '../db/client.js';
+import { postAlert } from '../lib/alerts.js';
 import { toE164 } from '../lib/phone.js';
 import { OTP_MAX_ATTEMPTS } from '../config.js';
-import { CoachInviteRequired, signupAllowed } from './invites.js';
+import {
+  CoachInviteRequired,
+  countAdmitted,
+  INVITE_LINK_FULL,
+  inviteAdmitLimit,
+  lockInviter,
+  recordInviter,
+  signupAllowed,
+} from './invites.js';
+import { tellAtSignUp, type NoticeShown } from './inviteCredit.js';
 
 export const OTP_TTL_MINUTES = 10;
 const SESSION_TTL_DAYS = 30;
@@ -112,8 +122,10 @@ export async function createOtp(
 export type OtpCheck =
   | { ok: true; id: number; smsConsent: boolean }
   /** wrong: try again. used-up: too many wrong tries, ask for a new code.
-   * none: no live code (expired, used, or never sent). */
-  | { ok: false; reason: 'wrong' | 'used-up' | 'none' | 'expired' };
+   * expired: the latest code ran out its time. used: this code already
+   * signed someone in. replaced: an older code a newer one ended.
+   * none: no live code and none of the above. */
+  | { ok: false; reason: 'wrong' | 'used-up' | 'none' | 'expired' | 'used' | 'replaced' };
 
 /** Checks a code against the one live code for this phone or email and
  * purpose. Does not consume it: callers call consumeOtp once the whole
@@ -138,17 +150,54 @@ export async function checkOtp(db: DbClient, target: string | Contact, code: str
   const row = taken.rows[0];
   if (!row) {
     if (await hasLiveOtp(db, contact, purpose)) return { ok: false, reason: 'used-up' };
-    if (await hasExpiredOtp(db, contact, purpose)) return { ok: false, reason: 'expired' };
-    return { ok: false, reason: 'none' };
+    return { ok: false, reason: await whyNoLiveCode(db, contact, purpose, code) };
   }
-  const given = Buffer.from(hashCode(code), 'hex');
-  const stored = Buffer.from(row.code_hash, 'hex');
-  if (given.length === stored.length && crypto.timingSafeEqual(given, stored)) {
+  if (sameHash(hashCode(code), row.code_hash)) {
     // The right code is not a wrong try.
     await db.query('update otp_code set attempts = attempts - 1 where id = $1', [row.id]);
     return { ok: true, id: row.id, smsConsent: row.sms_consent };
   }
+  if (await matchesReplacedCode(db, contact, purpose, code, row.id)) {
+    // An older code from this person is not a guess at the live one.
+    await db.query('update otp_code set attempts = attempts - 1 where id = $1', [row.id]);
+    return { ok: false, reason: 'replaced' };
+  }
   return { ok: false, reason: row.attempts >= OTP_MAX_ATTEMPTS ? 'used-up' : 'wrong' };
+}
+
+function sameHash(a: string, b: string): boolean {
+  const given = Buffer.from(a, 'hex');
+  const stored = Buffer.from(b, 'hex');
+  return given.length === stored.length && crypto.timingSafeEqual(given, stored);
+}
+
+/** With no live code, the newest code for this person says why: it was
+ * used (and this is it), or it ran out its time. A code a newer one ended
+ * is never the newest, so it never reads as expired. */
+async function whyNoLiveCode(db: DbClient, contact: Contact, purpose: OtpPurpose, code: string): Promise<'used' | 'expired' | 'none'> {
+  const latest = await db.query<{ code_hash: string; consumed: boolean }>(
+    `select code_hash, consumed_at is not null as consumed from otp_code
+     where ${otpColumn(contact)} = $1 and purpose = $2
+     order by id desc limit 1`,
+    [contactValue(contact), purpose],
+  );
+  const row = latest.rows[0];
+  if (!row) return 'none';
+  if (row.consumed) return sameHash(hashCode(code), row.code_hash) ? 'used' : 'none';
+  return 'expired';
+}
+
+/** True when the code is one a newer code for this person ended in the
+ * last OTP_TTL_MINUTES. */
+async function matchesReplacedCode(db: DbClient, contact: Contact, purpose: OtpPurpose, code: string, liveId: number): Promise<boolean> {
+  const replaced = await db.query<{ id: number }>(
+    `select id from otp_code
+     where ${otpColumn(contact)} = $1 and purpose = $2 and id < $3 and consumed_at is null and code_hash = $4
+       and expires_at > now() - make_interval(mins => $5)
+     limit 1`,
+    [contactValue(contact), purpose, liveId, hashCode(code), OTP_TTL_MINUTES],
+  );
+  return replaced.rows.length > 0;
 }
 
 /** Uses up a code checkOtp accepted. False when another request already
@@ -170,14 +219,6 @@ export async function hasLiveOtp(db: DbClient, target: string | Contact, purpose
     [contactValue(contact), purpose],
   );
   return live.rows.length > 0;
-}
-
-async function hasExpiredOtp(db: DbClient, contact: Contact, purpose: OtpPurpose): Promise<boolean> {
-  const expired = await db.query<{ id: number }>(
-    `select id from otp_code where ${otpColumn(contact)} = $1 and purpose = $2 and consumed_at is null and expires_at <= now() order by id desc limit 1`,
-    [contactValue(contact), purpose],
-  );
-  return expired.rows.length > 0;
 }
 
 export async function createCoachSession(db: DbClient, coachId: number): Promise<string> {
@@ -382,13 +423,63 @@ export interface NewCoachInput {
   /** Whether the email was proved with a code. Defaults to true only for a
    * coach with no phone, who can only have joined with an emailed code. */
   emailVerified?: boolean;
+  /** The coach whose invite link this person opened before signing up
+   * (SPEC.md §9.6), if any. Who invited whom is recorded with the account,
+   * and while sign-up is invite-only the link lets in a person who is not
+   * on the list, up to the link's limit. `shown` is the notice the form
+   * that made the account showed for that link, if it showed one: only a
+   * person who was shown one is recorded as told (inviteCredit.ts). */
+  invite?: { inviterId: number; shown?: NoticeShown | null } | null;
 }
 
-export async function createCoach(db: DbClient, input: NewCoachInput): Promise<CoachRow> {
+/** Makes a coach's account. While sign-up is invite-only, a person whose
+ * phone and email are not on the list is refused (CoachInviteRequired)
+ * unless they came through a coach's invite link that can still let
+ * someone in. Only a phone or an email the person has proved puts them on
+ * the list: every caller passes a phone that a code or a text has proved,
+ * and the email counts only when it was proved too (`emailVerified`). */
+export async function createCoach(db: DbClient, input: NewCoachInput, now: Date = new Date()): Promise<CoachRow> {
   const email = normalizeEmail(input.email) ?? '';
   if (!input.phone && !email) throw new Error('a coach needs a phone or an email');
-  if (!signupAllowed(input.phone, email)) throw new CoachInviteRequired();
-  const emailVerified = email !== '' && (input.emailVerified ?? !input.phone);
+  // Saved with the account as email_verified, and what decides below
+  // whether the email may put this person on the list.
+  const emailProved = email !== '' && (input.emailVerified ?? !input.phone);
+  // The list does not let this person in, so only an invite link can. An
+  // email they only typed is not looked up: anyone can type an address that
+  // is on the list.
+  const openedGate = !signupAllowed(input.phone, emailProved ? email : '');
+  const invite = input.invite;
+  if (!invite) {
+    if (openedGate) throw new CoachInviteRequired();
+    return insertCoach(db, input, email, emailProved);
+  }
+  // One sign-up at a time through one coach's link: each counts the ones
+  // before it, so two at once cannot both take the last place. The lock is
+  // on the inviting coach's id and held to the end of the transaction; the
+  // coach's own row is not locked, so their screens are never held up.
+  let admitted = 0;
+  const coach = await inTransaction(db, async (tx) => {
+    await lockInviter(tx, invite.inviterId);
+    if (openedGate) {
+      admitted = await countAdmitted(tx, invite.inviterId);
+      if (admitted >= (await inviteAdmitLimit(tx, invite.inviterId))) throw new CoachInviteRequired(INVITE_LINK_FULL);
+    }
+    const made = await insertCoach(tx, input, email, emailProved);
+    await recordInviter(tx, made.id, invite.inviterId, openedGate);
+    // What the sign-up form told them, and the welcome, in this same
+    // transaction and under the same lock: two sign-ups at once cannot both
+    // take the last place that counts for the inviting coach. Nothing is
+    // written here while an invite changes no fee, or for a form that
+    // showed no notice: that coach is asked later, on Payments.
+    if (invite.shown) await tellAtSignUp(tx, made.id, invite.inviterId, invite.shown, now);
+    return made;
+  });
+  // The inviting coach's id and a count: never a name, phone, email or link.
+  if (openedGate) postAlert('invite_admitted', { inviter: invite.inviterId, admitted: admitted + 1 });
+  return coach;
+}
+
+async function insertCoach(db: DbClient, input: NewCoachInput, email: string, emailVerified: boolean): Promise<CoachRow> {
   const handle = await reserveHandle(db, input.name);
   const result = await db.query<{ id: number }>(
     `insert into coach (handle, name, email, phone, tz, fee_bps, connect_recipient_key, email_verified_at)

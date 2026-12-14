@@ -40,6 +40,7 @@ import {
   type BookingPolicy,
 } from '../domain/policy.js';
 import { CANCEL_GIVES_HINT_SCRIPT, cancelGivesField } from './cancelRefund.js';
+import { coachHasReducedFeePayment } from '../domain/feeCredit.js';
 import {
   getClientContactChannel,
   parseClientContactChannel,
@@ -240,10 +241,14 @@ function readPlanBody(body: Record<string, unknown>): {
   };
 }
 
-function renderPackDeleteFooter(packName: string, deleteAction: string): SafeHtml {
-  return html`<div class="type-card-footer">
-    <details class="type-delete">
-      <summary class="type-delete-trigger">Delete</summary>
+function renderPackActions(editForm: SafeHtml, packName: string, deleteAction: string): SafeHtml {
+  return html`<div class="btn-row pack-card-actions">
+    <details class="type-edit pack-edit">
+      <summary class="action ghost">Edit</summary>
+      ${editForm}
+    </details>
+    <details class="pack-delete">
+      <summary class="action ghost pack-delete-trigger">Delete</summary>
       <div class="type-delete-confirm">
         <p class="muted">Delete ${packName}? Clients who already bought it keep their remaining credits.</p>
         <div class="btn-row">
@@ -348,12 +353,15 @@ function renderPlanForm(
     <label for="${idPrefix}credits">Number of sessions</label>
     <input id="${idPrefix}credits" name="credits_per_month" type="number" inputmode="numeric" min="${LIMITS.credits.min}" max="${LIMITS.credits.max}" required placeholder="e.g. 4" value="${values?.creditsPerMonth ?? ''}" />
     ${fieldErr(errors, 'credits')}
-    <label for="${idPrefix}price_dollars">Price (in dollars, charged once)</label>
-    <input id="${idPrefix}price_dollars" name="price_dollars" type="number" inputmode="decimal" min="${(LIMITS.priceCents.min / 100).toFixed(2)}" max="${LIMITS.priceCents.max / 100}" step="0.01" required placeholder="e.g. 120" value="${values?.priceDollars ?? ''}" />
+    <label for="${idPrefix}price_dollars">Price</label>
+    <span class="pricing-price-field">
+      <span class="pricing-price-prefix" aria-hidden="true">$</span>
+      <input id="${idPrefix}price_dollars" name="price_dollars" type="number" inputmode="decimal" min="${(LIMITS.priceCents.min / 100).toFixed(2)}" max="${LIMITS.priceCents.max / 100}" step="0.01" required placeholder="120" value="${values?.priceDollars ?? ''}" />
+    </span>
     ${fieldErr(errors, 'price_dollars')}
     <p class="muted pricing-per-session" aria-live="polite"></p>
     ${fieldErr(errors, '_form')}
-    <div class="btn-row">
+    <div class="btn-row pricing-form-actions">
       <button type="submit">${submitLabel}</button>
       <a class="action ghost" href="${cancelHref}">Cancel</a>
     </div>
@@ -408,24 +416,17 @@ function renderPackCard(
       editErrors,
     );
     if (editing) {
-      return html`<div class="card">
-        <strong>${p.name}</strong>
-        ${editForm}
-      </div>`;
+      return html`<div class="card pack-card">${editForm}</div>`;
     }
-    return html`<div class="card">
-      <strong>${p.name}</strong>
-      <div class="meta"><span>${sessions} · ${formatCoachDollars(p.price_cents)}</span></div>
-      <div class="meta"><span>${per} per session</span></div>
-      <span class="coach-pack-pill">${packageExpiryLabel(p.expires_days)}</span>
-      ${coachPackPriceNote(p.credits, p.price_cents, dropInCents)}
-      <div class="btn-row type-card-actions">
-        <details class="type-edit">
-          <summary class="action ghost">Edit</summary>
-          ${editForm}
-        </details>
+    return html`<div class="card pack-card">
+      <div class="pack-summary">
+        <strong>${p.name}</strong>
+        <div class="meta"><span>${sessions} · ${formatCoachDollars(p.price_cents)}</span></div>
+        <div class="meta"><span>${per} per session</span></div>
+        <span class="coach-pack-pill">${packageExpiryLabel(p.expires_days)}</span>
+        ${coachPackPriceNote(p.credits, p.price_cents, dropInCents)}
       </div>
-      ${renderPackDeleteFooter(p.name, `/app/pricing/package/${p.id}/delete`)}
+      ${renderPackActions(editForm, p.name, `/app/pricing/package/${p.id}/delete`)}
     </div>`;
   }
 
@@ -444,28 +445,27 @@ function renderPackCard(
   const per = formatPerSessionDollars(p.credits_per_month, p.price_cents);
   const editForm = renderPlanForm(`/app/pricing/plan/${p.id}/edit`, 'Save changes', `plan-edit-${p.id}-`, editValues, editErrors);
   if (editing) {
-    return html`<div class="card">
-      <strong>${p.name}</strong>
-      ${editForm}
-    </div>`;
+    return html`<div class="card pack-card">${editForm}</div>`;
   }
-  return html`<div class="card">
-    <strong>${p.name}</strong>
-    <div class="meta"><span>${sessions} · ${formatCoachDollars(p.price_cents)}</span></div>
-    <div class="meta"><span>${per} per session</span></div>
-    <span class="coach-pack-pill">Credits never expire</span>
-    ${coachPackPriceNote(p.credits_per_month, p.price_cents, dropInCents)}
-    <div class="btn-row type-card-actions">
-      <details class="type-edit">
-        <summary class="action ghost">Edit</summary>
-        ${editForm}
-      </details>
+  return html`<div class="card pack-card">
+    <div class="pack-summary">
+      <strong>${p.name}</strong>
+      <div class="meta"><span>${sessions} · ${formatCoachDollars(p.price_cents)}</span></div>
+      <div class="meta"><span>${per} per session</span></div>
+      <span class="coach-pack-pill">Credits never expire</span>
+      ${coachPackPriceNote(p.credits_per_month, p.price_cents, dropInCents)}
     </div>
-    ${renderPackDeleteFooter(p.name, `/app/pricing/plan/${p.id}/delete`)}
+    ${renderPackActions(editForm, p.name, `/app/pricing/plan/${p.id}/delete`)}
   </div>`;
 }
 
-function renderPolicySection(policy: BookingPolicy, contactChannel: ClientContactChannel, state: PricingViewState): SafeHtml {
+function renderPolicySection(
+  policy: BookingPolicy,
+  contactChannel: ClientContactChannel,
+  state: PricingViewState,
+  /** A payment to the coach was charged less than the standard fee. */
+  feeLowered: boolean,
+): SafeHtml {
   const hours = policy.cancelWindowHours;
   const children = policy.childrenPerBooking;
   const editing = state.openPolicyEdit || Boolean(state.policyError);
@@ -476,7 +476,7 @@ function renderPolicySection(policy: BookingPolicy, contactChannel: ClientContac
       <input id="cancel_window_hours" name="cancel_window_hours" type="number" inputmode="numeric" min="0" max="${MAX_CANCEL_WINDOW_HOURS}" required value="${hours}" />
       <label for="children_per_booking">People per booking</label>
       <input id="children_per_booking" name="children_per_booking" type="number" inputmode="numeric" min="1" max="${MAX_CHILDREN_PER_BOOKING}" required value="${children}" />
-      ${cancelGivesField(policy)}
+      ${cancelGivesField(policy, { feeLowered })}
       <label for="client_contact_channel">How clients reach you with a question</label>
       <select id="client_contact_channel" name="client_contact_channel">
         ${CONTACT_CHANNEL_OPTIONS.map(([value, label]) =>
@@ -513,6 +513,7 @@ async function renderPricingPage(coach: CoachAccountInfo, coachId: number, state
   const policy = await getBookingPolicy(db, coachId);
   const contactChannel = await getClientContactChannel(db, coachId);
   const dropInCents = await minDropInPriceCents(db, coachId);
+  const feeLowered = await coachHasReducedFeePayment(db, coachId);
 
   const combined = [
     ...packagesList.map((row) => ({ kind: 'package' as const, row, name: row.name, id: row.id })),
@@ -534,7 +535,7 @@ async function renderPricingPage(coach: CoachAccountInfo, coachId: number, state
       <p class="muted">Pay once, book them one at a time.</p>
       ${packageCreateBlock}
       ${combined.length === 0 ? html`<p class="muted">No packs yet.</p>` : packCards}
-      ${renderPolicySection(policy, contactChannel, state)}
+      ${renderPolicySection(policy, contactChannel, state, feeLowered)}
       ${PRICING_PER_SESSION_SCRIPT}`,
   );
 }

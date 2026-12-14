@@ -391,7 +391,7 @@ test('north star: a coach texts their week in, and a parent books and pays', asy
 
           const before = visible(await (await get('/app/payments', moneyCookie)).text());
           assert.match(before, /Connect a payment account so clients can pay you when they book\./);
-          assert.match(before, /Coachatron keeps 5% of each payment/);
+          assert.match(before, /Coachatron keeps 2% of each payment/);
           assert.match(before, /I accept the Coachatron marketplace terms \(v1\)\./);
 
           const connect = await postForm('/app/money/payments', { agree: '1' }, moneyCookie);

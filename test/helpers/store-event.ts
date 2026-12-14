@@ -14,8 +14,17 @@ export async function postStorePaid(
   base: string,
   args: {
     userId: string;
-    amountCents: number;
-    paymentId?: string;
+    /** What was paid. Null: the event names no amount. The relay's paid
+     * event for a hosted checkout always names one today. */
+    amountCents: number | null;
+    /** The payment's ref. Null: the event names no payment of its own, as
+     * one the relay could not tie to a payment ref. Defaults to one per buyer. */
+    paymentId?: string | null;
+    /** The ref of the hosted checkout the payment was made through, as the
+     * relay's charge route answered it. Null by default. */
+    checkoutId?: string | null;
+    /** The ref of the order behind it. Defaults to one per buyer; null sends none. */
+    orderId?: string | null;
     sellerKey?: string;
     /** Defaults to one id per payment. */
     eventId?: string;
@@ -23,6 +32,9 @@ export async function postStorePaid(
     occurredAt?: Date;
     /** Test or live money; test by default, as the relay's rows are today. */
     mode?: 'test' | 'live';
+    /** money.feeCents. The relay sends null on a paid event, so that is
+     * the default; a number is for showing the app never reads the field. */
+    feeCents?: number | null;
   },
 ): Promise<Response> {
   const callbackUrl = `${base}/webhooks/store`;
@@ -36,18 +48,25 @@ export async function postStorePaid(
     occurredAt: (args.occurredAt ?? new Date()).toISOString(),
     buyer: { userId: args.userId, email: 'parent@example.com' },
     item: { code: 'NOCTU-COACHATRON-CHARGE', key: 'charge', kind: 'sku', name: 'Charge', quantity: 1 },
+    // The relay's paid event for a hosted checkout carries no fee
+    // (store/event-v1.js: money.feeCents is null), so none is sent here
+    // unless a test asks for one.
     money: {
       amountCents: args.amountCents,
       currency: 'USD',
       refundedCents: 0,
-      feeCents: Math.round((args.amountCents * 500) / 10000),
+      feeCents: args.feeCents ?? null,
+      discountCents: null,
+      taxCents: null,
     },
     refs: {
-      orderId: `ord_${args.userId}`,
-      paymentId: args.paymentId ?? `ch_${args.userId}`,
+      orderId: args.orderId === undefined ? `ord_${args.userId}` : args.orderId,
+      paymentId: args.paymentId === undefined ? `ch_${args.userId}` : args.paymentId,
       subscriptionId: null,
       refundId: null,
       disputeId: null,
+      checkoutId: args.checkoutId ?? null,
+      paymentMethodRef: null,
     },
     subscription: null,
     seller: { ref: 'acct_test', key: args.sellerKey ?? 'seller' },
@@ -59,6 +78,46 @@ export async function postStorePaid(
     headers: storeEventHeaders(callbackUrl, body),
     body,
   });
+}
+
+/** A hosted checkout that expired unpaid, as the relay delivers it. */
+export async function postCheckoutExpired(
+  base: string,
+  args: { checkoutId: string; eventId?: string; sellerKey?: string; mode?: 'test' | 'live'; type?: 'marketplace.checkout.expired' | 'checkout.expired' },
+): Promise<Response> {
+  const callbackUrl = `${base}/webhooks/store`;
+  const type = args.type ?? 'marketplace.checkout.expired';
+  const event = {
+    id: args.eventId ?? `rel_evt_${type}_${args.checkoutId}`,
+    type,
+    version: 1,
+    store: `coachatron@${args.sellerKey ?? 'seller'}`,
+    product: 'coachatron',
+    mode: args.mode ?? 'test',
+    occurredAt: new Date().toISOString(),
+    buyer: { userId: null, email: null },
+    item: null,
+    money: { amountCents: null, currency: 'USD', refundedCents: 0, feeCents: null, discountCents: null, taxCents: null },
+    discount: null,
+    refs: {
+      orderId: null,
+      paymentId: null,
+      subscriptionId: null,
+      refundId: null,
+      disputeId: null,
+      checkoutId: args.checkoutId,
+      paymentMethodRef: null,
+    },
+    subscription: null,
+    refund: null,
+    dispute: null,
+    paymentMethod: null,
+    seller: { ref: 'acct_test', key: args.sellerKey ?? 'seller' },
+    action: null,
+    entitlements: {},
+  };
+  const body = JSON.stringify(event);
+  return fetch(callbackUrl, { method: 'POST', headers: storeEventHeaders(callbackUrl, body), body });
 }
 
 export function buyerFromLocation(location: string | null): string {
