@@ -1704,9 +1704,9 @@ coachRouter.get('/app/session-types/:id/edit', requireAuth, async (req, res) => 
     page(
       'Locations',
       html`${coachAppHeader(res.locals.coach as CoachRow, 'types')}
+        <a class="screen-back" href="/app/session-types">‹ Session types</a>
         <h1>${t.name}</h1>
         <p class="muted">${formatTypeMeta(t.duration_min, t.capacity, t.price_cents)}</p>
-        <p class="muted"><a href="/app/session-types">Back to session types</a></p>
         ${await typeLocationsSection(db, typeId, req.query)}`,
     ),
   );
@@ -1834,6 +1834,13 @@ coachRouter.get('/app/session-types/:id/generate-week', requireAuth, async (req,
           .map((s) => s.trim())
           .filter(Boolean)
       : [];
+  const removedId = typeof req.query.removed === 'string' ? Number(req.query.removed) : NaN;
+  const removed = Number.isInteger(removedId)
+    ? await db.query<{ weekday: number; time_local: string }>(
+        'select weekday, time_local from weekly_slot where id = $1 and session_type_id = $2 and active = false',
+        [removedId, typeId],
+      )
+    : null;
   const coach = res.locals.coach as CoachRow;
   res.status(200).send(
     renderWeeklyTimes(
@@ -1844,6 +1851,7 @@ coachRouter.get('/app/session-types/:id/generate-week', requireAuth, async (req,
       addedLabels,
       undefined,
       await weeklyPlaceFields(db, typeId),
+      removed?.rows[0] ? slotLabel(removed.rows[0]) : undefined,
     ),
   );
 });
@@ -1938,6 +1946,7 @@ function renderWeeklyTimes(
   addedLabels: string[] = [],
   error?: string,
   where: SafeHtml = raw(''),
+  removedLabel?: string,
 ) {
   const slotsByWeekday = new Map<number, typeof slots>();
   for (const slot of slots) {
@@ -1954,6 +1963,9 @@ function renderWeeklyTimes(
       <p class="muted">${formatTypeMeta(type.duration_min, type.capacity, type.price_cents)}</p>
       <p class="muted weekly-policy-note">Sessions are created 8 weeks ahead and kept up to date. Existing bookings are never changed.</p>
       ${weeklyAddedNote(addedLabels)}
+      ${removedLabel
+        ? html`<div class="card weekly-added-note" role="status"><p><strong>${removedLabel} has been removed.</strong></p></div>`
+        : raw('')}
       ${kept > 0
         ? html`<p class="muted">${kept} upcoming ${kept === 1 ? 'session has' : 'sessions have'} bookings and stayed. Cancel ${kept === 1 ? 'it' : 'them'} from the schedule if you need to.</p>`
         : raw('')}
@@ -1981,13 +1993,14 @@ function renderWeeklyTimes(
                 ${hasSaved
                   ? existing.map(
                       (slot) =>
-                        html`<div class="weekday-time weekday-time--saved"><span class="weekday-saved-time">${formatClock(slot.time_local)}</span></div>`,
+                        html`<div class="weekday-time weekday-time--saved"><span class="weekday-saved-time">${formatClock(slot.time_local)}</span><a class="weekday-saved-remove" href="/app/session-types/${type.id}/slots/${slot.id}/remove" aria-label="Remove ${slotLabel(slot)}">×</a></div>`,
                     )
-                  : html`<div class="weekday-time"><input type="time" name="time_${i}" aria-label="${label} start time" /></div>`}
+                  : html`<div class="weekday-time"><input type="time" name="time_${i}" list="weekly-start-times" aria-label="${label} start time" /></div>`}
                 <button type="button" class="ghost weekday-add"${hasSaved ? raw('') : raw(' hidden')}>+ Add another time</button>
               </div>
             </div>`;
         })}
+        ${START_TIME_SUGGESTIONS}
         ${where}
         <button type="submit" disabled>Choose a day and time</button>
       </form>
@@ -2000,6 +2013,14 @@ function renderWeeklyTimes(
 function slotLabel(slot: { weekday: number; time_local: string }): string {
   return `${WEEKDAY_LABELS[slot.weekday]} ${formatClock(slot.time_local)}`;
 }
+
+// Quarter-hour suggestions for the time inputs; the input still takes any minute.
+const START_TIME_SUGGESTIONS = html`<datalist id="weekly-start-times">
+  ${Array.from({ length: (23 - 5) * 4 }, (_, n) => {
+    const value = `${String(5 + Math.floor(n / 4)).padStart(2, '0')}:${String((n % 4) * 15).padStart(2, '0')}`;
+    return html`<option value="${value}">${formatClock(value)}</option>`;
+  })}
+</datalist>`;
 
 // "+ Add another time" needs script; without it each day still takes one time.
 const WEEKLY_TIMES_SCRIPT = raw(`<script>
@@ -2014,6 +2035,7 @@ document.querySelectorAll('.weekday-times').forEach(function (box) {
     var input = document.createElement('input');
     input.type = 'time';
     input.name = 'time_' + day + '_' + n;
+    input.setAttribute('list', 'weekly-start-times');
     input.setAttribute('aria-label', label + ' another start time');
     var remove = document.createElement('button');
     remove.type = 'button';
@@ -2158,12 +2180,15 @@ coachRouter.post('/app/session-types/:id/slots/:slotId/remove', requireAuth, asy
   const db = getDb();
   const coachId = res.locals.coachId as number;
   const typeId = Number(req.params.id);
-  const kept = await deactivateSlot(db, coachId, Number(req.params.slotId), new Date());
+  const slotId = Number(req.params.slotId);
+  const kept = await deactivateSlot(db, coachId, slotId, new Date());
   if (kept === null) {
     res.status(404).send(page('Not found', html`<h1>Not found</h1>`));
     return;
   }
-  res.redirect(303, `/app/session-types/${typeId}/generate-week${kept > 0 ? `?kept=${kept}` : ''}`);
+  const qs = new URLSearchParams({ removed: String(slotId) });
+  if (kept > 0) qs.set('kept', String(kept));
+  res.redirect(303, `/app/session-types/${typeId}/generate-week?${qs.toString()}`);
 });
 
 // Saved locations: the list on the edit form above, the weekly times'
@@ -2219,7 +2244,7 @@ function renderSetupScreen(
         : raw('')}
       ${draft
         ? renderSetupPreview(draft.plan, coach, new Date(), draft.warnings)
-        : html`<p class="muted">Tap the mic on your keyboard and talk. Say what you coach, how long, how many athletes, the price, and your days and times.</p>`}
+        : html`<p class="muted">Tap the mic on your keyboard and talk. Say what you coach, how long, how many clients, the price, and your days and times.</p>`}
       ${questions.length > 0
         ? html`<ul class="setup-questions">${questions.map((q) => html`<li>${q}</li>`)}</ul>`
         : raw('')}
@@ -2295,7 +2320,7 @@ type PageLinkOpts = {
 function renderPublicPageEditCard(coach: CoachRow, error?: string): SafeHtml {
   return html`<details class="public-page-edit" id="public-page"${error ? raw(' open') : raw('')}>
     <summary>Edit page description</summary>
-    <p class="muted">Parents see this on ${coachPageUrl(coach.handle).replace(/^https?:\/\//, '')}.</p>
+    <p class="muted">Clients see this on ${coachPageUrl(coach.handle).replace(/^https?:\/\//, '')}.</p>
     <form method="post" action="/app/schedule/public-page">
       <label for="public_bio">What you teach and who it is for</label>
       <textarea id="public_bio" name="public_bio" maxlength="${PUBLIC_PAGE_LIMITS.bioChars}" rows="3">${coach.public_bio ?? ''}</textarea>
@@ -2481,7 +2506,10 @@ coachRouter.get('/app/schedule', requireAuth, async (req, res) => {
   [coachId, rangeFrom.toISOString(), weekTo.toISOString()],
   );
 
+  // A reply shows once, on the page the coach's own change leads back to; a
+  // question still waiting for Yes or No stays until it is answered.
   const assistant = await loadScheduleAssistant(db, coachId);
+  const showReply = assistant.reply !== null && (assistant.livePendingId !== null || req.query.reply === '1');
   const calendar = await calendarBlock(db, coachId, req.query.calendar);
 
   res.status(200).send(
@@ -2495,7 +2523,7 @@ coachRouter.get('/app/schedule', requireAuth, async (req, res) => {
           ${askCard}
           ${cascadeCards}
           ${req.query.linked === '1' ? html`<p class="muted">That contact was added to your account. You can sign in with either one.</p>` : raw('')}
-          ${assistant.reply
+          ${showReply && assistant.reply
             ? html`<div class="card ask-reply">
                 ${assistant.livePendingId ? html`<p><strong>Proposed change</strong></p>` : raw('')}
                 <p>${assistant.reply.body}</p>
@@ -2506,7 +2534,7 @@ coachRouter.get('/app/schedule', requireAuth, async (req, res) => {
                       <button type="submit" name="answer" value="yes">Yes</button>
                       <button type="submit" name="answer" value="no" class="ghost">No</button>
                     </form>`
-                  : raw('')}
+                  : html`<p class="muted"><a href="/app/schedule">Dismiss</a></p>`}
               </div>`
             : raw('')}
           ${sessions.rows.length === 0 && !hasSchedule
@@ -3092,10 +3120,12 @@ coachRouter.post('/app/schedule/ask', requireAuth, async (req, res) => {
     return;
   }
   const text = field(req.body, 'text');
-  if (text) {
-    await handleCoachMessage(db, coach, text, 'web');
+  if (!text) {
+    res.redirect(303, '/app/schedule');
+    return;
   }
-  res.redirect(303, '/app/schedule');
+  await handleCoachMessage(db, coach, text, 'web');
+  res.redirect(303, '/app/schedule?reply=1');
 });
 
 coachRouter.post('/app/schedule/confirm', requireAuth, async (req, res) => {
@@ -3111,7 +3141,7 @@ coachRouter.post('/app/schedule/confirm', requireAuth, async (req, res) => {
   if (Number.isInteger(pendingId) && pendingId > 0) {
     await resolvePendingForCoach(db, coach, pendingId, yes);
   }
-  res.redirect(303, '/app/schedule');
+  res.redirect(303, '/app/schedule?reply=1');
 });
 
 // ---- Screen 3: session detail (M5 session management) ----
@@ -3237,15 +3267,15 @@ coachRouter.get('/app/sessions/:id', requireAuth, async (req, res) => {
         ${session.status === 'scheduled' && new Date(session.starts_at_utc) >= new Date()
           ? html`<h2>Public page</h2>
               <form method="post" action="/app/sessions/${sessionId}/listing">
-                <label><input type="checkbox" name="hide_from_public" value="1"${listing?.hide_from_public ? raw(' checked') : raw('')} /> Hide from your booking page</label>
-                <label for="listing_note">Note for parents on this date (optional)</label>
+                <label class="check-row"><input type="checkbox" name="hide_from_public" value="1"${listing?.hide_from_public ? raw(' checked') : raw('')} /> Hide from your booking page</label>
+                <label for="listing_note">Note for clients on this date (optional)</label>
                 <input id="listing_note" name="listing_note" maxlength="80" value="${listing?.listing_note ?? ''}" placeholder="e.g. Holiday — no session" />
                 <button type="submit" class="ghost">Save listing</button>
               </form>`
           : raw('')}
         <h2>Action</h2>
         ${session.status === 'scheduled' && new Date(session.starts_at_utc) >= new Date()
-          ? html`<a class="action" href="/app/sessions/${sessionId}/cancel">Cancel session</a>`
+          ? html`<a class="action danger-outline" href="/app/sessions/${sessionId}/cancel">Cancel session</a>`
           : raw('')}
         
         <a class="action" href="/app/schedule">Back to schedule</a>`,
@@ -3495,7 +3525,9 @@ const UNREACHED_REASON: Record<CancelReach['unreached'][number]['reason'], strin
 function renderCancelReach(reach: CancelReach) {
   const parents = reach.athletesTotal === 1 ? 'client' : 'clients';
   const credits = reach.creditsReturned === 1 ? 'credit' : 'credits';
-  if (reach.athletesTotal === 0) return html`<div class="card cancel-reach"><p><strong>Cancelled.</strong></p></div>`;
+  if (reach.athletesTotal === 0) {
+    return html`<div class="card cancel-reach"><p><strong>Cancelled.</strong> No clients had booked this session.</p></div>`;
+  }
   return html`<div class="card cancel-reach">
     <p><strong>Cancelled.</strong> Texted ${reach.athletesNotified}${reach.athletesEmailed > 0 ? ` and emailed ${reach.athletesEmailed}` : ''} of ${reach.athletesTotal} ${parents}. ${reach.creditsReturned} ${credits} returned${dropInCreditNote(reach)}.</p>
     ${reach.unreached.length > 0
@@ -3603,7 +3635,7 @@ coachRouter.get('/app/sessions/:id/cancel', requireAuth, async (req, res) => {
       'Cancel session',
       html`${coachAppHeader(res.locals.coach as CoachRow, 'schedule')}
         <h1>Cancel session</h1>
-        <p>Cancel ${when}? ${preview.textable} ${preview.textable === 1 ? 'athlete' : 'athletes'} will get a text.</p>
+        <p>Cancel ${session.name} on ${when}? ${preview.textable} ${preview.textable === 1 ? 'client' : 'clients'} will be texted and ${preview.credits} ${preview.credits === 1 ? 'credit' : 'credits'} returned.</p>
         ${untextable > 0
           ? html`<p class="muted">${untextable} ${untextable === 1 ? 'client has' : 'clients have'} not opted in to texts${preview.emailable > 0
               ? `; ${preview.emailable} will get an email instead`

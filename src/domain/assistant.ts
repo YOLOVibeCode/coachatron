@@ -17,7 +17,7 @@ import {
   type IntentName,
 } from '../llm/schema.js';
 import { clipSms, formatConfirmWhen, isValidInstant } from '../lib/time.js';
-import { cancelScheduledSession, dropInCreditNote, previewSessionCancel } from './cancelSession.js';
+import { cancelScheduledSession, cancelSummary, previewSessionCancel } from './cancelSession.js';
 import { fitsOneSegment, sendText } from './outbound.js';
 import { soldSql } from './pricing.js';
 import {
@@ -532,13 +532,13 @@ async function renderConfirm(
     // The same count the web confirm page gives: who is booked, and how
     // many of them can get a text.
     const preview = await previewSessionCancel(db, session.id);
-    const athletes = `${preview.total} ${preview.total === 1 ? 'athlete' : 'athletes'}`;
+    const clients = `${preview.total} ${preview.total === 1 ? 'client' : 'clients'}`;
     const who =
       preview.total === 0
         ? 'Nobody is booked.'
         : preview.textable === preview.total
-          ? `${athletes}, all will be texted.`
-          : `${athletes}, ${preview.textable} can be texted${preview.emailable > 0 ? `, ${preview.emailable} emailed` : ''}.`;
+          ? `${clients}, all will be texted.`
+          : `${clients}, ${preview.textable} can be texted${preview.emailable > 0 ? `, ${preview.emailable} emailed` : ''}.`;
     return confirmQuestion(`Cancel ${when}, ${session.durationMin}-min ${session.name}? ${who}`);
   }
   if (classified.intent === 'session.add') {
@@ -602,10 +602,14 @@ async function executeCancel(db: DbClient, coach: CoachRow, sessionId: number): 
   if (result.kind === 'not_found') return 'That session is gone.';
   if (result.kind === 'already_started') return 'Session already started.';
   if (result.kind === 'already_cancelled') return 'That session is already cancelled.';
-  const notReached = result.unreached.length > 0 ? ` Not reached: ${result.unreached.map((u) => u.athleteName).join(', ')}.` : '';
-  return clipSms(
-    `Cancelled. ${result.athletesNotified} of ${result.athletesTotal} athletes texted${result.athletesEmailed > 0 ? `, ${result.athletesEmailed} emailed` : ''}, ${result.creditsReturned} credits returned${dropInCreditNote(result)}.${notReached}`,
+  const session = await db.query<{ name: string; starts_at_utc: string; tz: string }>(
+    'select st.name, s.starts_at_utc, s.tz from session s join session_type st on st.id = s.session_type_id where s.id = $1',
+    [sessionId],
   );
+  const s = session.rows[0];
+  const which = s ? `${s.name}, ${formatConfirmWhen(new Date(s.starts_at_utc).toISOString(), s.tz)}: ` : '';
+  const notReached = result.unreached.length > 0 ? ` Not reached: ${result.unreached.map((u) => u.athleteName).join(', ')}.` : '';
+  return clipSms(`${which}${cancelSummary(result)}${notReached}`);
 }
 
 /** Why a new start time cannot be used, or null. A start in the past or
