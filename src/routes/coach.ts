@@ -2244,7 +2244,7 @@ function renderSetupScreen(
         : raw('')}
       ${draft
         ? renderSetupPreview(draft.plan, coach, new Date(), draft.warnings)
-        : html`<p class="muted">Tap the mic on your keyboard and talk. Say what you coach, how long, how many athletes, the price, and your days and times.</p>`}
+        : html`<p class="muted">Tap the mic on your keyboard and talk. Say what you coach, how long, how many clients, the price, and your days and times.</p>`}
       ${questions.length > 0
         ? html`<ul class="setup-questions">${questions.map((q) => html`<li>${q}</li>`)}</ul>`
         : raw('')}
@@ -2320,7 +2320,7 @@ type PageLinkOpts = {
 function renderPublicPageEditCard(coach: CoachRow, error?: string): SafeHtml {
   return html`<details class="public-page-edit" id="public-page"${error ? raw(' open') : raw('')}>
     <summary>Edit page description</summary>
-    <p class="muted">Parents see this on ${coachPageUrl(coach.handle).replace(/^https?:\/\//, '')}.</p>
+    <p class="muted">Clients see this on ${coachPageUrl(coach.handle).replace(/^https?:\/\//, '')}.</p>
     <form method="post" action="/app/schedule/public-page">
       <label for="public_bio">What you teach and who it is for</label>
       <textarea id="public_bio" name="public_bio" maxlength="${PUBLIC_PAGE_LIMITS.bioChars}" rows="3">${coach.public_bio ?? ''}</textarea>
@@ -2512,7 +2512,10 @@ coachRouter.get('/app/schedule', requireAuth, async (req, res) => {
   [coachId, rangeFrom.toISOString(), weekTo.toISOString()],
   );
 
+  // A reply shows once, on the page the coach's own change leads back to; a
+  // question still waiting for Yes or No stays until it is answered.
   const assistant = await loadScheduleAssistant(db, coachId);
+  const showReply = assistant.reply !== null && (assistant.livePendingId !== null || req.query.reply === '1');
   const calendar = await calendarBlock(db, coachId, req.query.calendar);
 
   res.status(200).send(
@@ -2526,7 +2529,7 @@ coachRouter.get('/app/schedule', requireAuth, async (req, res) => {
           ${askCard}
           ${cascadeCards}
           ${req.query.linked === '1' ? html`<p class="muted">That contact was added to your account. You can sign in with either one.</p>` : raw('')}
-          ${assistant.reply
+          ${showReply && assistant.reply
             ? html`<div class="card ask-reply">
                 ${assistant.livePendingId ? html`<p><strong>Proposed change</strong></p>` : raw('')}
                 <p>${assistant.reply.body}</p>
@@ -2537,7 +2540,7 @@ coachRouter.get('/app/schedule', requireAuth, async (req, res) => {
                       <button type="submit" name="answer" value="yes">Yes</button>
                       <button type="submit" name="answer" value="no" class="ghost">No</button>
                     </form>`
-                  : raw('')}
+                  : html`<p class="muted"><a href="/app/schedule">Dismiss</a></p>`}
               </div>`
             : raw('')}
           ${sessions.rows.length === 0 && !hasSchedule
@@ -2915,10 +2918,12 @@ coachRouter.post('/app/schedule/ask', requireAuth, async (req, res) => {
     return;
   }
   const text = field(req.body, 'text');
-  if (text) {
-    await handleCoachMessage(db, coach, text, 'web');
+  if (!text) {
+    res.redirect(303, '/app/schedule');
+    return;
   }
-  res.redirect(303, '/app/schedule');
+  await handleCoachMessage(db, coach, text, 'web');
+  res.redirect(303, '/app/schedule?reply=1');
 });
 
 coachRouter.post('/app/schedule/confirm', requireAuth, async (req, res) => {
@@ -2934,7 +2939,7 @@ coachRouter.post('/app/schedule/confirm', requireAuth, async (req, res) => {
   if (Number.isInteger(pendingId) && pendingId > 0) {
     await resolvePendingForCoach(db, coach, pendingId, yes);
   }
-  res.redirect(303, '/app/schedule');
+  res.redirect(303, '/app/schedule?reply=1');
 });
 
 // ---- Screen 3: session detail (M5 session management) ----
@@ -3060,15 +3065,15 @@ coachRouter.get('/app/sessions/:id', requireAuth, async (req, res) => {
         ${session.status === 'scheduled' && new Date(session.starts_at_utc) >= new Date()
           ? html`<h2>Public page</h2>
               <form method="post" action="/app/sessions/${sessionId}/listing">
-                <label><input type="checkbox" name="hide_from_public" value="1"${listing?.hide_from_public ? raw(' checked') : raw('')} /> Hide from your booking page</label>
-                <label for="listing_note">Note for parents on this date (optional)</label>
+                <label class="check-row"><input type="checkbox" name="hide_from_public" value="1"${listing?.hide_from_public ? raw(' checked') : raw('')} /> Hide from your booking page</label>
+                <label for="listing_note">Note for clients on this date (optional)</label>
                 <input id="listing_note" name="listing_note" maxlength="80" value="${listing?.listing_note ?? ''}" placeholder="e.g. Holiday — no session" />
                 <button type="submit" class="ghost">Save listing</button>
               </form>`
           : raw('')}
         <h2>Action</h2>
         ${session.status === 'scheduled' && new Date(session.starts_at_utc) >= new Date()
-          ? html`<a class="action" href="/app/sessions/${sessionId}/cancel">Cancel session</a>`
+          ? html`<a class="action danger-outline" href="/app/sessions/${sessionId}/cancel">Cancel session</a>`
           : raw('')}
         
         <a class="action" href="/app/schedule">Back to schedule</a>`,
@@ -3318,7 +3323,9 @@ const UNREACHED_REASON: Record<CancelReach['unreached'][number]['reason'], strin
 function renderCancelReach(reach: CancelReach) {
   const parents = reach.athletesTotal === 1 ? 'client' : 'clients';
   const credits = reach.creditsReturned === 1 ? 'credit' : 'credits';
-  if (reach.athletesTotal === 0) return html`<div class="card cancel-reach"><p><strong>Cancelled.</strong></p></div>`;
+  if (reach.athletesTotal === 0) {
+    return html`<div class="card cancel-reach"><p><strong>Cancelled.</strong> No clients had booked this session.</p></div>`;
+  }
   return html`<div class="card cancel-reach">
     <p><strong>Cancelled.</strong> Texted ${reach.athletesNotified}${reach.athletesEmailed > 0 ? ` and emailed ${reach.athletesEmailed}` : ''} of ${reach.athletesTotal} ${parents}. ${reach.creditsReturned} ${credits} returned${dropInCreditNote(reach)}.</p>
     ${reach.unreached.length > 0
@@ -3426,7 +3433,7 @@ coachRouter.get('/app/sessions/:id/cancel', requireAuth, async (req, res) => {
       'Cancel session',
       html`${coachAppHeader(res.locals.coach as CoachRow, 'schedule')}
         <h1>Cancel session</h1>
-        <p>Cancel ${when}? ${preview.textable} ${preview.textable === 1 ? 'athlete' : 'athletes'} will get a text.</p>
+        <p>Cancel ${session.name} on ${when}? ${preview.textable} ${preview.textable === 1 ? 'client' : 'clients'} will be texted and ${preview.credits} ${preview.credits === 1 ? 'credit' : 'credits'} returned.</p>
         ${untextable > 0
           ? html`<p class="muted">${untextable} ${untextable === 1 ? 'client has' : 'clients have'} not opted in to texts${preview.emailable > 0
               ? `; ${preview.emailable} will get an email instead`
