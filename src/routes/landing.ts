@@ -1,11 +1,13 @@
-import { Router } from 'express';
+import { Router, type Request } from 'express';
 import {
   coachatronSmsNumber,
+  coachInvitePageOn,
   coachInviteStage,
   INVITE_COUNTED_MAX,
   INVITE_CREDIT_BPS,
   INVITE_CREDIT_WAIT_DAYS,
   INVITE_WELCOME_CENTS,
+  OTP_DAILY_MAX_PER_CONTACT,
   platformFeePercent,
   SUPPORT_EMAIL,
 } from '../config.js';
@@ -13,6 +15,7 @@ import { standardFeeCents } from '../domain/feeCredit.js';
 import { inviteCreditCents } from '../domain/inviteCredit.js';
 import { getDb } from '../db/client.js';
 import {
+  contactKey,
   createCoach,
   createCoachSession,
   emailTakenNotice,
@@ -22,20 +25,50 @@ import {
   normalizePhone,
   type CoachRow,
 } from '../domain/auth.js';
-import { CoachInviteRequired, coachInvitesOn, inviteRefusal, signupAllowed } from '../domain/invites.js';
-import { consumeStartLink, getOpenStartLink, reopenStartLink } from '../domain/startLink.js';
-import { clientKey, START_BOX_LIMITS, takeRequest } from '../domain/requestLimits.js';
+import {
+  CoachInviteRequired,
+  coachInvitesOn,
+  findInvite,
+  findInviteByInviter,
+  INVITE_COOKIE,
+  INVITE_COOKIE_MAX_AGE,
+  INVITE_LINK_FULL,
+  INVITE_LOOKUP_LIMITS,
+  inviteRefusal,
+  isInvited,
+  shownCoachName,
+  signupAllowed,
+  type FoundInvite,
+} from '../domain/invites.js';
+import { consumeStartLink, getOpenStartLink, newStartToken, reopenStartLink, saveStartLink } from '../domain/startLink.js';
+import { canText, fitsOneSegment, sendText, textsAreCaptured, type SendOutcome } from '../domain/outbound.js';
+import { appBaseUrl } from '../domain/payments.js';
+import { clientKey, SIGNIN_RESEND_LIMITS, START_BOX_LIMITS, takeRequest } from '../domain/requestLimits.js';
 import { handleSetupMessage } from '../domain/setup.js';
-import { html, landingPage, landingSmsDisclosure, page, platformFeeCapWords, raw, smsConsentCheckbox } from '../lib/html.js';
-import { capStillLowers, clearInviteCookie, feePicture, inviteOnForm, signUpInvite, visitorInvite, type InviteOnForm } from './coachInvite.js';
+import { html, landingPage, landingSmsDisclosure, page, platformFeeCapWords, raw, smsConsentCheckbox, type SafeHtml } from '../lib/html.js';
+import {
+  capStillLowers,
+  clearInviteCookie,
+  feePicture,
+  inviteNotice,
+  inviteOnForm,
+  linkNotWorkingPage,
+  signUpInvite,
+  startInviteKey,
+  tooManyLookups,
+  visitorInvite,
+  type InviteOnForm,
+} from './coachInvite.js';
+import { codeRequestRefusal } from './codeRequests.js';
 import {
   COPY_SMS_NUMBER_SCRIPT,
   LANDING_PREVIEW_SCRIPT,
   LANDING_WEEK_EXAMPLE,
   renderLandingPhonePreview,
 } from '../lib/landingPreview.js';
-import { recordConsent } from '../domain/sms-consent.js';
+import { isOptedOut, optedOutNotice, recordConsent } from '../domain/sms-consent.js';
 import { clearCookie, serializeCookie } from '../lib/cookies.js';
+import { displayPhone } from '../lib/phone.js';
 import {
   encodeStartCookie,
   serializeStartCookieAfterSetup,
@@ -180,13 +213,106 @@ export function inviteRequestMailto(): string {
   return `mailto:${SUPPORT_EMAIL}?subject=${subject}`;
 }
 
-function renderLanding(): string {
+// ---- The invite page (SPEC.md §9.6) ----
+
+/** The landing page as a person who opened a coach's invite link sees it,
+ * while COACH_INVITE_PAGE is on: who invited them on top, and in place of
+ * the week box a form that texts them a link to start. Not a screen of its
+ * own: the landing page with the invite on it. */
+interface InvitePage {
+  code: string;
+  invite: FoundInvite;
+  /** The form, with what was typed and what to fix; or the link was sent. */
+  state: { sent: false; phone?: string; error?: string } | { sent: true; phone: string; devLink: string | null };
+}
+
+const INVITE_START_TEMPLATE = 'invite-start';
+const START_LINK_WORDS = "Here's your link to start. It works once, for 24 hours:";
+const START_LINK_SHORT = 'Your link to start:';
+const PHONE_UNCLEAR = 'Enter your mobile number, like (555) 555-0100.';
+const PHONE_NOT_TEXTABLE = 'We text only US and Canadian mobile numbers. Sign up with email instead.';
+const RESEND_TOO_SOON = 'Wait about a minute before sending another.';
+const TEXT_CAPPED = 'Too many texts to this number today. Try again tomorrow, or sign up with email.';
+const TEXT_BUSY = "We can't text right now. Try again later, or sign up with email.";
+const TEXT_REFUSED = "We couldn't text that number. Sign up with email instead.";
+const TEXT_FAILED = "We couldn't send a text just now. Try again in a minute.";
+
+/** The one text a person asks for on an invite page: a link to start.
+ * Nothing in it is written by a coach, so a link cannot be used to put
+ * someone's words in a text to any number. */
+function startLinkText(token: string): string {
+  const url = `${appBaseUrl()}/start/${token}`;
+  const words = `${START_LINK_WORDS} ${url}`;
+  return fitsOneSegment(words, INVITE_START_TEMPLATE) ? words : `${START_LINK_SHORT} ${url}`;
+}
+
+/** The same text for a number that already has an account: no start link,
+ * a way to sign in. The page says the same either way. */
+function signInLinkText(): string {
+  return `You already have an account. Sign in here: ${appBaseUrl()}/signin`;
+}
+
+/** The box in the hero on the invite page: the form, the link sent, or
+ * the words for a link that cannot let in more coaches. */
+function inviteStartBox(view: InvitePage): SafeHtml {
+  const action = `/i/${view.code}/text`;
+  if (view.state.sent) {
+    const { phone, devLink } = view.state;
+    return html`<div class="box invite-start" id="start-link" role="status">
+        <p class="invite-start-title"><strong>Check your texts.</strong></p>
+        <p>We texted your link to ${displayPhone(phone)}. Tap it on your phone. It works once, for 24 hours.</p>
+        ${devLink
+          ? html`<p class="field-hint">Texts are not delivered in development. Your link: <a href="${devLink}">${devLink}</a></p>`
+          : raw('')}
+        <form method="post" action="${action}">
+          <input type="hidden" name="phone" value="${phone}" />
+          <input type="hidden" name="resend" value="1" />
+          <button type="submit" id="week-cta">Send it again</button>
+        </form>
+        <p class="form-alt">Wrong number? <a href="/i/${view.code}">Change it</a></p>
+      </div>`;
+  }
+  if (view.invite.full) {
+    return html`<div class="box invite-start" id="start-link">
+        <p>${INVITE_LINK_FULL}</p>
+        <p class="invite-note"><a href="${inviteRequestMailto()}">Ask us for an invite</a></p>
+      </div>`;
+  }
+  const { phone, error } = view.state;
+  return html`<form class="box invite-start" id="start-link" method="post" action="${action}">
+      <label for="mobile">Your mobile</label>
+      <input id="mobile" name="phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="(555) 555-0100" value="${phone ?? ''}" required />
+      ${error ? html`<p class="error" role="alert">${error}</p>` : raw('')}
+      <button type="submit" id="week-cta">Text me my link</button>
+      <p class="field-hint">We'll text this number one link to start. It works once, for 24 hours. US and Canadian mobiles only. Message and data rates may apply. <a href="/terms#sms">SMS Terms</a> · <a href="/privacy">Privacy</a></p>
+    </form>`;
+}
+
+/** What follows from signing up with this invite, once an invite can lower
+ * a fee: the sign-up forms' own words (inviteNotice). While an invite
+ * changes no fee those words only say who invited them, which the page
+ * already says on top. */
+function inviteAbout(invite: FoundInvite): SafeHtml {
+  if (invite.canCount === undefined || invite.full) return raw('');
+  const notice = inviteNotice(invite);
+  if (!notice) return raw('');
+  return html`<div class="invite-about">
+      <h2>About ${shownCoachName(invite.inviterName)}'s invite</h2>
+      ${notice}
+    </div>`;
+}
+
+function renderLanding(view: InvitePage | null = null): string {
   const sms = displaySmsNumber(coachatronSmsNumber());
-  const bringACoach = coachInviteStage() === 'credit';
+  const bringACoach = coachInviteStage() === 'credit' && !view;
   const inviteMail = inviteRequestMailto();
   const inviteNote = html`Coachatron is invite-only while we test. Have an invite? Go ahead and set up. No invite yet? <a href="${inviteMail}">Ask us for one</a>.`;
+  // The invite-only notes ask for an invite; a person on the invite page has one.
+  const inviteOnlyNotes = coachInvitesOn() && !view;
+  const inviter = view ? shownCoachName(view.invite.inviterName) : null;
+  const cta = view ? { href: '#start-link', label: 'Get my link' } : { href: '#week', label: 'Set it up' };
   return landingPage(
-    HOME_SEO_TITLE,
+    inviter ? `${inviter} invited you to Coachatron` : HOME_SEO_TITLE,
     HOME_SEO_DESCRIPTION,
     html`<header class="site-header">
       <div class="site-header-inner">
@@ -198,7 +324,7 @@ function renderLanding(): string {
           <a href="/make-it-pay">Make it pay</a>
         </nav>
         <div class="site-header-actions">
-          <a class="header-cta" href="#week">Set it up</a>
+          <a class="header-cta" href="${cta.href}">${cta.label}</a>
           <a class="btn-outline" href="/signin">Sign in</a>
         </div>
       </div>
@@ -206,10 +332,14 @@ function renderLanding(): string {
     <div class="wrap">
       <div class="hero">
         <div>
-          <div class="kicker">For coaches and trainers</div>
+          <div class="kicker">${inviter ? `${inviter} invited you to Coachatron` : 'For coaches and trainers'}</div>
           <h1><span class="headline-line">Say your week.</span><span class="headline-line">Start taking bookings.</span></h1>
           <p class="lede">${DESCRIPTION}</p>
-          <form class="box" method="post" action="/start">
+          ${view
+            ? html`${inviteStartBox(view)}
+              ${inviteAbout(view.invite)}
+              <p class="form-alt">Prefer email? <a href="/signin">Sign up with email</a></p>`
+            : html`<form class="box" method="post" action="/start">
             <label for="week">Tell us about your week</label>
             <div class="week-field">
               <div class="week-input-row">
@@ -220,10 +350,10 @@ function renderLanding(): string {
               <p id="week-voice-status" class="voice-status" aria-live="polite"></p>
             </div>
             <button type="submit" id="week-cta" data-umami-event="signup-click">Set it up</button>
-            ${coachInvitesOn() ? html`<p class="invite-note">${inviteNote}</p>` : raw('')}
+            ${inviteOnlyNotes ? html`<p class="invite-note">${inviteNote}</p>` : raw('')}
           </form>
-          <p class="form-alt">Prefer forms? <a href="/signin">Set up with a form instead</a></p>
-          ${sms
+          <p class="form-alt">Prefer forms? <a href="/signin">Set up with a form instead</a></p>`}
+          ${sms && !view
             ? html`<div class="sms-card">
                 <strong>Or just text it</strong>
                 <p class="sms-card-detail">Text your week to this number and we&rsquo;ll set it up with you.</p>
@@ -264,11 +394,13 @@ function renderLanding(): string {
       </section>
       ${bringACoach ? renderBringACoach() : raw('')}
       <section class="landing-close" aria-label="Get started">
-        <p class="closing-cta"><a href="#week">Ready? Tell us your week.</a></p>
-        ${coachInvitesOn()
+        <p class="closing-cta">${view
+          ? html`<a href="#start-link">Ready to try? Get your link.</a>`
+          : html`<a href="#week">Ready? Tell us your week.</a>`}</p>
+        ${inviteOnlyNotes
           ? html`<p class="invite-note invite-note-compact">Invite-only while we test. <a href="${inviteMail}">Ask us for one</a>.</p>`
           : raw('')}
-        <a class="action" href="#week">Set it up</a>
+        <a class="action" href="${cta.href}">${cta.label}</a>
       </section>
       <footer class="colophon">
         <p>Already set up? <a href="/signin">Sign in</a></p>
@@ -278,16 +410,128 @@ function renderLanding(): string {
       </footer>
     </div>
     <div class="landing-mobile-cta" id="landing-mobile-cta" aria-hidden="true">
-      <a href="#week">Set it up</a>
+      <a href="${cta.href}">${cta.label}</a>
     </div>
-    ${VOICE_SCRIPT}
+    ${view ? raw('') : VOICE_SCRIPT}
     ${MOBILE_CTA_SCRIPT}`,
-    { canonicalPath: '/', jsonLd: softwareApplicationJsonLd() },
+    // The invite page names no canonical address and carries no visitor
+    // counter: its address holds the invite link's code.
+    view ? {} : { canonicalPath: '/', jsonLd: softwareApplicationJsonLd() },
   );
 }
 
 landingRouter.get('/', (_req, res) => {
   res.status(200).send(renderLanding());
+});
+
+// The invite page's routes (SPEC.md §9.6). While it is off no route below
+// is matched: a matched route answers an OPTIONS request, and refuses an
+// address it cannot decode, before its handler runs, so the check is here
+// and the coach routes (coachInvite.ts) answer as they do without it.
+const invitePageRouter = Router();
+invitePageRouter.use((_req, _res, next) => (coachInvitePageOn() ? next() : next('router')));
+landingRouter.use(invitePageRouter);
+
+// A coach's invite link. /i/none is the coach routes' own. As there, every
+// look counts against the address that asks, a link that works leaves its
+// code in the cookie (so "Sign up with email" still carries it), and the
+// link is logged as /i/:token.
+invitePageRouter.get('/i/:code', async (req, res, next) => {
+  const code = String(req.params.code);
+  if (code === 'none') {
+    next();
+    return;
+  }
+  const db = getDb();
+  if (!(await takeRequest(db, INVITE_LOOKUP_LIMITS, clientKey(req)))) {
+    tooManyLookups(res);
+    return;
+  }
+  const invite = await findInvite(db, code);
+  if (!invite) {
+    res.status(410).send(linkNotWorkingPage());
+    return;
+  }
+  res.setHeader('Set-Cookie', serializeCookie(INVITE_COOKIE, code, INVITE_COOKIE_MAX_AGE));
+  res.status(200).send(renderLanding({ code, invite, state: { sent: false } }));
+});
+
+// "Text me my link": one text to the number the person typed, which they
+// asked for themselves, like a sign-in code. A new person gets a link to
+// start that carries the invite; a number that already has an account gets
+// a way to sign in, and the page says the same either way. The same limits
+// as a sign-in code hold (codeRequestRefusal), and the start link is kept
+// only once its text has gone out.
+invitePageRouter.post('/i/:code/text', async (req, res) => {
+  const code = String(req.params.code);
+  const db = getDb();
+  if (!(await takeRequest(db, INVITE_LOOKUP_LIMITS, clientKey(req)))) {
+    tooManyLookups(res);
+    return;
+  }
+  const invite = await findInvite(db, code);
+  if (!invite) {
+    res.status(410).send(linkNotWorkingPage());
+    return;
+  }
+  const typed = field(req.body, 'phone');
+  const again = (status: number, error: string) => {
+    res.status(status).send(renderLanding({ code, invite, state: { sent: false, phone: typed, error } }));
+  };
+  const phone = normalizePhone(typed);
+  if (!phone) {
+    again(422, PHONE_UNCLEAR);
+    return;
+  }
+  if (!canText(phone)) {
+    again(422, PHONE_NOT_TEXTABLE);
+    return;
+  }
+  const existing = await findCoachByPhone(db, phone);
+  // Not a coach yet and not on the list: only this link lets them ask, and
+  // the ask counts for the coach whose link it is.
+  const refused = await codeRequestRefusal(db, req, invite, !existing && !isInvited({ kind: 'phone', phone }));
+  if (refused) {
+    again(refused.status, refused.error);
+    return;
+  }
+  if (await isOptedOut(db, phone)) {
+    again(422, optedOutNotice('first, or sign up with email'));
+    return;
+  }
+  if (field(req.body, 'resend') === '1' && !(await takeRequest(db, SIGNIN_RESEND_LIMITS, contactKey({ kind: 'phone', phone })))) {
+    again(429, RESEND_TOO_SOON);
+    return;
+  }
+  const token = existing ? null : newStartToken();
+  let outcome: SendOutcome | 'failed';
+  try {
+    outcome = await sendText(db, {
+      to: phone,
+      body: token ? startLinkText(token) : signInLinkText(),
+      // The link signs a person in: message_log keeps the words, not the link.
+      logBody: token ? startLinkText('[link]') : signInLinkText(),
+      coachId: null,
+      template: INVITE_START_TEMPLATE,
+      perRecipientDailyMax: OTP_DAILY_MAX_PER_CONTACT,
+      visitor: 'always',
+    });
+  } catch (err) {
+    console.error('invite page text not sent:', err instanceof Error ? err.message : err);
+    outcome = 'failed';
+  }
+  if (outcome === 'sent') {
+    if (token) await saveStartLink(db, token, phone, '', new Date(), invite.inviterId);
+    // Texts are captured in development and reach no phone, so the page
+    // shows the link there; nowhere else.
+    const devLink = token && textsAreCaptured() ? `${appBaseUrl()}/start/${token}` : null;
+    res.status(200).send(renderLanding({ code, invite, state: { sent: true, phone, devLink } }));
+    return;
+  }
+  if (outcome === 'capped') again(429, TEXT_CAPPED);
+  else if (outcome === 'busy') again(429, TEXT_BUSY);
+  else if (outcome === 'refused') again(422, TEXT_REFUSED);
+  else again(502, TEXT_FAILED);
 });
 
 landingRouter.post('/start', async (req, res) => {
@@ -341,6 +585,21 @@ function gonePage(): string {
   );
 }
 
+/** The invite a start link's form names: the one the link was asked for
+ * with on an invite page (its notice field then signed over the link
+ * itself), or else the invite link this person opened, as its cookie
+ * holds it. The start link's own invite comes first: it is the one this
+ * person asked with, and on another phone there is no cookie. */
+async function startLinkInvite(
+  req: Request,
+  inviterId: number | null,
+  token: string,
+): Promise<{ invite: FoundInvite | null; boundTo: string | undefined } | null> {
+  if (inviterId !== null) return { invite: await findInviteByInviter(getDb(), inviterId), boundTo: startInviteKey(token) };
+  const invite = await visitorInvite(req);
+  return { invite, boundTo: undefined };
+}
+
 /** `notice`: the notice for a person who opened a coach's invite link that
  * can let them in, as on the sign-in page, with the field that says which
  * notice this form showed (inviteOnForm). */
@@ -372,12 +631,15 @@ function renderStartForm(
 
 landingRouter.get('/start/:token', async (req, res) => {
   const token = typeof req.params.token === 'string' ? req.params.token : '';
-  const link = await getOpenStartLink(getDb(), token);
+  const db = getDb();
+  const link = await getOpenStartLink(db, token);
   if (!link) {
     res.status(410).send(gonePage());
     return;
   }
-  res.status(200).send(renderStartForm(token, {}, undefined, inviteOnForm(req, await visitorInvite(req), { start: token })));
+  const existing = await findCoachByPhone(db, link.phone);
+  const held = existing ? null : await startLinkInvite(req, link.inviterId, token);
+  res.status(200).send(renderStartForm(token, {}, undefined, held ? inviteOnForm(req, held.invite, { start: token }, held.boundTo) : null));
 });
 
 landingRouter.post('/start/:token', async (req, res) => {
@@ -392,10 +654,12 @@ landingRouter.post('/start/:token', async (req, res) => {
     return;
   }
   const existing = await findCoachByPhone(db, open.phone);
-  // A coach's invite link this person opened, if it still works. A coach
-  // who already has an account needs none.
-  const invite = existing ? null : await visitorInvite(req);
-  const notice = inviteOnForm(req, invite, { start: token });
+  // The invite this start link was asked for with, or else a coach's
+  // invite link this person opened, if it still works. A coach who already
+  // has an account needs none.
+  const held = existing ? null : await startLinkInvite(req, open.inviterId, token);
+  const invite = held?.invite ?? null;
+  const notice = held ? inviteOnForm(req, invite, { start: token }, held.boundTo) : null;
   if (!existing && !name) {
     res.status(422).send(renderStartForm(token, { name, email, tz }, 'Enter your name.', notice));
     return;
@@ -445,7 +709,7 @@ landingRouter.post('/start/:token', async (req, res) => {
         tz: isValidTimeZone(tz) ? tz : DEFAULT_TZ,
         // Recorded only when the form named the coach who invited them,
         // with the notice that form showed.
-        invite: signUpInvite(req, invite),
+        invite: held ? signUpInvite(req, invite, held.boundTo) : null,
       });
     } catch (err) {
       if (err instanceof CoachInviteRequired) {
@@ -476,11 +740,18 @@ landingRouter.post('/start/:token', async (req, res) => {
   }
   const session = await createCoachSession(db, coach.id);
   const cookies = [serializeCookie(SESSION_COOKIE, session, 30 * 24 * 60 * 60)];
+  // Signed in: an invite link they opened has been used, or was not needed.
+  const signedIn = () => [...cookies, ...clearInviteCookie(req)];
+  // A link asked for on an invite page carries no week: the coach says it
+  // next, on Schedule. Nothing is read, so the model is not called.
+  if (!consumed.text.trim()) {
+    res.setHeader('Set-Cookie', signedIn());
+    res.redirect(303, '/app/schedule?setup=1');
+    return;
+  }
   const result = await handleSetupMessage(db, coach, consumed.text, 'web');
   cookies.push(serializeStartCookieAfterSetup(consumed.text, result.kind));
-  // Signed in: an invite link they opened has been used, or was not needed.
-  cookies.push(...clearInviteCookie(req));
-  res.setHeader('Set-Cookie', cookies);
+  res.setHeader('Set-Cookie', signedIn());
   const error = result.kind === 'cap' ? '&e=cap' : result.kind === 'error' ? '&e=read' : '';
   res.redirect(303, `/app/schedule?setup=1${error}`);
 });
