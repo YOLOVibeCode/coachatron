@@ -170,9 +170,10 @@ const BUDGET_COLUMN: Record<Budget, 'visitor' | 'inbound_reply'> = {
 };
 
 /** Texts that answer the person this moment and need no standing consent:
- * a sign-in code they asked for, and replies to a text they sent us. An
- * opt-out still stops them. Everything else needs the consent box. */
-const ONE_TIME_TEMPLATES = new Set(['otp', 'auto-reply', 'assistant']);
+ * a sign-in code they asked for, a link to start they asked for on a
+ * coach's invite page (SPEC.md §9.6), and replies to a text they sent us.
+ * An opt-out still stops them. Everything else needs the consent box. */
+const ONE_TIME_TEMPLATES = new Set(['otp', 'invite-start', 'auto-reply', 'assistant']);
 
 /** Conversation replies to a coach skip the opt-out line; every other text
  * carries it. */

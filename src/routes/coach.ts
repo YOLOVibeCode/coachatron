@@ -39,9 +39,7 @@ import {
 import {
   CoachInviteRequired,
   coachInvitesOn,
-  INVITE_CODE_LIMITS,
   INVITE_ONLY_PAGE,
-  inviteCodeKey,
   inviteRefusal,
   isInvited,
   signupAllowed,
@@ -55,6 +53,7 @@ import {
   SELLER_PRODUCT_DESCRIPTION,
   testPaymentsAllowed,
 } from '../config.js';
+import { codeRequestRefusal, TOO_MANY_CODE_REQUESTS } from './codeRequests.js';
 import { acceptSellerAgreement, getSellerStatus, startSellerOnboarding } from '../relay/seller.js';
 import {
   appBaseUrl,
@@ -384,8 +383,6 @@ const NEEDS_COUNTRY_CODE = 'Add your country code to the phone number, like +1 5
 const SECOND_MOBILE_NOT_TAKEN = 'You signed in with a mobile already. Enter an email here, or skip for now.';
 /** Code checks: the longest of their windows is an hour. */
 const TOO_MANY_TRIES = 'Too many tries. Try again in an hour.';
-/** Code requests from one address: the longest window is a day. */
-const TOO_MANY_CODE_REQUESTS = 'Too many codes asked for from here. Try again later.';
 const RELAY_BUSY = "We can't send codes right now. Try again in a few minutes.";
 /** Text codes held back (the relay's limits, or the app-wide ceiling on
  * texts to people not signed in): email still works. */
@@ -395,9 +392,6 @@ const CODE_INCOMPLETE = 'Enter all 6 digits.';
 const CODE_WRONG = "That code didn't work. Check it, or send a new code.";
 const CODE_EXPIRED = 'That code has expired. Send a new code.';
 const CODE_USED_UP = 'Too many wrong tries. Send a new code.';
-/** Code requests by people one coach's invite link lets in, from every
- * address together (INVITE_CODE_LIMITS): the longest window is a day. */
-const TOO_MANY_INVITE_CODES = 'Too many codes asked for with this invite link. Try again later.';
 
 const CODE_USED = 'That code was already used. Send a new code.';
 const CODE_REPLACED = 'That code was replaced by a newer one. Use the latest code we sent.';
@@ -461,37 +455,6 @@ async function sendCode(
   }
   if (outcome === 'sent') await createOtp(db, contact, { code, smsConsent: opts.smsConsent });
   return outcome;
-}
-
-/** Asked before every sign-in code sent for someone who is not signed in:
- * what to answer instead of sending it, or null when it may go.
- *
- * `byInvite`: this person has no account and the list does not let them
- * in, so only a coach's invite link lets them ask (SPEC.md §9.6). Callers
- * settle that from the list, never from whether the request carries the
- * link's cookie, which a request made by hand can leave out. With no link
- * that can still let someone in, the answer is the sign-up gate's own
- * words and nothing is counted.
- *
- * Every other request counts against the address it comes from. One a
- * link lets through also counts for the coach whose link it is, from
- * every address together, so a link that reached the wrong hands cannot
- * use up the texts the app keeps for everyone who is not signed in. */
-async function codeRequestRefusal(
-  db: DbClient,
-  req: Request,
-  invite: FoundInvite | null,
-  byInvite: boolean,
-): Promise<{ status: number; error: string } | null> {
-  if (byInvite) {
-    const refusal = inviteRefusal(invite);
-    if (refusal) return { status: 422, error: refusal };
-  }
-  if (!(await takeRequest(db, SIGNIN_CODE_LIMITS, clientKey(req)))) return { status: 429, error: TOO_MANY_CODE_REQUESTS };
-  if (byInvite && invite && !(await takeRequest(db, INVITE_CODE_LIMITS, inviteCodeKey(invite.inviterId)))) {
-    return { status: 429, error: TOO_MANY_INVITE_CODES };
-  }
-  return null;
 }
 
 /** Counts one code check for this address, and for this phone or email

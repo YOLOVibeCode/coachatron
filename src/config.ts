@@ -135,6 +135,15 @@ export function coachInviteByTextOn(): boolean {
   return (process.env.COACH_INVITE_BY_TEXT ?? '').trim().toLowerCase() === 'on' && coachInviteStage() !== 'off';
 }
 
+/** The invite page (SPEC.md §9.6): a coach's invite link opens the landing
+ * page with the invite on top, where the invited coach can ask for a link
+ * to start, texted to their own mobile. Only while invite links are on, and
+ * only when COACH_INVITE_PAGE is "on". Unset, the link goes on to sign-in
+ * as before. Read at call time so tests can set it. */
+export function coachInvitePageOn(): boolean {
+  return (process.env.COACH_INVITE_PAGE ?? '').trim().toLowerCase() === 'on' && coachInviteStage() !== 'off';
+}
+
 /** How many sign-ups one coach's link lets in while sign-up is invite-only
  * (COACH_INVITES is set). COACH_INVITE_LIMIT changes it; with 0 no link
  * lets anyone in. Read at call time so tests can set it. */

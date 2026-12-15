@@ -1539,7 +1539,7 @@ test('a coach who already has an account opens a link and signs in: nobody is re
   });
 });
 
-test('/i/none drops the invite: it clears the cookie and goes to sign-in, without reading anything', async () => {
+test('/i/none drops the invite: it clears the cookie and goes to sign-in, and needs no database to get there', async () => {
   const db = await freshDb();
   setDb({ query: () => Promise.reject(new Error('the database is away')) });
   try {

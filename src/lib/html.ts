@@ -1311,6 +1311,24 @@ export const LANDING_CSS = `
   }
   .invite-note a { color: var(--teal); font-weight: 600; }
   .invite-note-compact { margin-top: 8px; font-size: 0.85rem; }
+  .invite-start input[type="tel"] {
+    width: 100%;
+    min-height: var(--touch-min);
+    padding: 12px 14px;
+    border-radius: 14px;
+    border: 1px solid var(--line);
+    background: var(--card);
+    color: var(--ink);
+    font-family: ui-sans-serif, system-ui, sans-serif;
+    font-size: 16px;
+  }
+  .invite-start p { margin: 0 0 8px; font-family: ui-sans-serif, system-ui, sans-serif; }
+  .invite-start .error { margin: 8px 0 0; color: var(--clay-line); font-weight: 600; }
+  .invite-start .field-hint a, .invite-start a { color: var(--teal); }
+  .invite-start-title { font-size: 1.1rem; }
+  .invite-about { margin: 16px 0 0; }
+  .invite-about h2 { font-size: 1rem; margin: 0 0 6px; }
+  .invite-about .invite-notice { margin: 0; font-size: 0.9rem; }
   .closing-cta {
     margin: 0 0 8px;
     font-family: ui-sans-serif, system-ui, sans-serif;

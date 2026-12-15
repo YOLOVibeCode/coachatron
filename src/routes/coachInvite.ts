@@ -44,7 +44,7 @@ import {
 } from '../domain/invites.js';
 import { appBaseUrl } from '../domain/payments.js';
 import { clientKey, takeRequest } from '../domain/requestLimits.js';
-import { isStartToken } from '../domain/startLink.js';
+import { dropStartLinkInvite, isStartToken } from '../domain/startLink.js';
 import { clearCookie, parseCookies, serializeCookie } from '../lib/cookies.js';
 import { html, page, raw, type SafeHtml } from '../lib/html.js';
 import { formatCoachDollars } from '../lib/time.js';
@@ -221,18 +221,27 @@ function heldCode(req: Request): string | undefined {
 /** What a form that can make the account shows for an invite: the notice
  * above the form, and inside the form a hidden field that says which
  * notice that was and for which link. The field is empty while an invite
- * changes no fee. */
+ * changes no fee.
+ *
+ * `boundTo`: what the field is signed over. The code of the link the
+ * visitor's cookie holds, unless the invite came with a start link texted
+ * from an invite page (startInviteKey), which carries no code. */
 export interface InviteOnForm {
   line: SafeHtml;
   field: SafeHtml;
 }
 
-export function inviteOnForm(req: Request, invite: FoundInvite | null, shownOn: InviteNoticePlace): InviteOnForm | null {
+export function inviteOnForm(
+  req: Request,
+  invite: FoundInvite | null,
+  shownOn: InviteNoticePlace,
+  boundTo: string | undefined = heldCode(req),
+): InviteOnForm | null {
   const usable = usableInvite(invite);
   const line = inviteNotice(usable, shownOn);
   if (!usable || !line) return null;
   const notice = noticeFor(usable);
-  const code = heldCode(req);
+  const code = boundTo;
   const field = notice && code ? html`<input type="hidden" name="${NOTICE_FIELD}" value="${noticeField(notice, code)}" />` : raw('');
   return { line, field };
 }
@@ -241,12 +250,23 @@ export function inviteOnForm(req: Request, invite: FoundInvite | null, shownOn: 
  * (usableInvite), with the notice the posted form showed for the link this
  * visitor holds now. A field made for another link, or none, counts as no
  * notice shown. */
-export function signUpInvite(req: Request, invite: FoundInvite | null): { inviterId: number; shown: NoticeShown | null } | null {
+export function signUpInvite(
+  req: Request,
+  invite: FoundInvite | null,
+  boundTo: string | undefined = heldCode(req),
+): { inviterId: number; shown: NoticeShown | null } | null {
   const usable = usableInvite(invite);
   if (!usable) return null;
-  const code = heldCode(req);
+  const code = boundTo;
   const field = (req.body as Record<string, unknown> | undefined)?.[NOTICE_FIELD];
   return { inviterId: usable.inviterId, shown: code ? noticeShown(field, code) : null };
+}
+
+/** What the start form's notice field is signed over when the invite came
+ * with the start link itself (SPEC.md §9.6): that link, as no code travels
+ * with it. */
+export function startInviteKey(token: string): string {
+  return `start:${token}`;
 }
 
 /** Added to a response's cookies once the person is signed in: the invite
@@ -585,7 +605,9 @@ export async function inviteNoticeCard(db: DbClient, coachId: number): Promise<S
 
 /** For a link that was never made, was replaced, or was turned off: the
  * shape of the page a used payments link gets (coach.ts). */
-function linkNotWorkingPage(): string {
+/** The page for an invite link that was never made, was replaced or was
+ * turned off. Also the invite page's (landing.ts). */
+export function linkNotWorkingPage(): string {
   return page(
     'Invite link not working',
     html`<h1>That invite link is not working.</h1>
@@ -594,7 +616,8 @@ function linkNotWorkingPage(): string {
   );
 }
 
-function tooManyLookups(res: Response): void {
+/** Too many invite links opened from one address. Also the invite page's. */
+export function tooManyLookups(res: Response): void {
   res
     .status(429)
     .send(
@@ -628,6 +651,15 @@ export function coachInviteRoutes(requireAuth: RequestHandler): Router {
     const code = String(req.params.code);
     if (code === 'none') {
       // "Sign up without this invite": back to the form it was pressed on.
+      // A start link texted from an invite page carries the invite itself,
+      // so pressed on its form it stops naming that coach too. The way back
+      // needs no database: when it is away, the form names the invite again
+      // and the person can press this again.
+      if (isStartToken(req.query.start)) {
+        await dropStartLinkInvite(getDb(), req.query.start).catch((err: unknown) => {
+          console.error('start link invite not dropped:', err instanceof Error ? err.message : err);
+        });
+      }
       res.setHeader('Set-Cookie', clearCookie(INVITE_COOKIE));
       res.redirect(303, formWithoutInvite(req.query));
       return;
