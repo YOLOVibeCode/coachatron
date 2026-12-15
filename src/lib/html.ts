@@ -569,6 +569,10 @@ export const POSTCARD_TOKENS_CSS = `
   .payments-banner p { margin: 0 0 8px; }
   .payments-banner-lead { font-weight: 400; color: var(--screen-ink); }
   .payments-banner .action { margin-top: 8px; }
+  .account-saved { color: var(--good); margin: 0 0 12px; }
+  .account-contact-block { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--hairline); }
+  .account-contact-block form { margin-top: 8px; }
+  a.text-link { color: var(--teal); text-decoration: underline; }
   .money-card-hero-label { margin: 0 0 4px; font-size: 0.85rem; }
   .coach-header {
     display: flex;
