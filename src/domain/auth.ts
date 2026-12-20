@@ -372,6 +372,21 @@ export async function setCoachEmailVerified(db: DbClient, coachId: number, email
   return 'ok';
 }
 
+/** Replaces a coach's email after a code proved the new address. */
+export async function replaceCoachEmailVerified(db: DbClient, coachId: number, email: string): Promise<'ok' | 'taken'> {
+  const norm = normalizeEmail(email);
+  if (!norm) return 'taken';
+  const holder = await findCoachHoldingEmail(db, norm);
+  if (holder && holder.id !== coachId) return 'taken';
+  await releaseUnprovedEmail(db, norm);
+  await db.query(`update coach set email = $1, email_verified_at = now() where id = $2`, [norm, coachId]);
+  return 'ok';
+}
+
+export async function updateCoachProfile(db: DbClient, coachId: number, input: { name: string; tz: string }): Promise<void> {
+  await db.query('update coach set name = $2, tz = $3 where id = $1', [coachId, input.name, input.tz]);
+}
+
 export async function findCoachByHandle(db: DbClient, handle: string): Promise<CoachRow | null> {
   const result = await db.query<CoachRow>(`select ${COACH_COLUMNS} from coach where handle = $1`, [handle]);
   return result.rows[0] ?? null;

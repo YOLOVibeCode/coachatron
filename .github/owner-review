@@ -1,0 +1,11 @@
+# Owner decisions: the fee and its monthly cap, the coach invite program,
+# payouts, and legal text (SPEC.md section 9, docs/legal/). A QA report or a
+# Slack request does not change these; the owner does.
+#
+# The CloudAgents Slack bot reads this file from the base branch and never
+# turns on auto-merge for a PR that touches a path below. The owner reviews
+# and merges it. One gitignore-style path per line; a markdown heading after
+# the path limits the rule to that section.
+/src/config.ts
+/docs/legal/
+/SPEC.md ## 9.

@@ -278,8 +278,22 @@ export interface FoundInvite {
  * not shaped like a code, and for a link that was never made, was replaced
  * or was turned off. */
 export async function findInvite(db: DbClient, code: string): Promise<FoundInvite | null> {
+  if (coachInviteStage() === 'off' || !isInviteCode(code)) return null;
+  return readInvite(db, 'i.code = $1', code);
+}
+
+/** The invite of the coach a start link was asked for on (SPEC.md §9.6):
+ * found by the coach, not by a code, since the code is kept nowhere but its
+ * own row. A link that was replaced still names its coach, as the text went
+ * out while it worked; a link that was turned off names nobody. Null while
+ * invite links are off. */
+export async function findInviteByInviter(db: DbClient, inviterId: number): Promise<FoundInvite | null> {
+  if (coachInviteStage() === 'off') return null;
+  return readInvite(db, 'i.coach_id = $1 and i.code is not null', inviterId);
+}
+
+async function readInvite(db: DbClient, where: string, key: string | number): Promise<FoundInvite | null> {
   const stage = coachInviteStage();
-  if (stage === 'off' || !isInviteCode(code)) return null;
   // How many coaches count for the inviting coach is read only once an
   // invite can lower a fee, and then in this same statement.
   const counted =
@@ -288,8 +302,8 @@ export async function findInvite(db: DbClient, code: string): Promise<FoundInvit
     `select c.id, c.name, i.admit_limit,
             (select count(*) from coach_inviter r where r.inviter_id = c.id and r.opened_gate)::int as admitted${counted}
      from coach_invite i join coach c on c.id = i.coach_id
-     where i.code = $1`,
-    [code],
+     where ${where}`,
+    [key],
   );
   const row = result.rows[0];
   if (!row) return null;

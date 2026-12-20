@@ -132,16 +132,16 @@ test('adding a mobile: the code stops after five wrong tries, and a new one ends
       const code = textedCode(relay.sms[1].body);
       assert.equal(
         (await post(base, '/app/phone/verify', { phone: '+15550003333', code: old }, { cookie })).headers.get('location'),
-        '/app/schedule?phone=wrong&to=%2B15550003333',
+        '/app/account?phone=wrong&to=%2B15550003333',
       );
       // The old code is not a guess at the new one: five wrong tries still stop it.
       for (let i = 1; i <= 4; i += 1) await post(base, '/app/phone/verify', { phone: '+15550003333', code: wrong(code, i) }, { cookie });
       const fifth = await post(base, '/app/phone/verify', { phone: '+15550003333', code: wrong(code, 5) }, { cookie });
-      assert.equal(fifth.headers.get('location'), '/app/schedule?phone=used');
+      assert.equal(fifth.headers.get('location'), '/app/account?phone=used&to=%2B15550003333');
       const right = await post(base, '/app/phone/verify', { phone: '+15550003333', code }, { cookie });
-      assert.equal(right.headers.get('location'), '/app/schedule?phone=used');
+      assert.equal(right.headers.get('location'), '/app/account?phone=used&to=%2B15550003333');
       assert.equal((await db.query<{ phone: string | null }>('select phone from coach where id = $1', [coach.id])).rows[0].phone, null);
-      const page = await (await fetch(`${base}/app/schedule?phone=used`, { headers: { cookie } })).text();
+      const page = await (await fetch(`${base}/app/account?phone=used`, { headers: { cookie } })).text();
       assert.match(page, /(Too many wrong tries|too many wrong tries)/i);
       assert.match(page, /action="\/app\/phone"/, 'the form to ask for a new code');
     });
@@ -320,14 +320,14 @@ test('adding a mobile or confirming an email says when too many codes were asked
     for (let i = 0; i < 30; i += 1) await takeRequest(db, SIGNIN_CODE_LIMITS, '203.0.113.60');
     await withServer(async (base) => {
       const phone = await post(base, '/app/phone', { phone: '5550003434', sms_consent: '1' }, { cookie, ...from('203.0.113.60') });
-      assert.equal(phone.headers.get('location'), '/app/schedule?phone=wait');
-      const phonePage = await (await fetch(`${base}/app/schedule?phone=wait`, { headers: { cookie } })).text();
+      assert.equal(phone.headers.get('location'), '/app/account?phone=wait');
+      const phonePage = await (await fetch(`${base}/app/account?phone=wait`, { headers: { cookie } })).text();
       assert.match(phonePage, /Too many codes asked for from here\. Try again later\./);
       assert.match(phonePage, /action="\/app\/phone"/, 'the form to ask again');
 
       const email = await post(base, '/app/email', {}, { cookie: phoneCookie, ...from('203.0.113.60') });
-      assert.equal(email.headers.get('location'), '/app/schedule?email=wait');
-      const emailPage = await (await fetch(`${base}/app/schedule?email=wait`, { headers: { cookie: phoneCookie } })).text();
+      assert.equal(email.headers.get('location'), '/app/account?email=wait');
+      const emailPage = await (await fetch(`${base}/app/account?email=wait`, { headers: { cookie: phoneCookie } })).text();
       assert.match(emailPage, /Too many codes asked for from here\. Try again later\./);
     });
     assert.equal(relay.sms.length + relay.emails.length, 0);
@@ -365,8 +365,8 @@ test('when the relay\'s own limits refuse a code, the page says to try later and
       assert.match(await email.text(), /We can(&#39;|')t send codes right now\. Try again in a few minutes\./);
       const { cookie } = await emailCoachWithSchedule(db);
       const add = await post(base, '/app/phone', { phone: '5550303030', sms_consent: '1' }, { cookie });
-      assert.equal(add.headers.get('location'), '/app/schedule?phone=busy');
-      assert.match(await (await fetch(`${base}/app/schedule?phone=busy`, { headers: { cookie } })).text(), /Try again in a few minutes/);
+      assert.equal(add.headers.get('location'), '/app/account?phone=busy');
+      assert.match(await (await fetch(`${base}/app/account?phone=busy`, { headers: { cookie } })).text(), /Try again in a few minutes/);
     });
     assert.equal(await count(db, 'otp_code'), 0);
     const logged = await db.query<{ channel: string; status: string }>("select channel, status from message_log where template = 'otp' order by id");
@@ -447,7 +447,7 @@ test('a STOP texted after asking for a code to add a mobile stays in place when 
       const code = textedCode(relay.sms[0].body);
       assert.equal((await postSignedSms(base, { From: '+15551313131', Body: 'STOP' })).status, 200);
       const done = await post(base, '/app/phone/verify', { phone: '+15551313131', code }, { cookie });
-      assert.equal(done.headers.get('location'), '/app/schedule?phone=done');
+      assert.equal(done.headers.get('location'), '/app/account?saved=1');
     });
     assert.equal((await db.query<{ phone: string | null }>('select phone from coach where id = $1', [coach.id])).rows[0].phone, '+15551313131');
     assert.equal(await isOptedOut(db, '+15551313131'), true);
@@ -464,15 +464,15 @@ test('adding a mobile records the texts box only once its code is entered, and a
       await revokeConsent(db, '+15550006666');
       await withServer(async (base) => {
         const stopped = await post(base, '/app/phone', { phone: '5550006666', sms_consent: '1' }, { cookie });
-        assert.equal(stopped.headers.get('location'), '/app/schedule?phone=stopped');
-        assert.match(await (await fetch(`${base}/app/schedule?phone=stopped`, { headers: { cookie } })).text(), /Reply START to \(833\) 364-5083 first\./);
+        assert.equal(stopped.headers.get('location'), '/app/account?phone=stopped');
+        assert.match(await (await fetch(`${base}/app/account?phone=stopped`, { headers: { cookie } })).text(), /Reply START to \(833\) 364-5083 first\./);
         assert.equal(await isOptedOut(db, '+15550006666'), true);
 
         await post(base, '/app/phone', { phone: '5550005555', sms_consent: '1' }, { cookie });
         assert.equal(await hasActiveConsent(db, '+15550005555'), false, 'not before the code');
         const code = textedCode(relay.sms.at(-1)!.body);
         const done = await post(base, '/app/phone/verify', { phone: '+15550005555', code }, { cookie, 'x-forwarded-for': '203.0.113.20' });
-        assert.equal(done.headers.get('location'), '/app/schedule?phone=done');
+        assert.equal(done.headers.get('location'), '/app/account?saved=1');
         assert.equal(await hasActiveConsent(db, '+15550005555'), true);
         const proof = await db.query<{ source: string; ip: string }>("select source, ip from sms_consent where phone = '+15550005555'");
         assert.deepEqual(proof.rows[0], { source: '/app/phone', ip: '203.0.113.20' });

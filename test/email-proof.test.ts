@@ -96,26 +96,26 @@ test('a coach confirms a typed email with an emailed code, then signs in with it
       const coachId = await coachOf(db, cookie);
       await giveAWeek(db, coachId);
 
-      const schedule = await (await fetch(`${base}/app/schedule`, { headers: { cookie } })).text();
-      assert.match(schedule, /Also sign in with your email/);
-      assert.match(schedule, /Confirm sam@example\.com with a code to use it as a second way in/);
-      assert.match(schedule, /action="\/app\/email"/);
+      const account = await (await fetch(`${base}/app/account`, { headers: { cookie } })).text();
+      assert.match(account, /Sign-in contacts/);
+      assert.match(account, /Confirm sam@example\.com with a code to use it to sign in/);
+      assert.match(account, /action="\/app\/email"/);
 
       const sent = await post(base, '/app/email', {}, cookie);
-      assert.equal(sent.headers.get('location'), '/app/schedule?email=sent');
+      assert.equal(sent.headers.get('location'), '/app/account?email=sent');
       assert.equal(relay.emails.at(-1)!.to, 'sam@example.com');
       const code = emailedCode(relay.emails.at(-1)!.subject);
-      assert.match(await (await fetch(`${base}/app/schedule?email=sent`, { headers: { cookie } })).text(), /action="\/app\/email\/verify"/);
+      assert.match(await (await fetch(`${base}/app/account?email=sent`, { headers: { cookie } })).text(), /action="\/app\/email\/verify"/);
 
       const wrong = await post(base, '/app/email/verify', { code: code === '111111' ? '222222' : '111111' }, cookie);
-      assert.equal(wrong.headers.get('location'), '/app/schedule?email=wrong');
+      assert.equal(wrong.headers.get('location'), '/app/account?email=wrong');
       const right = await post(base, '/app/email/verify', { code }, cookie);
-      assert.equal(right.headers.get('location'), '/app/schedule?email=done');
+      assert.equal(right.headers.get('location'), '/app/account?saved=1');
       assert.equal((await findCoachById(db, coachId))?.email_verified, true);
-      const done = await (await fetch(`${base}/app/schedule?email=done`, { headers: { cookie } })).text();
-      assert.match(done, /Email confirmed/);
-      assert.match(done, /You can sign in with sam@example\.com too/);
-      assert.doesNotMatch(done, /action="\/app\/email"/);
+      const done = await (await fetch(`${base}/app/account?saved=1`, { headers: { cookie } })).text();
+      assert.match(done, /<strong>Saved<\/strong>/);
+      assert.match(done, /sam@example\.com/);
+      assert.doesNotMatch(done, /Confirm sam@example\.com with a code/);
 
       await post(base, '/signin/otp', { contact: 'sam@example.com' });
       const signIn = await post(base, '/signin/verify', { to: 'sam@example.com', code: emailedCode(relay.emails.at(-1)!.subject) });

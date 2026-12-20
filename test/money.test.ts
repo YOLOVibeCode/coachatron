@@ -423,6 +423,6 @@ test('GET /app/money redirects to Payments and nav names the screen Payments', a
     assert.match(page, /<h1>Payments<\/h1>/);
     assert.match(page, /<a href="\/app\/payments" aria-current="page">Payments<\/a>/);
     const nav = page.match(/<nav class="coach-nav"[^>]*>([\s\S]*?)<\/nav>/)?.[1] ?? '';
-    assert.match(nav, /Schedule.*?Types.*?Roster.*?Pricing.*?Payments/s);
+    assert.match(nav, /Schedule.*?Session types.*?Roster.*?Pricing.*?Payments/s);
   });
 });

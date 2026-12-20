@@ -94,6 +94,7 @@ import { cancelRefundState, cancelUnderPolicy, inTimeCancel, type CancelRefundSt
 import { cancelRefundNote, checkoutCancelLine, inTimeCancelNote } from './cancelRefund.js';
 import {
   BOOKING_HOLD_MINUTES,
+  coachInvitePageOn,
   coachInviteStage,
   OTP_DAILY_MAX_PER_CONTACT,
   SMS_BRAND,
@@ -268,11 +269,18 @@ function consentMeta(req: Request, source: string): { ip: string | null; userAge
  * who sees what. `lowersFee`: an invite can lower a fee (COACH_INVITE_LINKS
  * is "credit"), so the section also says what the coach who invited them
  * sees of that, and what they can tell from it. */
-function invitesBetweenCoaches(lowersFee: boolean): SafeHtml {
+function invitesBetweenCoaches(lowersFee: boolean, invitePage: boolean): SafeHtml {
   return html`<h2>Invites between coaches</h2>
         <p>
           A coach can invite another coach with a link. When someone signs up with it, Coachatron keeps a record of which coach invited them, and the coach who invited them sees their name. Coachatron does not text or email anyone because a coach invited them, and no screen takes another person's phone number or email for an invite. When sign-up is open to everyone, a coach can sign up without the invite. A person who opens an invite link sees the name of the coach who sent it.
         </p>${
+          invitePage
+            ? html`
+        <p>
+          A person who opens an invite link can ask for a link to start, texted to their own mobile. Coachatron texts that number once with the link, and keeps the number with the link and which coach's invite it was asked for on. The link works once, for 24 hours.
+        </p>`
+            : raw('')
+        }${
           lowersFee
             ? html`
         <p>
@@ -299,7 +307,7 @@ publicRouter.get('/privacy', (_req, res) => {
         <p>
           We count page visits on our public pages with Umami, an open-source counter we run on our own server. It sets no cookies, is not used on signed-in pages, and does not collect names, emails or IP addresses we can tie to you.
         </p>
-        ${coachInviteStage() === 'off' ? raw('') : invitesBetweenCoaches(coachInviteStage() === 'credit')}`,
+        ${coachInviteStage() === 'off' ? raw('') : invitesBetweenCoaches(coachInviteStage() === 'credit', coachInvitePageOn())}`,
       { canonicalPath: '/privacy' },
     ),
   );
