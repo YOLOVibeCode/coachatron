@@ -653,6 +653,21 @@ two parts of this section say.
   once. Opening a link goes on to Sign in (screen 1), which says who invited
   them. No new product screen: `/i/<code>/send` is the link's handoff, not a
   thirteenth screen.
+- **The invite page.** *(Owner decision 2026-12-15. Behind
+  `COACH_INVITE_PAGE=on`, only while invite links are on; unset, opening a
+  link goes on to Sign in as above.)* Opening a link shows the landing page
+  with the invite on it: "<Name> invited you to Coachatron" on top, what
+  Coachatron does and costs as on the landing page, and in place of the
+  week box one field for the person's own mobile and "Text me my link". It
+  is the landing page, not a thirteenth screen (owner decision 2026-12-15).
+  Coachatron texts that number one link to start (`/start/<token>`, once,
+  for 24 hours), and the link carries the invite (`start_link.inviter_id`),
+  so it counts when it is opened on another phone, where the invite cookie
+  is not. A number that already has an account is texted a way to sign in
+  instead, and the page says the same either way. The start form shows the
+  notice below before the account is made, as the sign-up forms do. While
+  an invite can lower a fee, the page shows that notice too. "Sign up with
+  email" goes on to Sign in with the invite.
 - **Who.** A coach can get or replace a link once clients can pay them
   (`coach_payments.charges_enabled`), whether their payment account is a
   test or a live one. A coach who holds a link keeps seeing it and can turn
@@ -665,7 +680,11 @@ two parts of this section say.
   `fee_credit.level` to 1. A second level is not planned, and would need
   legal review and the payment provider's review first.
 - **Coachatron sends nothing to the invited coach.** No text or email goes
-  out from the Coachatron number because a coach was invited. The Payments
+  out from the Coachatron number because a coach was invited. The one text
+  that does go out is the link a person asks for on the invite page, to the
+  number they typed themselves, like a sign-in code (owner decision
+  2026-12-15). It carries no words a coach wrote, not even a name, so a link
+  cannot be used to put someone's words in a text to any number. The Payments
   block is unchanged: it writes no message and takes no other person's
   number. Behind `COACH_INVITE_BY_TEXT=on`, and only while invite links are
   on, a coach who texts `refer` or `invite` gets one reply with a link that
@@ -697,7 +716,8 @@ two parts of this section say.
   the list is sent only with a link that can still let someone in, and
   counts for the inviting coach (10 an hour, 20 a day). That holds at every
   step of sign-up that sends a code (asking for one, adding a mobile,
-  linking to an account a coach already has) and is decided from the list,
+  linking to an account a coach already has, and asking for a link on the
+  invite page) and is decided from the list,
   so leaving the link out of a request, replacing the link, turning it off
   or unsetting the switch stops the codes at once. A link that reached the
   wrong hands therefore cannot use up the app-wide ceiling on texts to
@@ -866,6 +886,7 @@ marketing. Messages are short enough to read in a notification preview.
 | Slot opened from waitlist | Waitlisted athlete | SMS |
 | Payment failed (subscription) | Athlete/parent | SMS + email |
 | Payment refunded | Athlete/parent | SMS + email |
+| Link to start asked for on a coach's invite page (§9.6) | The person who asked, at the number they typed | SMS |
 
 *(Updated 2026-11-03, as built: a booking confirmation carries the manage
 link and goes by text when the parent ticked the texts box and by email when
@@ -981,7 +1002,7 @@ hide-from-public, 0045 the text assistant's review link. 0046 is coach
 invite links, 0047 the lower fee at checkout, and 0048 when a coach accepted
 the invite rules, §9.6.)*
 
-Added since the sketch (migrations 0013–0050): `request_limit` (fixed-window
+Added since the sketch (migrations 0013–0051): `request_limit` (fixed-window
 counts per client address, phone, or email) and `otp_code.attempts`;
 `coach.email_verified_at`; `coach_payments` (whether the coach can take
 charges, and the payment texts owed) and `payments_link`;
@@ -1038,6 +1059,8 @@ Migration 0050 adds the monthly cap (§9.3): `fee_checkout.cap_off_cents`
 `payment_fee.month_cap_cents` and `cap_settled_at`, `fee_credit` source
 `cap` with its `period` (one a month at most), and `fee_cap_month` (each
 coach's month as it was settled).
+Migration 0051 adds `start_link.inviter_id`: the coach whose invite page a
+start link was asked for on, so the link carries the invite (§9.6).
 
 Two column names predate the move to Stripe and were kept: `square_merchant_id`
 is unused (a coach reaches their Stripe account through

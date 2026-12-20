@@ -4,6 +4,7 @@ import { freshDb } from './helpers/db.js';
 import { withServer } from './helpers/server.js';
 import { withRelay } from './helpers/relay.js';
 import { seedCoachWithSession, seedRosterMember, seedBookedSession, seedWaitlistEntry } from './helpers/fixtures.js';
+import { weekWindowUtc } from '../src/lib/week.js';
 import { checkOverflow } from '../src/domain/cascade.js';
 import { weekWindowUtc } from '../src/lib/week.js';
 import { buyerFromLocation, postStorePaid } from './helpers/store-event.js';
@@ -164,6 +165,13 @@ test('journey 2: parent books and pays a drop-in via the fake relay', async () =
       assert.equal(bookingRows.rows[0].status, 'booked');
       assert.equal(bookingRows.rows[0].payment_source, 'DropIn');
 
+      const now = new Date();
+      const { from: weekFrom, to: weekTo } = weekWindowUtc(now, seed.coach.tz, 0);
+      const sessionAt = new Date(Math.min(now.getTime() + 2 * 60 * 60 * 1000, weekTo.getTime() - 1000));
+      if (sessionAt > weekFrom) {
+        await db.query('update session set starts_at_utc = $2 where id = $1', [seed.sessionId, sessionAt.toISOString()]);
+      }
+
       // The coach's Money screen reflects the collection (SPEC.md example).
       // It counts this week's sessions; the seeded one is a day out, which on
       // a Sunday is next week, so it moves inside this week first.
@@ -174,7 +182,7 @@ test('journey 2: parent books and pays a drop-in via the fake relay', async () =
       const moneyRes = await fetch(`${base}/app/payments`, { headers: { cookie: `cx_session=${token}` } });
       assert.equal(moneyRes.status, 200);
       const moneyHtml = await moneyRes.text();
-      assert.match(moneyHtml, /\$35\.00/);
+      assert.match(moneyHtml, /Paid by clients<\/span><span>\$35\.00/);
     });
   });
 });

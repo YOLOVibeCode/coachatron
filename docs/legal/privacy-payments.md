@@ -169,7 +169,10 @@ A coach can send another coach an invite link. When someone signs up with it:
   pre-written invite; the other person's number is used once to address that
   message, rides after `#` so the request never carries it to the server, and
   is masked in logs. The Payments block still takes no other person's number
-  or email.
+  or email. Behind `COACH_INVITE_PAGE`, a person who opens an invite link can
+  ask for a link to start, texted to their own mobile: Coachatron texts that
+  number once, and keeps it with the link (which works once, for 24 hours)
+  and which coach's invite it was asked for on.
 - **Choice:** when sign-up is open to everyone, a coach can sign up without the
   invite, and then nothing above is kept. A coach who joined with a link
   before these rules applied is asked once, on their Payments screen. If

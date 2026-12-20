@@ -65,6 +65,7 @@ export default defineRailway((ctx) => {
       COACH_INVITE_LIMIT: preserve(),
       COACH_INVITE_LINKS: preserve(),
       COACH_INVITE_BY_TEXT: preserve(),
+      COACH_INVITE_PAGE: preserve(),
       DATABASE_URL: preserve(),
       LITELLM_API_KEY: preserve(),
       LITELLM_BASE: preserve(),

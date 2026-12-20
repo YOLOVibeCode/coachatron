@@ -493,7 +493,7 @@ export const POSTCARD_TOKENS_CSS = `
     font-family: ui-sans-serif, system-ui, sans-serif;
     font-size: 0.9rem;
   }
-  .weekly-chip a {
+  .weekly-chip a, .weekday-saved-remove {
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -569,6 +569,10 @@ export const POSTCARD_TOKENS_CSS = `
   .payments-banner p { margin: 0 0 8px; }
   .payments-banner-lead { font-weight: 400; color: var(--screen-ink); }
   .payments-banner .action { margin-top: 8px; }
+  .account-saved { color: var(--good); margin: 0 0 12px; }
+  .account-contact-block { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--hairline); }
+  .account-contact-block form { margin-top: 8px; }
+  a.text-link { color: var(--teal); text-decoration: underline; }
   .money-card-hero-label { margin: 0 0 4px; font-size: 0.85rem; }
   .coach-header {
     display: flex;
@@ -710,6 +714,25 @@ ${FEE_PICTURE_CSS}
   .setup-questions { margin: 8px 0 0; padding-left: 1.2rem; font-family: ui-sans-serif, system-ui, sans-serif; }
   a.action.ghost, .action.ghost { background: transparent; color: var(--teal); border: 1px solid var(--teal); }
   button.danger, .action.danger { background: var(--alert); border-color: var(--alert); }
+  .action.danger-outline { background: transparent; color: var(--alert); border: 1px solid var(--alert); }
+  .check-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: var(--touch-min);
+    font-size: 0.95rem;
+    color: var(--screen-ink);
+    cursor: pointer;
+  }
+  .check-row input[type="checkbox"] {
+    width: 20px;
+    height: 20px;
+    min-height: 0;
+    flex-shrink: 0;
+    margin: 0;
+    padding: 0;
+    accent-color: var(--teal);
+  }
   .coach-nav {
     display: flex;
     flex-wrap: wrap;
@@ -718,8 +741,19 @@ ${FEE_PICTURE_CSS}
     font-family: ui-sans-serif, system-ui, sans-serif;
     font-size: 0.9rem;
   }
-  .coach-nav a { color: var(--screen-muted); text-decoration: none; padding: 6px 0; }
+  .coach-nav a { color: var(--screen-muted); text-decoration: none; padding: 6px 0; white-space: nowrap; }
   .coach-nav a[aria-current="page"] { color: var(--teal); font-weight: 600; }
+  @media (max-width: 767px) {
+    .coach-header .coach-nav { flex-basis: 100%; }
+    .coach-nav { flex-wrap: nowrap; justify-content: space-between; gap: 0 8px; font-size: 0.8rem; }
+    .coach-nav a { padding: 8px 0; }
+  }
+  @media (max-width: 374px) {
+    .coach-nav { gap: 0 6px; font-size: 0.75rem; }
+  }
+  @media (max-width: 359px) {
+    .coach-nav { gap: 0 4px; font-size: 0.7rem; }
+  }
   .sms-consent {
     display: flex;
     gap: 10px;
@@ -783,7 +817,7 @@ export type CoachNavKey = 'schedule' | 'types' | 'pricing' | 'roster' | 'payment
 
 const COACH_NAV: Array<[CoachNavKey, string, string]> = [
   ['schedule', '/app/schedule', 'Schedule'],
-  ['types', '/app/session-types', 'Types'],
+  ['types', '/app/session-types', 'Session types'],
   ['roster', '/app/roster', 'Roster'],
   ['pricing', '/app/pricing', 'Pricing'],
   ['payments', '/app/payments', 'Payments'],
@@ -1277,6 +1311,24 @@ export const LANDING_CSS = `
   }
   .invite-note a { color: var(--teal); font-weight: 600; }
   .invite-note-compact { margin-top: 8px; font-size: 0.85rem; }
+  .invite-start input[type="tel"] {
+    width: 100%;
+    min-height: var(--touch-min);
+    padding: 12px 14px;
+    border-radius: 14px;
+    border: 1px solid var(--line);
+    background: var(--card);
+    color: var(--ink);
+    font-family: ui-sans-serif, system-ui, sans-serif;
+    font-size: 16px;
+  }
+  .invite-start p { margin: 0 0 8px; font-family: ui-sans-serif, system-ui, sans-serif; }
+  .invite-start .error { margin: 8px 0 0; color: var(--clay-line); font-weight: 600; }
+  .invite-start .field-hint a, .invite-start a { color: var(--teal); }
+  .invite-start-title { font-size: 1.1rem; }
+  .invite-about { margin: 16px 0 0; }
+  .invite-about h2 { font-size: 1rem; margin: 0 0 6px; }
+  .invite-about .invite-notice { margin: 0; font-size: 0.9rem; }
   .closing-cta {
     margin: 0 0 8px;
     font-family: ui-sans-serif, system-ui, sans-serif;
