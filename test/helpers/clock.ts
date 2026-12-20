@@ -8,3 +8,13 @@ export function zoneAt(hour: number, now = new Date()): string {
   if (offset < -11) offset += 24;
   return offset === 0 ? 'Etc/UTC' : `Etc/GMT${offset > 0 ? '-' : '+'}${Math.abs(offset)}`;
 }
+
+/** Waits, when needed, until at least `needMs` are left in the current
+ * fixed window of `windowMs` (src/domain/requestLimits.ts counts requests
+ * in windows that start on whole multiples of their length, in UTC). A test
+ * that expects a second request inside a window to be refused calls this
+ * first, so the two requests never fall on either side of a window's edge. */
+export async function clearOfWindowEdge(windowMs: number, needMs = 15_000, now = Date.now()): Promise<void> {
+  const left = windowMs - (now % windowMs);
+  if (left < needMs) await new Promise((resolve) => setTimeout(resolve, left + 50));
+}

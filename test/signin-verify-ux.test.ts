@@ -4,6 +4,7 @@ import { freshDb } from './helpers/db.js';
 import { withServer } from './helpers/server.js';
 import { withRelay } from './helpers/relay.js';
 import { createCoach, createCoachSession } from '../src/domain/auth.js';
+import { clearOfWindowEdge } from './helpers/clock.js';
 
 function post(base: string, path: string, body: Record<string, string>): Promise<Response> {
   return fetch(`${base}${path}`, {
@@ -15,6 +16,8 @@ function post(base: string, path: string, body: Record<string, string>): Promise
 }
 
 test('verify step: short code, resend notice, and resend cooldown', async () => {
+  // The resend wait counts within a clock minute; keep both resends in one.
+  await clearOfWindowEdge(60_000);
   await withRelay(async () => {
     await freshDb();
     await withServer(async (base) => {
