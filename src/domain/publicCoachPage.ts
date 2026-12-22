@@ -1,8 +1,9 @@
 import type { DbClient } from '../db/client.js';
 import type { CoachRow } from './auth.js';
 import { html, raw, type SafeHtml } from '../lib/html.js';
+import { publicPagePriceLabel } from '../lib/copy.js';
 import {
-  formatCoachDollars,
+  formatPublicPageDollars,
   formatDurationMin,
   formatPublicDayHeading,
   formatPublicSessionWhen,
@@ -44,7 +45,7 @@ export function publicChildrenLine(childrenPerBooking: number): string | null {
 
 export function packSaveLabel(savingsCents: number | null): SafeHtml {
   if (savingsCents === null || savingsCents <= 0) return raw('');
-  return html` <span class="save">Save ${formatCoachDollars(savingsCents)} per session</span>`;
+  return html` <span class="save">Save ${formatPublicPageDollars(savingsCents)} per session</span>`;
 }
 
 export function renderSessionPackSection(
@@ -61,14 +62,14 @@ export function renderSessionPackSection(
         : ' · Credits do not expire';
       return html`<div class="pack-card">
         <strong>${p.name}</strong>
-        <p class="muted">${p.credits} ${p.credits === 1 ? 'session' : 'sessions'} · ${formatCoachDollars(p.price_cents)}${expiry}${packSaveLabel(packSavingsCents(per, dropInCents))}</p>
+        <p class="muted">${p.credits} ${p.credits === 1 ? 'session' : 'sessions'} · ${formatPublicPageDollars(p.price_cents)}${expiry}${packSaveLabel(packSavingsCents(per, dropInCents))}</p>
       </div>`;
     }),
     ...plans.map((pl) => {
       const per = perSessionCents(pl.price_cents, pl.credits_per_month);
       return html`<div class="pack-card">
         <strong>${pl.name}</strong>
-        <p class="muted">${pl.credits_per_month} ${pl.credits_per_month === 1 ? 'session' : 'sessions'} · ${formatCoachDollars(pl.price_cents)} · Credits do not expire${packSaveLabel(packSavingsCents(per, dropInCents))}</p>
+        <p class="muted">${pl.credits_per_month} ${pl.credits_per_month === 1 ? 'session' : 'sessions'} · ${formatPublicPageDollars(pl.price_cents)} · Credits do not expire${packSaveLabel(packSavingsCents(per, dropInCents))}</p>
       </div>`;
     }),
   ];
@@ -83,14 +84,17 @@ export function renderPublicPolicyLines(
 ): SafeHtml {
   const lines: SafeHtml[] = [];
   if (showCancel) {
-    lines.push(html`<p class="muted policy-line">${publicCancelSentence(policy.cancelWindowHours)}</p>`);
+    lines.push(html`<p class="muted good-to-know-line">${publicCancelSentence(policy.cancelWindowHours)}</p>`);
   }
   const children = publicChildrenLine(policy.childrenPerBooking);
   if (children) {
-    lines.push(html`<p class="muted policy-line">${children}</p>`);
+    lines.push(html`<p class="muted good-to-know-line">${children}</p>`);
   }
   if (lines.length === 0) return raw('');
-  return html`${lines}`;
+  return html`<div class="good-to-know">
+    <h3 class="good-to-know-title">Good to know</h3>
+    ${lines}
+  </div>`;
 }
 
 export function coachMessageHead(handle: string, name: string) {
@@ -225,11 +229,6 @@ export interface RenderCoachPublicPageArgs {
   hasPaidSessions: boolean;
 }
 
-function priceDetail(session: PublicSessionRow): string {
-  const price = formatCoachDollars(session.price_cents);
-  return session.capacity > 1 ? `${price} per person` : price;
-}
-
 export function renderCoachPublicPage(args: RenderCoachPublicPageArgs): SafeHtml {
   const {
     coach,
@@ -277,7 +276,7 @@ export function renderCoachPublicPage(args: RenderCoachPublicPageArgs): SafeHtml
                 <strong>${formatPublicSessionWhen(s.starts_at_utc, s.tz)}</strong>
                 <div class="meta">
                   <span>${metaLeft}</span>
-                  <span>${spotLabel(s.capacity, spotsLeft)} · ${priceDetail(s)}</span>
+                  <span>${spotLabel(s.capacity, spotsLeft)} · ${publicPagePriceLabel(s.price_cents, s.capacity)}</span>
                 </div>
                 ${s.listing_note ? html`<p class="muted">${s.listing_note}</p>` : raw('')}
                 ${spotsLeft <= 0
@@ -302,14 +301,19 @@ export function renderCoachPublicPage(args: RenderCoachPublicPageArgs): SafeHtml
 
   const tzLabel = formatTimeZoneShort(coach.tz);
   const headerExtras = [
-    coach.public_bio ? html`<p>${coach.public_bio}</p>` : raw(''),
     coach.sessions_place ? html`<p class="muted">Sessions: ${coach.sessions_place}</p>` : raw(''),
     html`<p class="muted">Times are in ${tzLabel} (${coach.tz.replace(/_/g, ' ')}).</p>`,
   ];
 
   return html`<div class="public-top">
-      <h1>${coach.name}</h1>
-      <a class="my-bookings" href="/my">My bookings</a>
+      <div class="public-top-main">
+        <h1>${coach.name}</h1>
+        ${coach.public_bio ? html`<p class="public-bio">${coach.public_bio}</p>` : raw('')}
+      </div>
+      <div class="public-top-actions">
+        <a class="action ghost" href="/c/${handle}/message">Message ${coach.name}</a>
+        <a class="my-bookings" href="/my">My bookings</a>
+      </div>
     </div>
     ${headerExtras}
     ${!paymentsOpen && hasPaidSessions
@@ -329,5 +333,5 @@ export function renderCoachPublicPage(args: RenderCoachPublicPageArgs): SafeHtml
     ${weekNav}
     ${renderSessionPackSection(packages, plans, dropInCents)}
     ${renderPublicPolicyLines(policy, hasPaidSessions)}
-    <p class="muted">Booked before? <a href="/my">See all your sessions</a></p>`;
+    <p class="muted">Booked before? <a class="public-inline-link" href="/my">See all your sessions</a></p>`;
 }

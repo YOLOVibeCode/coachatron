@@ -1112,9 +1112,25 @@ ${FAVICON_LINK}${canonicalLink(head)}${counterScriptTag(head.canonicalPath)}
   .site-footer a { color: var(--teal); }
   .sms-once { font-size: 0.95rem; }
   .operator { font-size: 0.9rem; color: var(--screen-muted); }
-  .public-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 8px; }
-  .public-top h1 { margin: 0; flex: 1; }
-  .public-top .my-bookings { flex-shrink: 0; font-size: 0.95rem; font-weight: 600; color: var(--teal); text-decoration: none; padding-top: 4px; }
+  .public-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 8px; flex-wrap: wrap; }
+  .public-top-main { flex: 1; min-width: 0; }
+  .public-top h1 { margin: 0; }
+  .public-bio { margin: 6px 0 0; font-size: 1rem; color: var(--screen-ink); }
+  .public-top-actions { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; flex-shrink: 0; }
+  .public-top-actions .action.ghost { padding: 8px 12px; font-size: 0.9rem; white-space: nowrap; }
+  .public-top .my-bookings { font-size: 0.95rem; font-weight: 600; color: var(--teal); text-decoration: none; }
+  .public-inline-link { color: var(--teal); font-weight: 600; text-decoration: none; }
+  .public-inline-link:hover { text-decoration: underline; }
+  .good-to-know {
+    background: var(--screen);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    padding: 12px 14px;
+    margin-top: 14px;
+  }
+  .good-to-know-title { margin: 0 0 8px; font-size: 1rem; font-weight: 600; color: var(--screen-ink); }
+  .good-to-know-line { margin: 0; }
+  .good-to-know-line + .good-to-know-line { margin-top: 4px; }
   .booking-closed-banner { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; margin-bottom: 14px; }
   .pack-card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; margin-bottom: 10px; }
   .pack-card .save { color: var(--teal); font-weight: 600; }
