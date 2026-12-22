@@ -1845,11 +1845,17 @@ function addButtonLabel(n){
 return n<1?'Choose a day and time':n===1?'Add 1 time':'Add '+n+' times';
 }`;
 
-const WEEKLY_TIMES_ADD_SCRIPT = raw(`<script>(function(){
+const WEEKLY_TIMES_FORM_SCRIPT = raw(`<script>(function(){
 ${WEEKLY_TIMES_COUNT_JS}
+function formatClock(v){
+if(!v)return '';
+var p=v.split(':'),h=+p[0],m=+p[1]||0;
+return (h%12||12)+':'+String(m).padStart(2,'0')+(h>=12?'pm':'am');
+}
 var form=document.getElementById('weekly-times-form');
 if(!form)return;
 var btn=form.querySelector('button[type=submit]');
+var emptyNote=form.querySelector('#weekly-no-days');
 function dayFlag(i){
 var id='weekday-day-flag-'+i;
 var el=form.querySelector('#'+id);
@@ -1863,14 +1869,109 @@ form.appendChild(el);
 }
 return el;
 }
+function dayCheck(i){return form.querySelector('input.weekday-day-check[data-day="'+i+'"]');}
+function pickBtn(i){return form.querySelector('button.weekday-pick[data-day="'+i+'"]');}
+function panel(i){return form.querySelector('.weekday-day-panel[data-day="'+i+'"]');}
+function timesBox(i){return form.querySelector('.weekday-times[data-day="'+i+'"]');}
 function readDay(i){
-var box=form.querySelector('.weekday-times[data-day="'+i+'"]');
+var box=timesBox(i);
 if(!box)return null;
 var day=form.querySelector('input[type=checkbox][name="day_'+i+'"]');
 var saved=(box.getAttribute('data-saved-times')||'').split(' ').filter(Boolean);
 var times=[];
 box.querySelectorAll('input[type="time"]').forEach(function(t){times.push(t.value);});
 return {ticked:!!(day&&day.checked),saved:saved,times:times};
+}
+function draftWrap(input){
+var w=input.closest('.weekday-draft-wrap');
+if(w)return w;
+w=document.createElement('div');
+w.className='weekday-draft-wrap weekly-chip weekday-draft-chip';
+var span=document.createElement('span');
+span.className='weekday-draft-label';
+var rm=document.createElement('button');
+rm.type='button';
+rm.className='weekday-draft-remove';
+rm.setAttribute('aria-label','Remove time');
+rm.textContent='×';
+rm.addEventListener('click',function(){
+var day=+w.closest('.weekday-times').getAttribute('data-day');
+w.remove();
+maybeUnpick(day);
+sync();
+});
+w.appendChild(span);
+w.appendChild(input);
+w.appendChild(rm);
+return w;
+}
+function paintDraft(input){
+var w=draftWrap(input);
+var label=w.querySelector('.weekday-draft-label');
+if(input.value){
+label.textContent=formatClock(input.value);
+w.classList.add('weekday-draft-chip--set');
+}else{
+label.textContent='';
+w.classList.remove('weekday-draft-chip--set');
+}
+}
+function maybeUnpick(i){
+var box=timesBox(i);
+if(!box)return;
+var saved=(box.getAttribute('data-saved-times')||'').split(' ').filter(Boolean).length;
+var drafts=box.querySelectorAll('input[type="time"]').length;
+if(saved||drafts)return;
+setPicked(i,false);
+}
+function setPicked(i,on){
+var b=pickBtn(i),p=panel(i),cb=dayCheck(i);
+if(!b||!p)return;
+b.setAttribute('aria-pressed',on?'true':'false');
+b.classList.toggle('weekday-pick--on',on);
+p.hidden=!on;
+if(cb){
+if(on){cb.checked=true;cb.setAttribute('name','day_'+i);}
+else{cb.checked=false;cb.removeAttribute('name');}
+}
+if(on&&!timesBox(i).querySelector('input[type="time"]'))addDraft(i);
+updateEmpty();
+}
+function updateEmpty(){
+if(!emptyNote)return;
+var any=false;
+for(var i=0;i<7;i+=1){
+if(pickBtn(i)&&pickBtn(i).getAttribute('aria-pressed')==='true'){any=true;break;}
+}
+emptyNote.hidden=any;
+}
+function timeFieldName(i){
+var box=timesBox(i);
+if(!box||!box.querySelector('input[name="time_'+i+'"]'))return 'time_'+i;
+var max=0;
+box.querySelectorAll('input[type="time"]').forEach(function(t){
+var m=new RegExp('^time_'+i+'_(\\\\d+)$').exec(t.name);
+if(m)max=Math.max(max,+m[1]);
+});
+return 'time_'+i+'_'+(max+1);
+}
+function addDraft(i,extra){
+var box=timesBox(i);
+if(!box)return null;
+var label=box.getAttribute('data-label')||'';
+var input=document.createElement('input');
+input.type='time';
+input.className='weekday-time-input';
+input.setAttribute('list','weekly-start-times');
+input.name=extra?timeFieldName(i):'time_'+i;
+input.setAttribute('aria-label',extra?label+' another start time':label+' start time');
+var wrap=draftWrap(input);
+var chips=box.querySelector('.weekday-times-chips');
+chips.appendChild(wrap);
+input.addEventListener('input',function(){paintDraft(input);sync();});
+input.addEventListener('change',function(){paintDraft(input);sync();});
+paintDraft(input);
+return input;
 }
 function sync(){
 var n=0;
@@ -1883,13 +1984,42 @@ if(own>0)dayFlag(i).name='day_'+i;
 else dayFlag(i).removeAttribute('name');
 }
 }
-if(!btn)return;
+if(btn){
 btn.disabled=n<1;
 btn.textContent=addButtonLabel(n);
 }
+}
+form.querySelectorAll('button.weekday-pick').forEach(function(b){
+b.addEventListener('click',function(){
+var i=+b.getAttribute('data-day');
+var on=b.getAttribute('aria-pressed')!=='true';
+if(on)setPicked(i,true);
+else{
+var box=timesBox(i);
+var saved=(box.getAttribute('data-saved-times')||'').split(' ').filter(Boolean).length;
+if(saved)return;
+box.querySelectorAll('.weekday-draft-wrap').forEach(function(w){w.remove();});
+setPicked(i,false);
+}
+sync();
+});
+});
+form.querySelectorAll('.weekday-times').forEach(function(box){
+var day=box.getAttribute('data-day'),n=0;
+box.querySelectorAll('input[type="time"]').forEach(function(t){paintDraft(t);});
+var add=box.querySelector('.weekday-add-time');
+if(!add)return;
+add.addEventListener('click',function(){
+n+=1;
+var input=addDraft(+day,true);
+if(input)input.focus();
+sync();
+});
+});
 form.addEventListener('change',sync);
 form.addEventListener('input',sync);
 form.addEventListener('click',sync);
+updateEmpty();
 sync();
 })();</script>`);
 
@@ -1933,35 +2063,46 @@ function renderWeeklyTimes(
       ${kept > 0
         ? html`<p class="muted">${kept} upcoming ${kept === 1 ? 'session has' : 'sessions have'} bookings and stayed. Cancel ${kept === 1 ? 'it' : 'them'} from the schedule if you need to.</p>`
         : raw('')}
-      ${slots.length > 0
-        ? html`<ul class="weekly-chips" aria-label="Current weekly times">
-            ${slots.map(
-              (slot) => html`<li class="weekly-chip">
-                <span>${slotLabel(slot)}${slot.location_text ? ` · ${slot.location_text}` : ''}</span>
-                <a href="/app/session-types/${type.id}/slots/${slot.id}/remove" aria-label="Remove ${slotLabel(slot)}">×</a>
-              </li>`,
-            )}
-          </ul>`
-        : raw('')}
       <form id="weekly-times-form" method="post" action="/app/session-types/${type.id}/generate-week">
-        <p class="muted">Tick each day you run it, then pick its start time.</p>
+        <p class="muted">Tap each day you run it, then pick its start time.</p>
+        <div class="weekday-picker" role="group" aria-label="Days of the week">
+          ${WEEKDAY_LABELS.map((label, i) => {
+            const hasSaved = (slotsByWeekday.get(i) ?? []).length > 0;
+            return html`<button
+                type="button"
+                class="weekday-pick${hasSaved ? ' weekday-pick--on' : ''}"
+                data-day="${i}"
+                aria-pressed="${hasSaved ? 'true' : 'false'}"
+              >
+                ${label}
+              </button>`;
+          })}
+        </div>
+        <p id="weekly-no-days" class="muted weekly-no-days"${slots.length > 0 ? raw(' hidden') : raw('')}>No days picked yet.</p>
         ${WEEKDAY_LABELS.map((label, i) => {
           const existing = slotsByWeekday.get(i) ?? [];
           const hasSaved = existing.length > 0;
-          return html`<div class="weekday-row${hasSaved ? ' weekday-row--has-saved' : ''}">
-              ${hasSaved
-                ? html`<input type="checkbox" checked disabled class="weekday-existing-check" id="weekday-${type.id}-${i}" aria-label="${label} (already saved)" />`
-                : html`<input type="checkbox" name="day_${i}" value="1" id="weekday-${type.id}-${i}" />`}
-              <label class="weekday-name" for="weekday-${type.id}-${i}">${label}</label>
-              <div class="weekday-times" data-day="${i}" data-label="${label}"${hasSaved ? html` data-has-saved="1" data-saved-times="${existing.map((s) => s.time_local.slice(0, 5).replace(':', '')).join(' ')}"` : raw('')}>
+          return html`<div class="weekday-day-panel" data-day="${i}"${hasSaved ? raw('') : raw(' hidden')}>
+              <span class="weekday-day-label">${label}</span>
+              <div
+                class="weekday-times"
+                data-day="${i}"
+                data-label="${label}"
                 ${hasSaved
-                  ? existing.map(
-                      (slot) =>
-                        html`<div class="weekday-time weekday-time--saved"><span class="weekday-saved-time">${formatClock(slot.time_local)}</span><a class="weekday-saved-remove" href="/app/session-types/${type.id}/slots/${slot.id}/remove" aria-label="Remove ${slotLabel(slot)}">×</a></div>`,
-                    )
-                  : html`<div class="weekday-time"><input type="time" name="time_${i}" list="weekly-start-times" aria-label="${label} start time" /></div>`}
-                <button type="button" class="ghost weekday-add"${hasSaved ? raw('') : raw(' hidden')}>+ Add another time</button>
+                  ? html`data-has-saved="1" data-saved-times="${existing.map((s) => s.time_local.slice(0, 5).replace(':', '')).join(' ')}"`
+                  : raw('')}
+              >
+                <div class="weekday-times-chips">
+                  ${existing.map(
+                    (slot) => html`<span class="weekly-chip weekday-saved-chip">
+                      <span>${formatClock(slot.time_local)}${slot.location_text ? ` · ${slot.location_text}` : ''}</span>
+                      <a class="weekday-saved-remove" href="/app/session-types/${type.id}/slots/${slot.id}/remove" aria-label="Remove ${slotLabel(slot)}">×</a>
+                    </span>`,
+                  )}
+                </div>
+                <button type="button" class="action weekday-add-time">+ Add time</button>
               </div>
+              <input type="checkbox" class="weekday-day-check" data-day="${i}" value="1" hidden />
             </div>`;
         })}
         ${START_TIME_SUGGESTIONS}
@@ -1969,8 +2110,7 @@ function renderWeeklyTimes(
         <button type="submit" disabled>Choose a day and time</button>
       </form>
       ${error ? html`<p class="error">${error}</p>` : raw('')}
-      ${WEEKLY_TIMES_SCRIPT}
-      ${WEEKLY_TIMES_ADD_SCRIPT}`,
+      ${WEEKLY_TIMES_FORM_SCRIPT}`,
   );
 }
 
@@ -1985,34 +2125,6 @@ const START_TIME_SUGGESTIONS = html`<datalist id="weekly-start-times">
     return html`<option value="${value}">${formatClock(value)}</option>`;
   })}
 </datalist>`;
-
-// "+ Add another time" needs script; without it each day still takes one time.
-const WEEKLY_TIMES_SCRIPT = raw(`<script>
-document.querySelectorAll('.weekday-times').forEach(function (box) {
-  var day = box.getAttribute('data-day'), label = box.getAttribute('data-label'), n = 0;
-  var add = box.querySelector('.weekday-add');
-  add.hidden = false;
-  add.addEventListener('click', function () {
-    n += 1;
-    var row = document.createElement('div');
-    row.className = 'weekday-time';
-    var input = document.createElement('input');
-    input.type = 'time';
-    input.name = 'time_' + day + '_' + n;
-    input.setAttribute('list', 'weekly-start-times');
-    input.setAttribute('aria-label', label + ' another start time');
-    var remove = document.createElement('button');
-    remove.type = 'button';
-    remove.className = 'ghost weekday-remove';
-    remove.textContent = 'Remove';
-    remove.addEventListener('click', function () { row.remove(); });
-    row.appendChild(input);
-    row.appendChild(remove);
-    box.insertBefore(row, add);
-    input.focus();
-  });
-});
-</script>`);
 
 /** A ticked day's times: time_N, then any extra time_N_M the page added. */
 function dayTimes(body: Record<string, unknown>, weekday: number): string[] {
