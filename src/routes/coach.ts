@@ -1255,23 +1255,44 @@ function formatTypeMeta(duration: number, capacity: number, priceCents: number):
   return `${formatTypeLengthLine(duration, capacity)} · ${formatTypePriceLine(priceCents, capacity)}`;
 }
 
-function renderTypeWeeklyChips(slots: Array<{ weekday: number; time_local: string }>): SafeHtml {
-  if (slots.length === 0) {
-    return html`<p class="muted">No weekly times yet</p>`;
-  }
+function typeWeeklySlotGroups(slots: Array<{ weekday: number; time_local: string }>): Array<{ line: string }> {
   const groups = new Map<string, number[]>();
   for (const slot of slots) {
     const days = groups.get(slot.time_local) ?? [];
     days.push(slot.weekday);
     groups.set(slot.time_local, days);
   }
-  const chips = [...groups.entries()]
+  return [...groups.entries()]
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([time, days]) => {
       const dayStr = [...new Set(days)].sort((x, y) => x - y).map((d) => WEEKDAY_LABELS[d]).join(', ');
-      return html`<li class="weekly-chip weekly-chip-readonly"><span>${dayStr} · ${formatClock(time)}</span></li>`;
+      return { line: `${dayStr} · ${formatClock(time)}` };
     });
+}
+
+function renderTypeWeeklyChips(slots: Array<{ weekday: number; time_local: string }>): SafeHtml {
+  if (slots.length === 0) {
+    return html`<p class="muted">No weekly times yet</p>`;
+  }
+  const chips = typeWeeklySlotGroups(slots).map(
+    ({ line }) => html`<li class="weekly-chip weekly-chip-readonly"><span>${line}</span></li>`,
+  );
   return html`<ul class="weekly-chips" aria-label="Weekly times">${chips}</ul>`;
+}
+
+function renderTypeWeeklyPanel(typeId: number, slots: Array<{ weekday: number; time_local: string }>): SafeHtml {
+  const lines = typeWeeklySlotGroups(slots);
+  const body =
+    lines.length === 0
+      ? html`<p class="muted type-weekly-panel-empty">No weekly times yet</p>`
+      : html`<p class="type-weekly-panel-lines">${lines.map(({ line }) => html`<strong>${line}</strong>`)}</p>`;
+  return html`<div class="type-weekly-panel">
+    <div class="type-weekly-panel-main">
+      <p class="muted type-weekly-panel-label">Weekly times</p>
+      ${body}
+    </div>
+    <a class="action ghost type-weekly-panel-link" href="/app/session-types/${typeId}/generate-week">Set weekly times</a>
+  </div>`;
 }
 
 function readSessionTypeBody(
@@ -1434,12 +1455,14 @@ function renderSessionTypeForm(
   opts: {
     idPrefix: string;
     mode: 'create' | 'edit';
+    typeId?: number;
+    weeklySlots?: Array<{ weekday: number; time_local: string }>;
     values?: SessionTypeFormValues & { priceCents?: number; backupPayCents?: number | null };
     errors?: SessionTypeFieldErrors;
     cancelHref: string;
   },
 ) {
-  const { idPrefix, mode, values, errors, cancelHref } = opts;
+  const { idPrefix, mode, typeId, weeklySlots, values, errors, cancelHref } = opts;
   const priceDollars =
     values?.priceDollars ??
     (values?.priceCents != null ? values.priceCents / 100 : undefined);
@@ -1451,20 +1474,72 @@ function renderSessionTypeForm(
     mode === 'create'
       ? raw(' onsubmit="const b=this.querySelector(\'button[type=submit]\');if(b){b.disabled=true;b.textContent=\'Saving…\';}"')
       : raw('');
-  return html`<form method="post" action="${action}"${formExtras}>
+
+  const nameFields = html`
     <label for="${idPrefix}name">Session name</label>
     <input id="${idPrefix}name" name="name" required placeholder="e.g. Group training" value="${values?.name ?? ''}" />
-    ${fieldError(errors, 'name')}
-    <label for="${idPrefix}duration_min">Duration (minutes)</label>
-    <input id="${idPrefix}duration_min" name="duration_min" type="number" inputmode="numeric" min="${LIMITS.durationMin.min}" max="${LIMITS.durationMin.max}" value="${durationDefault ?? ''}" />
-    ${fieldError(errors, 'duration_min')}
-    <label for="${idPrefix}capacity">Spots</label>
-    <input id="${idPrefix}capacity" name="capacity" type="number" inputmode="numeric" min="${LIMITS.capacity.min}" max="${LIMITS.capacity.max}" required placeholder="e.g. 5" value="${values?.capacity ?? ''}" />
-    <p class="muted">1 means one-on-one.</p>
-    ${fieldError(errors, 'capacity')}
-    <label for="${idPrefix}price_dollars">Price per person (dollars)</label>
-    <input id="${idPrefix}price_dollars" name="price_dollars" type="number" inputmode="decimal" min="${(LIMITS.priceCents.min / 100).toFixed(2)}" max="${LIMITS.priceCents.max / 100}" step="0.01" required value="${priceDollars ?? ''}" />
-    ${fieldError(errors, 'price_dollars')}
+    ${fieldError(errors, 'name')}`;
+
+  const durationField = html`
+    <div class="type-form-field">
+      <label for="${idPrefix}duration_min">Duration (minutes)</label>
+      <input id="${idPrefix}duration_min" name="duration_min" type="number" inputmode="numeric" min="${LIMITS.durationMin.min}" max="${LIMITS.durationMin.max}" value="${durationDefault ?? ''}" />
+      ${fieldError(errors, 'duration_min')}
+    </div>`;
+
+  const capacityField = html`
+    <div class="type-form-field">
+      <label for="${idPrefix}capacity">Spots</label>
+      <input id="${idPrefix}capacity" name="capacity" type="number" inputmode="numeric" min="${LIMITS.capacity.min}" max="${LIMITS.capacity.max}" required placeholder="e.g. 5" value="${values?.capacity ?? ''}" />
+      <p class="muted type-spots-hint">1 means one-on-one.</p>
+      ${fieldError(errors, 'capacity')}
+    </div>`;
+
+  const priceField = html`
+    <div class="type-form-field">
+      <label for="${idPrefix}price_dollars">Price per person (dollars)</label>
+      <input id="${idPrefix}price_dollars" name="price_dollars" type="number" inputmode="decimal" min="${(LIMITS.priceCents.min / 100).toFixed(2)}" max="${LIMITS.priceCents.max / 100}" step="0.01" required value="${priceDollars ?? ''}" />
+      ${fieldError(errors, 'price_dollars')}
+    </div>`;
+
+  const coreFields =
+    mode === 'edit'
+      ? html`${nameFields}
+          <div class="type-form-row">
+            ${durationField}
+            ${capacityField}
+            ${priceField}
+          </div>`
+      : html`${nameFields}
+          <label for="${idPrefix}duration_min">Duration (minutes)</label>
+          <input id="${idPrefix}duration_min" name="duration_min" type="number" inputmode="numeric" min="${LIMITS.durationMin.min}" max="${LIMITS.durationMin.max}" value="${durationDefault ?? ''}" />
+          ${fieldError(errors, 'duration_min')}
+          <label for="${idPrefix}capacity">Spots</label>
+          <input id="${idPrefix}capacity" name="capacity" type="number" inputmode="numeric" min="${LIMITS.capacity.min}" max="${LIMITS.capacity.max}" required placeholder="e.g. 5" value="${values?.capacity ?? ''}" />
+          <p class="muted">1 means one-on-one.</p>
+          ${fieldError(errors, 'capacity')}
+          <label for="${idPrefix}price_dollars">Price per person (dollars)</label>
+          <input id="${idPrefix}price_dollars" name="price_dollars" type="number" inputmode="decimal" min="${(LIMITS.priceCents.min / 100).toFixed(2)}" max="${LIMITS.priceCents.max / 100}" step="0.01" required value="${priceDollars ?? ''}" />
+          ${fieldError(errors, 'price_dollars')}`;
+
+  const weeklyPanel =
+    mode === 'edit' && typeId != null ? renderTypeWeeklyPanel(typeId, weeklySlots ?? []) : raw('');
+
+  const formActions =
+    mode === 'edit' && typeId != null
+      ? html`<div class="btn-row type-form-footer">
+          <button type="submit">${submitLabel}</button>
+          <a class="action ghost" href="${cancelHref}">Cancel</a>
+          <a class="text-link text-link--hover" href="/app/session-types/${typeId}/edit#locations">Saved locations</a>
+        </div>`
+      : html`<div class="btn-row">
+          <button type="submit">${submitLabel}</button>
+          <a class="action ghost" href="${cancelHref}">Cancel</a>
+        </div>`;
+
+  return html`<form method="post" action="${action}"${formExtras}>
+    ${coreFields}
+    ${weeklyPanel}
     <details class="type-optional">
       <summary>Backup coach pay (optional)</summary>
       <p class="muted">If a session fills and you open a second group, this is what you pay a roster backup coach to run it.</p>
@@ -1472,11 +1547,8 @@ function renderSessionTypeForm(
       <input id="${idPrefix}backup_pay_dollars" name="backup_pay_dollars" type="number" inputmode="decimal" min="0" max="${LIMITS.backupPayCents.max / 100}" step="0.01" value="${backupPayDollars ?? ''}" />
       ${fieldError(errors, 'backup_pay_dollars')}
     </details>
-  ${errors?._form ? html`<p class="error">${errors._form}</p>` : raw('')}
-    <div class="btn-row">
-      <button type="submit">${submitLabel}</button>
-      <a class="action ghost" href="${cancelHref}">Cancel</a>
-    </div>
+    ${errors?._form ? html`<p class="error">${errors._form}</p>` : raw('')}
+    ${formActions}
   </form>`;
 }
 
@@ -1517,28 +1589,33 @@ async function renderSessionTypesPage(
             backupPayCents: t.backup_pay_cents,
           };
     const editErrors = editing && state.edit ? state.edit.errors : undefined;
+    const displayName = editing && state.edit?.values.name ? String(state.edit.values.name) : t.name;
     return html`<div class="card">
-      <strong>${t.name}</strong>
-      <div class="meta"><span>${formatTypeLengthLine(t.duration_min, t.capacity)}</span></div>
-      <div class="meta"><span>${formatTypePriceLine(t.price_cents, t.capacity)}</span></div>
-      ${renderTypeWeeklyChips(slots)}
-      ${t.backup_pay_cents ? html`<div class="meta"><span>Backup coach pays ${formatCoachDollars(t.backup_pay_cents)}</span></div>` : raw('')}
+      <div class="type-summary">
+        <strong>${t.name}</strong>
+        <div class="meta"><span>${formatTypeLengthLine(t.duration_min, t.capacity)}</span></div>
+        <div class="meta"><span>${formatTypePriceLine(t.price_cents, t.capacity)}</span></div>
+        ${renderTypeWeeklyChips(slots)}
+        ${t.backup_pay_cents ? html`<div class="meta"><span>Backup coach pays ${formatCoachDollars(t.backup_pay_cents)}</span></div>` : raw('')}
+      </div>
       ${state.deleteBlockedId === t.id
         ? html`<p class="error">This type still has upcoming sessions with bookings. Cancel those sessions first, then remove the type.</p>`
         : raw('')}
       <div class="btn-row type-card-actions">
         <details class="type-edit"${editing ? raw(' open') : raw('')}>
           <summary class="action ghost">Edit details</summary>
+          <h2 class="type-edit-heading">Edit ${displayName}</h2>
           ${renderSessionTypeForm(`/app/session-types/${t.id}/edit`, 'Save changes', {
             idPrefix: `edit-${t.id}-`,
             mode: 'edit',
+            typeId: t.id,
+            weeklySlots: slots,
             values: editValues,
             errors: editErrors,
             cancelHref: '/app/session-types',
           })}
-          <p class="muted"><a href="/app/session-types/${t.id}/edit#locations">Saved locations</a></p>
         </details>
-        <a class="action ghost" href="/app/session-types/${t.id}/generate-week">Set weekly times</a>
+        <a class="action ghost type-weekly-standalone" href="/app/session-types/${t.id}/generate-week">Set weekly times</a>
       </div>
       <div class="type-card-footer">
         <details class="type-delete">
