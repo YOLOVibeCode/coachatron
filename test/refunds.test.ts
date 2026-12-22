@@ -88,8 +88,7 @@ test('a package nobody has drawn on is refunded from Money and its unused credit
       const money = await getPage(base, '/app/payments', cookie);
       assert.match(money, /Recent payments/);
       assert.ok(money.includes(`/app/payments?refund=b${bookingId}#refund`), 'a Refund link on Money');
-      assert.match(money, /Session credits held by clients/);
-      assert.match(money, /9 session credits/);
+      assert.match(money, /<span>Session credits<\/span>\s*<b>9<\/b>/);
 
       const confirm = await getPage(base, `/app/payments?refund=b${bookingId}`, cookie);
       assert.match(confirm, /Refund \$300\?/);
@@ -101,8 +100,9 @@ test('a package nobody has drawn on is refunded from Money and its unused credit
       assert.equal(relay.refunds.length, 1);
 
       const after = await getPage(base, '/app/payments?notice=refund-refunded', cookie);
-      assert.match(after, /0 session credits/);
-      assert.match(after, /Refunded \$300\. The spot is free again\. 9 unused session credits were withdrawn\./);
+      assert.match(after, /<span>Session credits<\/span>\s*<b>0<\/b>/);
+      assert.match(after, /<span class="payment-status">Refunded<\/span>/);
+      assert.doesNotMatch(after, /<h2>Refunds<\/h2>/);
     });
     assert.equal(await creditLeft(db, (await db.query<{ id: number }>("select id from booking where charge_id = 'ns_pay_pkg'")).rows[0].id), 0);
     const row = await refundRow(db, 'ns_pay_pkg');
@@ -240,7 +240,7 @@ test('a payment kept for the coach is refunded with one tap and a confirmation, 
 
       const after = await getPage(base, '/app/payments', cookie);
       assert.doesNotMatch(after, /Payments to resolve/);
-      assert.match(after, /Refunded \$1\./);
+      assert.match(after, /<span class="payment-status">Refunded<\/span>/);
     });
     const resolved = await db.query<{ resolved_at: string | null }>("select resolved_at from payment_attention where payment_ref = 'ns_pay_short'");
     assert.ok(resolved.rows[0].resolved_at);

@@ -777,11 +777,65 @@ export const POSTCARD_TOKENS_CSS = `
   .download-row button.ghost { width: 100%; margin-top: 0; }
   #download_feedback { min-height: 1.4em; margin-top: 8px; }
   .download-refund-note {
-    margin-top: 12px;
-    padding-top: 12px;
+    margin-top: 8px;
+    padding-top: 0;
     font-size: 0.85rem;
-    border-top: 1px solid var(--line);
+    border-top: 0;
   }
+  .payments-summary-pair { margin-top: 12px; }
+  .payment-list {
+    border-top: 1px solid var(--line);
+    font-family: ui-sans-serif, system-ui, sans-serif;
+  }
+  .payment-list-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .payment-list-row:last-child { border-bottom: 0; }
+  .payment-list-main { flex: 1; min-width: 0; }
+  .payment-list-name { margin: 0 0 2px; }
+  .payment-list-main .muted { margin: 0; font-size: 0.85rem; }
+  .payment-list-note { margin-top: 4px !important; font-size: 0.8rem !important; }
+  .payment-refund-btn {
+    flex-shrink: 0;
+    width: auto;
+    margin-top: 0;
+    padding: 6px 12px;
+    font-size: 0.85rem;
+    text-align: center;
+  }
+  .payment-status {
+    flex-shrink: 0;
+    font-size: 0.85rem;
+    color: var(--screen-muted);
+    font-family: ui-sans-serif, system-ui, sans-serif;
+  }
+  details.download-payments { margin: 18px 0 10px; }
+  details.download-payments > summary {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    cursor: pointer;
+    padding: 10px 0;
+    list-style: none;
+    font-family: ui-sans-serif, system-ui, sans-serif;
+    font-weight: 600;
+  }
+  details.download-payments > summary::-webkit-details-marker { display: none; }
+  details.download-payments > summary .download-toggle-hint {
+    font-weight: 400;
+    font-size: 0.9rem;
+    color: var(--teal);
+  }
+  details.download-payments[open] > summary .download-toggle-show { display: none; }
+  details.download-payments:not([open]) > summary .download-toggle-hide { display: none; }
+  details.download-payments .download-panel { padding-bottom: 4px; }
+  details.download-payments .download-rows { gap: 8px; margin-top: 8px; }
   h2 .week-dates { font-weight: 400; font-size: 0.85rem; }
   .page-link-compact { margin-bottom: 10px; }
   .page-link-share-note { margin-top: 6px; font-size: 0.85rem; }

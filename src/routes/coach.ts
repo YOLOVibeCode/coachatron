@@ -94,7 +94,9 @@ import { schedulePriceLabel, spotsBookedLabel } from '../lib/copy.js';
 import {
   DEFAULT_TZ,
   formatClockLocal,
+  formatCalendarDay,
   formatCoachDollars,
+  formatCoachDollarsGrouped,
   formatDayHeading,
   formatLocal,
   formatTimeRange,
@@ -3916,10 +3918,6 @@ function netAfterPlatformFee(grossCents: number): number {
   return Math.round((grossCents * (10000 - platformFeeBps())) / 10000);
 }
 
-function sessionCreditsLabel(count: number): string {
-  return `${count} session credit${count === 1 ? '' : 's'}`;
-}
-
 function renderPaymentsPageTopBanner(state: PaymentsState, notice: string | null, error: string | null) {
   if (state.kind !== 'start' && state.kind !== 'finish') return raw('');
   const feePercent = platformFeePercent();
@@ -4023,30 +4021,113 @@ function renderDisputes(items: DisputeItem[]) {
     )}`;
 }
 
-/** Refunds on their way or done, newest first. */
-function renderRefunds(items: RefundItem[]) {
-  if (items.length === 0) return raw('');
-  return html`<h2>Refunds</h2>
-    ${items.map(
-      (r) => html`<div class="card refund-item">
-        <p><strong>${r.athlete_name ?? 'Unknown athlete'}</strong> · ${r.amount_cents === null ? 'amount unknown' : formatCoachDollars(r.amount_cents)} · ${refundLabel(r)}</p>
-        ${r.session_name && r.starts_at_utc && r.tz ? html`<p class="muted">${r.session_name} — ${formatLocal(r.starts_at_utc, r.tz)}</p>` : raw('')}
-        <p class="muted">${describeRefund(r)}</p>
-      </div>`,
-    )}`;
+type PaymentListEntry =
+  | { kind: 'payment'; sortKey: number; item: PaymentItem }
+  | { kind: 'refund'; sortKey: number; item: RefundItem };
+
+function paymentListSortKey(isoUtc: string | null): number {
+  if (!isoUtc) return 0;
+  const t = new Date(isoUtc).getTime();
+  return Number.isNaN(t) ? 0 : t;
 }
 
-/** The latest card payments that bought a booking, each with its Refund. */
-function renderRecentPayments(items: PaymentItem[], refunds: Map<string, RefundRow>, checks: Map<number, Refundability>) {
-  if (items.length === 0) return raw('');
+function buildPaymentListEntries(recent: PaymentItem[], orphanRefunds: RefundItem[]): PaymentListEntry[] {
+  const entries: PaymentListEntry[] = [
+    ...recent.map((item) => ({ kind: 'payment' as const, sortKey: item.booking_id, item })),
+    ...orphanRefunds.map((item) => ({
+      kind: 'refund' as const,
+      sortKey: paymentListSortKey(item.requested_at),
+      item,
+    })),
+  ];
+  entries.sort((a, b) => {
+    if (b.sortKey !== a.sortKey) return b.sortKey - a.sortKey;
+    if (a.kind !== b.kind) return a.kind === 'payment' ? -1 : 1;
+    return 0;
+  });
+  return entries;
+}
+
+function paymentListRefundHref(bookingId: number | null, attentionId: number | null): string | null {
+  if (bookingId !== null) return `${PAYMENTS_SCREEN}?refund=b${bookingId}#refund`;
+  if (attentionId !== null) return `${PAYMENTS_SCREEN}?refund=a${attentionId}#refund`;
+  return null;
+}
+
+function renderPaymentListAside(
+  chargeId: string | null,
+  bookingId: number | null,
+  attentionId: number | null,
+  refunds: Map<string, RefundRow>,
+  check: Refundability | null,
+  refundRow: RefundRow | null,
+  refundHref: string | null,
+) {
+  if (refundRow && !canTryAgain(refundRow)) {
+    return html`<span class="payment-status">${refundLabel(refundRow)}</span>`;
+  }
+  if (!chargeId || !refundHref) return raw('');
+  if (check && !check.ok && check.block.kind === 'paid_with_credit') {
+    return raw('');
+  }
+  if (check && !check.ok) {
+    return html`<span class="payment-status muted">${refundRow ? refundLabel(refundRow) : 'Refund'}</span>`;
+  }
+  return html`<a class="action ghost payment-refund-btn" href="${refundHref}">${refundRow ? 'Try the refund again' : 'Refund'}</a>`;
+}
+
+function paymentListMeta(sessionName: string | null, startsAtUtc: string | null, tz: string | null, amountCents: number | null): SafeHtml {
+  if (!sessionName || !startsAtUtc || !tz) {
+    return html`<p class="muted">${amountCents === null ? 'amount unknown' : formatCoachDollarsGrouped(amountCents)}</p>`;
+  }
+  const amount = amountCents === null ? 'amount unknown' : formatCoachDollarsGrouped(amountCents);
+  return html`<p class="muted">${sessionName} · ${formatCalendarDay(startsAtUtc, tz)} · ${amount}</p>`;
+}
+
+function renderRecentPaymentsList(
+  recent: PaymentItem[],
+  orphanRefunds: RefundItem[],
+  refunds: Map<string, RefundRow>,
+  checks: Map<number, Refundability>,
+) {
+  const entries = buildPaymentListEntries(recent, orphanRefunds);
+  if (entries.length === 0) return raw('');
   return html`<h2>Recent payments</h2>
-    ${items.map(
-      (p) => html`<div class="card recent-payment">
-        <p><strong>${p.athlete_name}</strong> · ${formatCoachDollars(p.gross_cents)}</p>
-        <p class="muted">${p.session_name} — ${formatLocal(p.starts_at_utc, p.tz)}</p>
-        ${renderBookingPayment(p, refunds, checks.get(p.booking_id) ?? null, `${PAYMENTS_SCREEN}?refund=b${p.booking_id}#refund`)}
-      </div>`,
-    )}`;
+    <div class="payment-list">
+      ${entries.map((entry) => {
+        if (entry.kind === 'payment') {
+          const p = entry.item;
+          const refund = p.charge_id ? refunds.get(p.charge_id) : undefined;
+          const href = paymentListRefundHref(p.booking_id, null);
+          const tellCoach =
+            refund?.status === 'refunded' && refund.parent_told === 'none'
+              ? html`<p class="muted payment-list-note">The client could not be told: please let them know.</p>`
+              : raw('');
+          return html`<div class="payment-list-row">
+            <div class="payment-list-main">
+              <p class="payment-list-name"><strong>${p.athlete_name}</strong></p>
+              ${paymentListMeta(p.session_name, p.starts_at_utc, p.tz, p.gross_cents)}
+              ${tellCoach}
+            </div>
+            ${renderPaymentListAside(p.charge_id, p.booking_id, null, refunds, checks.get(p.booking_id) ?? null, refund ?? null, href)}
+          </div>`;
+        }
+        const r = entry.item;
+        const href = paymentListRefundHref(r.booking_id, r.attention_id);
+        const tellCoach =
+          r.status === 'refunded' && r.parent_told === 'none'
+            ? html`<p class="muted payment-list-note">The client could not be told: please let them know.</p>`
+            : raw('');
+        return html`<div class="payment-list-row">
+          <div class="payment-list-main">
+            <p class="payment-list-name"><strong>${r.athlete_name ?? 'Unknown athlete'}</strong></p>
+            ${paymentListMeta(r.session_name, r.starts_at_utc, r.tz, r.amount_cents)}
+            ${tellCoach}
+          </div>
+          ${renderPaymentListAside(r.payment_ref, r.booking_id, r.attention_id, refunds, null, r, href)}
+        </div>`;
+      })}
+    </div>`;
 }
 
 /** `b12` is booking 12's payment, `a5` the kept payment 5. */
@@ -4077,9 +4158,13 @@ async function renderPaymentsPage(
   const refundList = await listRefunds(db, coach.id);
   const disputes = await listDisputes(db, coach.id);
   const recent = await listRecentPayments(db, coach.id);
+  const recentChargeIds = new Set(recent.map((p) => p.charge_id).filter((id): id is string => id !== null));
+  const settledRefunds = refundList.filter((r) => !needsAttention(r));
+  const orphanRefunds = settledRefunds.filter((r) => !recentChargeIds.has(r.payment_ref));
   const refunds = await refundsByPayment(db, [
     ...attention.flatMap((a) => (a.payment_ref ? [a.payment_ref] : [])),
-    ...recent.map((p) => p.charge_id),
+    ...recent.map((p) => p.charge_id).filter((id): id is string => id !== null),
+    ...orphanRefunds.map((r) => r.payment_ref),
   ]);
   const checks = new Map<number, Refundability>();
   for (const p of recent) checks.set(p.booking_id, await checkRefund(db, coach.id, { bookingId: p.booking_id }));
@@ -4121,23 +4206,23 @@ async function renderPaymentsPage(
             : raw('')}
           <p class="muted">${feeOffCents > 0 ? platformFeeDisclosureLowered() : platformFeeDisclosure()}</p>${capLine}
         </div>
-        <h2>Session credits held by clients</h2>
-        <div class="card">
-          <p class="money-figure">${sessionCreditsLabel(summary.outstandingCreditCount)}</p>
-          <p class="muted">${SESSION_CREDITS_EXPLANATION}</p>
+        <div class="pair payments-summary-pair">
+          <div class="stat">
+            <span>Session credits</span>
+            <b>${summary.outstandingCreditCount}</b>
+          </div>
+          <div class="stat">
+            <span>Next week</span>
+            <b>${summary.nextWeekCount} sessions · ${formatCoachDollarsGrouped(nextWeekNetCents)}</b>
+          </div>
         </div>
+        <p class="muted">${SESSION_CREDITS_EXPLANATION}</p>
+        <p class="muted">If every spot is booked <span class="week-dates">${nextWeekDates}</span>, based on your scheduled spots and prices today. This is not money received.</p>
         ${await renderOwedToAssistants(db, coach.id)}
-        <h2>If every spot next week is booked <span class="muted week-dates">${nextWeekDates}</span></h2>
-        <div class="card">
-          <p class="muted">You receive, after fees</p>
-          <p class="money-figure">${summary.nextWeekCount} sessions · ${formatDollars(nextWeekNetCents)}</p>
-          <p class="muted">Based on your scheduled spots and session prices today. This is not money received.</p>
-        </div>
         ${renderPaymentAttention(attention, refunds, needing)}
         ${renderDisputes(disputes)}
         ${renderPaymentsStatusCompact(payments, notice, error)}
-        ${renderRecentPayments(recent, refunds, checks)}
-        ${renderRefunds(refundList.filter((r) => !needsAttention(r)))}
+        ${renderRecentPaymentsList(recent, orphanRefunds, refunds, checks)}
         ${renderDownloadBlock(coach.tz)}
         ${invite}`,
     ),

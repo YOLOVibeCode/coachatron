@@ -102,6 +102,22 @@ export function formatCoachDollars(cents: number): string {
   return `$${(cents / 100).toFixed(2)}`;
 }
 
+/** Currency with grouped thousands; cents only when there are some. */
+export function formatCoachDollarsGrouped(cents: number): string {
+  return new Intl.NumberFormat('en-US', {
+    style: 'currency',
+    currency: 'USD',
+    minimumFractionDigits: cents % 100 === 0 ? 0 : 2,
+  }).format(cents / 100);
+}
+
+/** Calendar day in the coach zone, e.g. "Dec 21". */
+export function formatCalendarDay(isoUtc: string, tz: string): string {
+  const date = new Date(isoUtc);
+  if (Number.isNaN(date.getTime())) return NOT_A_TIME;
+  return new Intl.DateTimeFormat('en-US', { timeZone: tz, month: 'short', day: 'numeric' }).format(date);
+}
+
 export function formatDurationMin(durationMin: number): string {
   return `${durationMin} min`;
 }
