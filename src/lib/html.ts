@@ -277,6 +277,42 @@ export const POSTCARD_TOKENS_CSS = `
   .schedule-edit-panel .muted { margin-top: 10px; margin-bottom: 0; }
   .setup-warnings { margin: 8px 0 0; padding-left: 1.2rem; font-family: ui-sans-serif, system-ui, sans-serif; font-size: 0.9rem; }
   .setup-field-error { margin-top: 8px; margin-bottom: 0; }
+  .screen .muted a { color: var(--teal); font-weight: 600; }
+  .setup-week-field { position: relative; margin-top: 4px; }
+  .setup-week-field textarea { padding-right: 3.25rem; min-height: 9rem; }
+  .setup-voice {
+    position: absolute;
+    top: 10px;
+    right: 10px;
+    z-index: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 44px;
+    margin: 0;
+    padding: 0;
+    border-radius: 50%;
+    border: 1px solid var(--line);
+    background: var(--card);
+    color: var(--teal);
+    cursor: pointer;
+    line-height: 1;
+  }
+  .setup-voice-glyph { font-size: 1.25rem; }
+  .setup-voice[hidden] { display: none; }
+  .setup-voice[aria-pressed="true"] {
+    background: #c62828;
+    border-color: #b71c1c;
+    color: #fff;
+  }
+  .voice-status {
+    margin: 8px 0 0;
+    min-height: 1.25em;
+    color: var(--screen-muted);
+    font-family: ui-sans-serif, system-ui, sans-serif;
+    font-size: 0.9rem;
+  }
   .action.disabled, button:disabled.ghost { opacity: 0.45; pointer-events: none; cursor: default; }
   h1 { font-size: 1.5rem; margin: 0 0 6px; }
   h2 { font-size: 1.1rem; margin: 18px 0 8px; font-weight: 600; }

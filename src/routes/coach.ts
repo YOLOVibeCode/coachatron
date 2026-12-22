@@ -87,6 +87,7 @@ import {
   smsConsentCheckbox,
   type SafeHtml,
 } from '../lib/html.js';
+import { voiceInputScript } from '../lib/voiceInputScript.js';
 import { displayPhone } from '../lib/phone.js';
 import { cancelReach, cancelScheduledSession, dropInCreditNote, previewSessionCancel, type CancelReach } from '../domain/cancelSession.js';
 import { schedulePriceLabel, spotsBookedLabel } from '../lib/copy.js';
@@ -2164,7 +2165,7 @@ mountLocationRoutes(coachRouter, requireAuth);
 // screen: a coach with nothing on the calendar sees "Tell me your week".
 
 const SETUP_NOTICES: Record<string, string> = {
-  read: "I couldn't read that. Fix or add detail in the box below and tap Set it up again, or set up with a form instead.",
+  read: "I couldn't read that. Fix or add detail in the box above and tap Set it up again, or set up with a form instead.",
   cap: "That's all the reading I can do today. Set up with a form instead for now.",
   stale: 'That setup already went live or was cleared.',
 };
@@ -2174,15 +2175,22 @@ const SETUP_NOTICES: Record<string, string> = {
 function setupReadNotice(text: string): string {
   const missing = text ? missingSetupDetails(text) : [];
   if (missing.length === 0) {
-    return "I couldn't read that just now. Your words are kept below: tap Set it up again, or set up with a form instead.";
+    return "I couldn't read that just now. Your words are kept in the box above: tap Set it up again, or set up with a form instead.";
   }
   const list = missing.length === 1 ? missing[0] : `${missing.slice(0, -1).join(', ')} and ${missing.at(-1)}`;
-  return `I couldn't read that. I didn't find ${list}. Add ${missing.length === 1 ? 'it' : 'them'} in the box below and tap Set it up again, or set up with a form instead.`;
+  return `I couldn't read that. I didn't find ${list}. Add ${missing.length === 1 ? 'it' : 'them'} in the box above and tap Set it up again, or set up with a form instead.`;
 }
 
 // Every time says am or pm: a bare hour is read as pm (src/domain/setup.ts).
 const SETUP_EXAMPLE =
-  'Keeper group Tuesdays and Thursdays at 6pm at Field 3, an hour, 8 kids, $35. Backup coach gets $80. Privates Saturday at 9am, 10am and 11am, 45 minutes, $70. 10-pack for $300.';
+  'Math tutoring Mondays and Wednesdays at 4pm, 45 minutes, up to 4 clients, $25 each. Private lessons Saturday at 10am, $40.';
+
+const SETUP_VOICE_SCRIPT = voiceInputScript({
+  buttonId: 'setup-voice',
+  textareaId: 'setup-text',
+  statusId: 'setup-voice-status',
+  listeningText: "Listening… tap the mic again when you're done",
+});
 
 const SETUP_DISCARD_CONFIRM =
   "return confirm('Start over clears this draft. Your published schedule stays. Continue?')";
@@ -2205,9 +2213,7 @@ function renderSetupScreen(
       ${hasSchedule
         ? html`<p class="muted">Set it up adds to your current schedule. Tap Publish when the preview looks right.</p>`
         : raw('')}
-      ${draft
-        ? renderSetupPreview(draft.plan, coach, new Date(), draft.warnings)
-        : html`<p class="muted">Tap the mic on your keyboard and talk. Say what you coach, how long, how many clients, the price, and your days and times.</p>`}
+      ${draft ? renderSetupPreview(draft.plan, coach, new Date(), draft.warnings) : raw('')}
       ${questions.length > 0
         ? html`<ul class="setup-questions">${questions.map((q) => html`<li>${q}</li>`)}</ul>`
         : raw('')}
@@ -2219,7 +2225,11 @@ function renderSetupScreen(
         : raw('')}
       <form id="setup-form" method="post" action="/app/setup">
         <label for="setup-text">${label}</label>
-        <textarea id="setup-text" name="text" rows="6" required placeholder="${SETUP_EXAMPLE}">${startText}</textarea>
+        <div class="setup-week-field">
+          <textarea id="setup-text" name="text" rows="6" required placeholder="${SETUP_EXAMPLE}">${startText}</textarea>
+          <button type="button" id="setup-voice" class="setup-voice" aria-label="Talk instead of typing"><span class="setup-voice-glyph" aria-hidden="true">🎙</span></button>
+        </div>
+        <p id="setup-voice-status" class="voice-status" aria-live="polite"></p>
         ${notice ? html`<p class="error setup-field-error">${notice}</p>` : raw('')}
         <button type="submit"${ready ? raw(' class="ghost"') : raw('')}>${submit}</button>
       </form>
@@ -2231,9 +2241,10 @@ function renderSetupScreen(
         : raw('')}
       <p class="muted">
         ${hasSchedule
-          ? html`<a href="/app/schedule">Back to the schedule</a> · <a href="/app/session-types">Set up with a form instead</a>`
-          : html`Rather use forms? <a href="/app/session-types">Set up with a form instead</a>.`}
-      </p>`,
+          ? html`<a href="/app/schedule">Back to the schedule</a> · <a class="text-link" href="/app/session-types">Set up with a form instead</a>`
+          : html`Rather use forms? <a class="text-link" href="/app/session-types">Set up with a form instead</a>.`}
+      </p>
+      ${SETUP_VOICE_SCRIPT}`,
   );
 }
 

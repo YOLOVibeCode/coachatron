@@ -50,7 +50,8 @@ test('the landing and schedule examples say am or pm for every time', async () =
         for (const time of times) assert.match(time, /(am|pm)$/i, `"${time}" in: ${example}`);
       }
       assert.match(examples[0], /Saturday at 9am/);
-      assert.match(examples[1], /Saturday at 9am, 10am and 11am/);
+      assert.match(examples[1], /Math tutoring Mondays and Wednesdays at 4pm/);
+      assert.match(examples[1], /Private lessons Saturday at 10am/);
     });
   });
 });
