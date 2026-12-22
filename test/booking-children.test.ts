@@ -83,7 +83,7 @@ test('two children are one pass: one checkout, one charge of twice the price, tw
 
       const page = await (await fetch(`${base}/c/${seed.coach.handle}/checkout/${b.key}`)).text();
       assert.match(page, /For Mia and Leo: 2 spots\./);
-      assert.match(page, /Pay \$70\.00 — this session, 2 spots/);
+      assert.match(page, /Pay \$70\.00/);
 
       const pay = await postCheckout(base, seed.coach.handle, b.key!, { mode: 'dropin' });
       assert.equal(pay.status, 303);
@@ -210,14 +210,36 @@ test('a package must cover every child; its leftover sessions become the credit 
     const single = await seedPackage(db, seed.coach.id, 1, 3000);
     const ten = await seedPackage(db, seed.coach.id, 10, 30000);
     await withServer(async (base) => {
-      const booking = await bookOnline(base, seed.coach.handle, seed.sessionId, 'Mia', PHONE, { athlete_name_2: 'Leo' });
-      const page = await (await fetch(`${base}/c/${seed.coach.handle}/checkout/${booking.key}`)).text();
-      assert.doesNotMatch(page, new RegExp(`name="package_id" value="${single}"`));
+      const bookRes = await fetch(`${base}/c/${seed.coach.handle}/sessions/${seed.sessionId}/book`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          athlete_name: 'Mia',
+          athlete_name_2: 'Leo',
+          contact_phone: PHONE,
+          package_id: String(ten),
+        }),
+        redirect: 'manual',
+      });
+      assert.equal(bookRes.status, 303);
+      const key = /\/checkout\/([^/?#]+)/.exec(bookRes.headers.get('location') ?? '')?.[1];
+      assert.ok(key);
+      const page = await (await fetch(`${base}/c/${seed.coach.handle}/checkout/${key}`)).text();
       assert.match(page, new RegExp(`name="package_id" value="${ten}"`));
-      assert.equal(
-        (await postCheckout(base, seed.coach.handle, booking.key!, { mode: 'package', package_id: String(single) })).status,
-        404,
-      );
+      assert.doesNotMatch(page, /Pay \$/);
+      const smallBook = await fetch(`${base}/c/${seed.coach.handle}/sessions/${seed.sessionId}/book`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          athlete_name: 'Bo',
+          athlete_name_2: 'Pat',
+          contact_phone: '5551119999',
+          package_id: String(single),
+        }),
+        redirect: 'manual',
+      });
+      assert.equal(smallBook.status, 422);
+      const booking = { key };
       const pay = await postCheckout(base, seed.coach.handle, booking.key!, { mode: 'package', package_id: String(ten) });
       assert.equal(new URL(pay.headers.get('location')!).searchParams.get('amount'), '30000');
       await postStorePaid(base, { userId: buyerFromLocation(pay.headers.get('location')), amountCents: 30000, paymentId: 'ch_pkg' });

@@ -48,11 +48,17 @@ export function packSaveLabel(savingsCents: number | null): SafeHtml {
 }
 
 export function renderSessionPackSection(
+  handle: string,
   packages: PackageRow[],
   plans: PlanRow[],
   dropInCents: number | null,
+  paymentsOpen: boolean,
 ): SafeHtml {
   if (packages.length === 0 && plans.length === 0) return raw('');
+  const packBook = (href: string) =>
+    paymentsOpen
+      ? html`<a class="action" href="${href}">Book</a>`
+      : html`<button type="button" class="action ghost" disabled>Not open</button>`;
   const rows = [
     ...packages.map((p) => {
       const per = perSessionCents(p.price_cents, p.credits);
@@ -62,6 +68,7 @@ export function renderSessionPackSection(
       return html`<div class="pack-card">
         <strong>${p.name}</strong>
         <p class="muted">${p.credits} ${p.credits === 1 ? 'session' : 'sessions'} · ${formatCoachDollars(p.price_cents)}${expiry}${packSaveLabel(packSavingsCents(per, dropInCents))}</p>
+        ${packBook(`/c/${handle}/packages/${p.id}/book`)}
       </div>`;
     }),
     ...plans.map((pl) => {
@@ -69,6 +76,7 @@ export function renderSessionPackSection(
       return html`<div class="pack-card">
         <strong>${pl.name}</strong>
         <p class="muted">${pl.credits_per_month} ${pl.credits_per_month === 1 ? 'session' : 'sessions'} · ${formatCoachDollars(pl.price_cents)} · Credits do not expire${packSaveLabel(packSavingsCents(per, dropInCents))}</p>
+        ${packBook(`/c/${handle}/plans/${pl.id}/book`)}
       </div>`;
     }),
   ];
@@ -230,6 +238,31 @@ function priceDetail(session: PublicSessionRow): string {
   return session.capacity > 1 ? `${price} per person` : price;
 }
 
+export function renderPackSessionPicker(
+  coach: CoachRow,
+  packLabel: string,
+  sessions: PublicSessionRow[],
+  bookQuery: string,
+): SafeHtml {
+  const handle = coach.handle;
+  const list =
+    sessions.length === 0
+      ? html`<p class="muted">No open sessions right now. <a href="/c/${handle}">See other times</a></p>`
+      : sessions.map((s) => {
+          const spotsLeft = s.capacity - Number(s.booked);
+          if (spotsLeft <= 0) return raw('');
+          return html`<div class="card">
+            <strong>${s.name}</strong>
+            <p class="muted">${formatPublicSessionWhen(s.starts_at_utc, s.tz)} · ${formatDurationMin(s.duration_min)}</p>
+            <a class="action" href="/c/${handle}/sessions/${s.id}/book${bookQuery}">Book</a>
+          </div>`;
+        });
+  return html`<h1>${packLabel}</h1>
+    <p class="muted">Pick a session for your first visit. You pay for ${packLabel} on the next page.</p>
+    ${list}
+    <a class="action ghost" href="/c/${handle}">Back to sessions</a>`;
+}
+
 export function renderCoachPublicPage(args: RenderCoachPublicPageArgs): SafeHtml {
   const {
     coach,
@@ -327,7 +360,7 @@ export function renderCoachPublicPage(args: RenderCoachPublicPageArgs): SafeHtml
     <p class="muted">No account needed. Book a time, then pay on the secure checkout page.</p>
     ${sessionBlocks}
     ${weekNav}
-    ${renderSessionPackSection(packages, plans, dropInCents)}
+    ${renderSessionPackSection(handle, packages, plans, dropInCents, paymentsOpen)}
     ${renderPublicPolicyLines(policy, hasPaidSessions)}
     <p class="muted">Booked before? <a href="/my">See all your sessions</a></p>`;
 }

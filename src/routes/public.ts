@@ -37,6 +37,7 @@ import {
   takeCredits,
   markPhoneVerified,
   type BookingRow,
+  type CheckoutOffer,
 } from '../domain/pricing.js';
 import {
   checkOverflow,
@@ -75,6 +76,7 @@ import {
   minDropInPriceCents,
   parsePublicPageQuery,
   renderCoachPublicPage,
+  renderPackSessionPicker,
 } from '../domain/publicCoachPage.js';
 import { canText, sendText, type SendOutcome } from '../domain/outbound.js';
 import { paymentsOpen } from '../domain/payments.js';
@@ -625,7 +627,61 @@ publicRouter.get('/c/:handle/sessions/:sessionId/book', async (req, res) => {
     res.status(200).send(renderWaitlistForm(coach, session, values, undefined, children));
     return;
   }
-  res.status(200).send(renderBookingForm(coach, session, values, undefined, { creditsOnly, children }));
+  const packageId = rowId(typeof req.query.package_id === 'string' ? req.query.package_id : undefined);
+  const planId = rowId(typeof req.query.plan_id === 'string' ? req.query.plan_id : undefined);
+  let packNote: string | undefined;
+  if (packageId) {
+    const pkg = await getPackageById(db, coach.id, packageId);
+    if (pkg) packNote = `You are buying ${pkg.name}.`;
+  } else if (planId) {
+    const plan = await getPlanById(db, coach.id, planId);
+    if (plan) packNote = `You are buying ${plan.name}.`;
+  }
+  res
+    .status(200)
+    .send(
+      renderBookingForm(coach, session, values, undefined, {
+        creditsOnly,
+        children,
+        note: packNote,
+        packageId: packageId ?? undefined,
+        planId: planId && !packageId ? planId : undefined,
+      }),
+    );
+});
+
+publicRouter.get('/c/:handle/packages/:packageId/book', async (req, res) => {
+  const db = getDb();
+  const coach = await findCoachByHandle(db, req.params.handle);
+  if (!coach) {
+    res.status(404).send(notFound());
+    return;
+  }
+  const pkg = await getPackageById(db, coach.id, Number(req.params.packageId));
+  if (!pkg || !(await paymentsOpen(db, coach))) {
+    res.status(404).send(notFound());
+    return;
+  }
+  const sessions = await openSessionsForPackPick(db, coach);
+  res
+    .status(200)
+    .send(page('Book a pack', renderPackSessionPicker(coach, pkg.name, sessions, `?package_id=${pkg.id}`)));
+});
+
+publicRouter.get('/c/:handle/plans/:planId/book', async (req, res) => {
+  const db = getDb();
+  const coach = await findCoachByHandle(db, req.params.handle);
+  if (!coach) {
+    res.status(404).send(notFound());
+    return;
+  }
+  const plan = await getPlanById(db, coach.id, Number(req.params.planId));
+  if (!plan || !(await paymentsOpen(db, coach))) {
+    res.status(404).send(notFound());
+    return;
+  }
+  const sessions = await openSessionsForPackPick(db, coach);
+  res.status(200).send(page('Book a pack', renderPackSessionPicker(coach, plan.name, sessions, `?plan_id=${plan.id}`)));
 });
 
 async function childrenAllowed(db: DbClient, coach: CoachRow): Promise<number> {
@@ -694,7 +750,7 @@ function renderBookingForm(
   session: SessionForBooking,
   values: { athlete_name?: string; contact_phone?: string; contact_email?: string; from?: string; more?: string[] },
   error?: string,
-  opts: { creditsOnly?: boolean; children?: number; note?: string } = {},
+  opts: { creditsOnly?: boolean; children?: number; note?: string; packageId?: number; planId?: number } = {},
 ) {
   const children = opts.children ?? 1;
   const priceLine =
@@ -714,6 +770,8 @@ function renderBookingForm(
         : raw('')}
       <form method="post" action="/c/${coach.handle}/sessions/${session.id}/book">
         ${values.from ? html`<input type="hidden" name="from" value="${values.from}" />` : raw('')}
+        ${opts.packageId ? html`<input type="hidden" name="package_id" value="${opts.packageId}" />` : raw('')}
+        ${opts.planId ? html`<input type="hidden" name="plan_id" value="${opts.planId}" />` : raw('')}
         <label for="athlete_name">Athlete name</label>
         <input id="athlete_name" name="athlete_name" value="${values.athlete_name ?? ''}" required />
         ${moreChildrenFields(children, values.more, {
@@ -805,6 +863,21 @@ publicRouter.post('/c/:handle/sessions/:sessionId/book', async (req, res) => {
     return;
   }
 
+  const packageIdField = rowId(field(req.body, 'package_id'));
+  const planIdField = rowId(field(req.body, 'plan_id'));
+  const bookOpts = {
+    creditsOnly,
+    children,
+    packageId: packageIdField ?? undefined,
+    planId: planIdField && !packageIdField ? planIdField : undefined,
+  };
+  const offerResult = await resolveCheckoutOffer(db, coach, req.body, moreNames.length + 1);
+  if (offerResult && 'error' in offerResult) {
+    res.status(422).send(renderBookingForm(coach, session, typed, offerResult.error, bookOpts));
+    return;
+  }
+  const checkoutOffer = offerResult && !('error' in offerResult) ? offerResult : undefined;
+
   if (smsConsentChecked(req.body)) {
     const meta = consentMeta(req, `/c/${coach.handle}/sessions/${session.id}/book`);
     await recordConsent(db, contactPhone, meta.source, { ip: meta.ip, userAgent: meta.userAgent });
@@ -826,6 +899,7 @@ publicRouter.post('/c/:handle/sessions/:sessionId/book', async (req, res) => {
     contactEmail,
     phoneVerified,
     moreAthleteNames: moreNames,
+    checkoutOffer,
   });
   if (!pending) {
     res.status(409).send(renderSessionFull(coach, session, { athleteName, rawPhone, contactEmail, moreNames }));
@@ -982,14 +1056,18 @@ type CreditState =
   | { kind: 'code-sent'; masked: string }
   | { kind: 'hidden' };
 
+type CheckoutOfferView =
+  | { mode: 'package'; id: number; name: string; credits: number; price_cents: number; expires_days: number | null }
+  | { mode: 'plan'; id: number; name: string; price_cents: number; credits_per_month: number };
+
 type CheckoutOptions = {
-  packages: Array<{ id: number; name: string; credits: number; price_cents: number; expires_days: number | null }>;
-  plans: Array<{ id: number; name: string; price_cents: number; credits_per_month: number }>;
   credit: CreditState;
   /** False while the coach cannot take payments: only credits and free sessions are offered. */
   canPay: boolean;
   /** What cancelling in time gives back, by the choice the booking was made under (SPEC.md §9.5). */
   cancelLine: string | null;
+  /** Set when the parent started from Session packs Book; checkout is pack payment only. */
+  offer: CheckoutOfferView | null;
 };
 
 function maskPhone(phone: string): string {
@@ -1002,11 +1080,7 @@ async function loadCheckoutOptions(
   booking: BookingRow,
   opts: { codeSent?: boolean; children?: number } = {},
 ): Promise<CheckoutOptions> {
-  // Each child uses one session, so only a package or pack that covers
-  // them all is offered.
   const needed = opts.children ?? 1;
-  const packages = (await getPackagesForCoach(db, coach.id)).filter((p) => p.credits >= needed);
-  const plans = (await getPlansForCoach(db, coach.id)).filter((p) => p.credits_per_month >= needed);
   const phone = booking.contact_phone;
   let credit: CreditState = { kind: 'hidden' };
   if (booking.phone_verified_at) {
@@ -1023,7 +1097,45 @@ async function loadCheckoutOptions(
     credit = opts.codeSent ? { kind: 'code-sent', masked: maskPhone(phone) } : { kind: 'offer-code', masked: maskPhone(phone) };
   }
   const canPay = await paymentsOpen(db, coach);
-  return { packages, plans, credit, canPay, cancelLine: await checkoutCancelLine(db, booking.id, { children: needed, canPay }) };
+  let offer: CheckoutOfferView | null = null;
+  if (booking.checkout_offer_mode === 'package' && booking.checkout_offer_item_id) {
+    const pkg = await getPackageById(db, coach.id, booking.checkout_offer_item_id);
+    if (pkg && pkg.credits >= needed) offer = { mode: 'package', ...pkg };
+  } else if (booking.checkout_offer_mode === 'plan' && booking.checkout_offer_item_id) {
+    const plan = await getPlanById(db, coach.id, booking.checkout_offer_item_id);
+    if (plan && plan.credits_per_month >= needed) offer = { mode: 'plan', ...plan };
+  }
+  return { credit, canPay, cancelLine: await checkoutCancelLine(db, booking.id, { children: needed, canPay }), offer };
+}
+
+async function openSessionsForPackPick(db: DbClient, coach: CoachRow) {
+  const week0 = await loadPublicSessions(db, coach.id, { week: 0, type: 'all', coachTz: coach.tz });
+  const week1 = await loadPublicSessions(db, coach.id, { week: 1, type: 'all', coachTz: coach.tz });
+  return [...week0, ...week1].filter((s) => s.capacity - Number(s.booked) > 0);
+}
+
+async function resolveCheckoutOffer(
+  db: DbClient,
+  coach: CoachRow,
+  body: Record<string, unknown>,
+  children: number,
+): Promise<CheckoutOffer | { error: string } | undefined> {
+  const packageId = rowId(field(body, 'package_id'));
+  const planId = rowId(field(body, 'plan_id'));
+  if (packageId && planId) return { error: 'Choose either a package or a plan, not both.' };
+  if (packageId) {
+    const pkg = await getPackageById(db, coach.id, packageId);
+    if (!pkg) return { error: 'That package is no longer available.' };
+    if (pkg.credits < children) return { error: `This package covers ${pkg.credits} sessions; you need one for each child.` };
+    return { mode: 'package', itemId: packageId };
+  }
+  if (planId) {
+    const plan = await getPlanById(db, coach.id, planId);
+    if (!plan) return { error: 'That pack is no longer available.' };
+    if (plan.credits_per_month < children) return { error: `This pack covers ${plan.credits_per_month} sessions; you need one for each child.` };
+    return { mode: 'plan', itemId: planId };
+  }
+  return undefined;
 }
 
 publicRouter.get('/c/:handle/checkout/:token', async (req, res) => {
@@ -1186,9 +1298,38 @@ function renderCheckout(
 ) {
   const action = `/c/${coach.handle}/checkout/${checkoutToken}`;
   const canPay = options.canPay;
-  const packages = canPay ? options.packages : [];
-  const plans = canPay ? options.plans : [];
   const children = Math.max(1, pass.length);
+  const offer = canPay ? options.offer : null;
+  const paymentNote = canPay
+    ? html`<p class="muted">You'll pay securely on the next page. Apple Pay and cards are accepted. Coachatron never sees your card details.</p>`
+    : html`<p class="muted">${coach.name} is still setting up payments, so paying here opens soon.</p>`;
+
+  const dropInForm =
+    !offer && (canPay || !needsPayment(session))
+      ? html`<form method="post" action="${action}">
+          <input type="hidden" name="mode" value="dropin" />
+          <button type="submit">${!needsPayment(session)
+            ? `Book ${children > 1 ? spotsWord(children) : 'it'} — free`
+            : `Pay $${((session.price_cents * children) / 100).toFixed(2)}`}</button>
+        </form>`
+      : raw('');
+
+  const packForm =
+    offer?.mode === 'package'
+      ? html`<form method="post" action="${action}">
+          <input type="hidden" name="mode" value="package" />
+          <input type="hidden" name="package_id" value="${offer.id}" />
+          <button type="submit">Buy ${offer.name} — ${offer.credits} sessions for $${(offer.price_cents / 100).toFixed(2)}${offer.expires_days
+            ? `, use within ${offer.expires_days} days`
+            : ''}</button>
+        </form>`
+      : offer?.mode === 'plan'
+        ? html`<form method="post" action="${action}">
+            <input type="hidden" name="mode" value="plan" />
+            <input type="hidden" name="plan_id" value="${offer.id}" />
+            <button type="submit">Buy ${offer.name} — ${offer.credits_per_month} ${offer.credits_per_month === 1 ? 'session' : 'sessions'} for $${(offer.price_cents / 100).toFixed(2)}, one-time</button>
+          </form>`
+        : raw('');
 
   return page(
     'Checkout',
@@ -1196,40 +1337,12 @@ function renderCheckout(
       <p class="muted">${formatLocal(session.starts_at_utc, session.tz)}${atPlace(session)}</p>
       ${children > 1 ? html`<p class="muted">For ${namesList(pass.map((b) => b.athlete_name))}: ${spotsWord(children)}.</p>` : raw('')}
       ${options.cancelLine ? html`<p class="muted cancel-terms">${options.cancelLine}</p>` : raw('')}
-      ${canPay
-        ? html`<p class="muted">Pay on the Noctusoft hosted page. Apple Pay and cards are there — this app never sees a card.</p>`
-        : html`<p class="muted">${coach.name} is still setting up payments, so paying here opens soon.</p>`}
+      ${paymentNote}
 
       ${renderCreditState(coach, action, options.credit)}
 
-      ${canPay || !needsPayment(session)
-        ? html`<form method="post" action="${action}">
-            <input type="hidden" name="mode" value="dropin" />
-            <button type="submit">${!needsPayment(session)
-              ? `Book ${children > 1 ? spotsWord(children) : 'it'} — free`
-              : children > 1
-                ? `Pay $${((session.price_cents * children) / 100).toFixed(2)} — this session, ${spotsWord(children)}`
-                : `Pay $${(session.price_cents / 100).toFixed(2)} — this session only`}</button>
-          </form>`
-        : raw('')}
-
-      ${packages.map(
-        (p) => html`<form method="post" action="${action}">
-          <input type="hidden" name="mode" value="package" />
-          <input type="hidden" name="package_id" value="${p.id}" />
-          <button type="submit">Buy ${p.name} — ${p.credits} sessions for $${(p.price_cents / 100).toFixed(2)}${p.expires_days
-            ? `, use within ${p.expires_days} days`
-            : ''}</button>
-        </form>`,
-      )}
-
-      ${plans.map(
-        (p) => html`<form method="post" action="${action}">
-          <input type="hidden" name="mode" value="plan" />
-          <input type="hidden" name="plan_id" value="${p.id}" />
-          <button type="submit">Buy ${p.name} — ${p.credits_per_month} ${p.credits_per_month === 1 ? 'session' : 'sessions'} for $${(p.price_cents / 100).toFixed(2)}, one-time</button>
-        </form>`,
-      )}
+      ${dropInForm}
+      ${packForm}
       ${error ? html`<p class="error">${error}</p>` : raw('')}`,
   );
 }
@@ -1334,6 +1447,11 @@ publicRouter.post('/c/:handle/checkout/:token', async (req, res) => {
         renderCheckout(coach, ctx.session, checkoutToken, await loadCheckoutOptions(db, coach, ctx.booking, { ...opts, children }), error, ctx.pass),
       );
   };
+
+  if (mode === 'dropin' && ctx.booking.checkout_offer_mode) {
+    await showCheckout(422, 'Choose how to pay on this page.');
+    return;
+  }
 
   try {
     // Proving the phone, so its credits can be used: one-time codes with the
