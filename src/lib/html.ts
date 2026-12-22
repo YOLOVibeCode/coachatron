@@ -471,53 +471,108 @@ export const POSTCARD_TOKENS_CSS = `
   .weekly-type-name { margin: 0 0 4px; }
   .weekly-type-name strong { font-size: 1.05rem; }
   .weekly-policy-note { margin: 0 0 12px; font-size: 0.85rem; }
-  .weekday-row {
+  .weekday-picker {
     display: flex;
-    align-items: center;
+    flex-wrap: wrap;
     gap: 8px;
-    margin: 8px 0;
-    padding: 10px 12px;
-    border: 1px solid var(--line);
-    border-radius: 14px;
-    background: var(--card);
+    margin: 12px 0;
   }
-  .weekday-row--has-saved,
-  .weekday-row:has(input[type="checkbox"]:checked:not(:disabled)) {
-    background: color-mix(in srgb, var(--teal) 10%, var(--card));
-  }
-  .weekday-row input[type="checkbox"] {
-    width: var(--touch-min);
+  .weekday-pick {
+    font-family: ui-sans-serif, system-ui, sans-serif;
+    font-size: 0.9rem;
+    font-weight: 600;
+    line-height: 1;
     min-width: var(--touch-min);
     min-height: var(--touch-min);
-    flex-shrink: 0;
-    margin: 0;
-    accent-color: var(--teal);
-  }
-  .weekday-row .weekday-name {
-    flex: 0 0 2.6rem;
-    margin: 0;
-    font-weight: 600;
-    color: var(--screen-ink);
-    font-size: 0.95rem;
-    line-height: var(--touch-min);
+    padding: 0 12px;
+    border-radius: 999px;
+    border: 1px solid var(--teal);
+    background: transparent;
+    color: var(--teal);
     cursor: pointer;
   }
-  .weekday-row input[type="time"] {
+  .weekday-pick--on {
+    background: var(--teal);
+    color: #fff;
+    border-color: var(--teal);
+  }
+  .weekly-no-days { margin: 8px 0 12px; }
+  .weekday-day-panel {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    margin: 10px 0;
+    padding: 0;
+  }
+  .weekday-day-panel[hidden] { display: none; }
+  .weekday-day-label {
+    flex: 0 0 2.6rem;
+    font-weight: 600;
+    font-size: 0.95rem;
+    line-height: var(--touch-min);
+    color: var(--screen-ink);
+  }
+  .weekday-times {
     flex: 1;
     min-width: 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+  .weekday-times-chips {
+    display: contents;
+  }
+  .weekday-saved-chip,
+  .weekday-draft-chip {
+    list-style: none;
+  }
+  .weekday-add-time {
+    width: auto;
     margin: 0;
+    padding: 8px 14px;
+    font-size: 0.85rem;
+    min-height: auto;
   }
-  .weekday-times { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
-  .weekday-row:not(:has(input[type="checkbox"]:checked)):not(.weekday-row--has-saved) .weekday-times { display: none; }
-  .weekday-time { display: flex; gap: 8px; align-items: center; }
-  .weekday-saved-time {
-    flex: 1;
-    font-family: ui-sans-serif, system-ui, sans-serif;
-    font-size: 0.95rem;
-    color: var(--screen-ink);
-    line-height: var(--touch-min);
+  .weekday-draft-chip { position: relative; padding-right: 0; }
+  .weekday-draft-chip:not(.weekday-draft-chip--set) {
+    border-style: dashed;
+    min-width: 7rem;
   }
-  .weekday-add, .weekday-remove { width: auto; margin: 0; padding: 8px 12px; font-size: 0.9rem; align-self: flex-start; }
+  .weekday-draft-chip .weekday-time-input {
+    width: 6.5rem;
+    margin: 0;
+    padding: 4px 8px;
+    font-size: 0.85rem;
+    border: 0;
+    background: transparent;
+  }
+  .weekday-draft-chip--set .weekday-time-input {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    border: 0;
+  }
+  .weekday-draft-chip--set .weekday-draft-label {
+    padding: 0 4px 0 12px;
+  }
+  .weekday-draft-remove {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+    border: 0;
+    background: transparent;
+    color: var(--teal);
+    font-size: 1.2rem;
+    cursor: pointer;
+    padding: 0;
+  }
   .weekly-chips { list-style: none; display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; padding: 0; }
   .weekly-chip {
     display: inline-flex;

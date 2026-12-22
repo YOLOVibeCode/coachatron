@@ -130,26 +130,25 @@ test('weekly times screen: add with a location, list, remove; schedule links eac
       assert.match(page, /Sessions are created 8 weeks ahead and kept up to date\. Existing bookings are never changed\./);
       assert.match(page, /placeholder="e\.g\. Field 3, or Zoom link"/);
       assert.match(page, /id="weekly-times-form"/);
+      assert.match(page, /Tap each day you run it, then pick its start time\./);
       assert.match(page, /<button type="submit" disabled>Choose a day and time<\/button>/);
-      assert.doesNotMatch(page, /Tick a day to add times/);
-      assert.match(page, /data-day="2" data-label="Tue" data-has-saved="1" data-saved-times="1800"/);
-      assert.match(page, /weekday-row--has-saved/);
-      assert.match(page, /class="weekday-saved-time">6:00pm/);
+      assert.doesNotMatch(page, /Tick each day you run it, then pick its start time\.\s*<\/p>\s*<div class="weekday-picker"[\s\S]*<ul class="weekly-chips" aria-label="Current weekly times"/);
+      assert.match(page, /class="weekday-picker"/);
+      assert.match(page, /class="weekday-pick weekday-pick--on"[\s\S]*data-day="2"/);
+      assert.match(page, /class="weekday-times"[^>]*data-day="2"[^>]*data-label="Tue"[^>]*data-has-saved="1"[^>]*data-saved-times="1800"/);
       assert.match(page, /weekly-times-form/);
-      // Shown on a 12-hour clock, like every other screen; the inputs stay 24-hour.
-      assert.match(page, /<ul class="weekly-chips"/);
-      assert.match(page, new RegExp(`<a href="/app/session-types/${seed.sessionTypeId}/slots/\\d+/remove" aria-label="Remove Tue 6:00pm">`));
+      assert.doesNotMatch(page, /<ul class="weekly-chips" aria-label="Current weekly times"/);
+      assert.match(page, new RegExp(`class="weekday-saved-remove" href="/app/session-types/${seed.sessionTypeId}/slots/\\d+/remove" aria-label="Remove Tue 6:00pm">`));
       assert.doesNotMatch(page, /<form method="post" action="[^"]*\/slots\/\d+\/remove"/, 'removing starts with a confirmation, not a one-tap post');
-      assert.match(page, /<div class="weekday-times" data-day="6" data-label="Sat">/);
-      assert.match(page, /\+ Add another time/);
-      assert.match(page, /Tue 6:00pm · Field 3/);
-      assert.match(page, /Thu 6:00pm · Field 3/);
+      assert.match(page, /class="weekday-pick"[^>]*data-day="6"[^>]*aria-pressed="false"/);
+      assert.match(page, /class="weekday-day-panel"[^>]*data-day="6"[^>]*hidden/);
+      assert.match(page, /\+ Add time/);
+      assert.match(page, /6:00pm · Field 3/);
       assert.match(
         page,
-        new RegExp(`class="weekday-saved-time">6:00pm</span><a class="weekday-saved-remove" href="/app/session-types/${seed.sessionTypeId}/slots/\\d+/remove" aria-label="Remove Thu 6:00pm">×</a>`),
+        new RegExp(`6:00pm · Field 3</span>\\s*<a class="weekday-saved-remove" href="/app/session-types/${seed.sessionTypeId}/slots/\\d+/remove" aria-label="Remove Thu 6:00pm">×</a>`),
         'each saved time on its day row opens the same remove confirmation',
       );
-      assert.match(page, /<input type="time" name="time_6" list="weekly-start-times"/);
       assert.match(page, /<datalist id="weekly-start-times">/);
       for (const quarter of ['16:00', '16:15', '16:30', '16:45']) {
         assert.match(page, new RegExp(`<option value="${quarter}">`), quarter);
@@ -197,8 +196,9 @@ test('weekly times screen: add with a location, list, remove; schedule links eac
       const gone = removedTime.rows[0].weekday === 2 ? 'Tue' : 'Thu';
       const stays = gone === 'Tue' ? 'Thu' : 'Tue';
       assert.match(afterRemove, new RegExp(`<strong>${gone} 6:00pm has been removed\\.</strong>`));
-      assert.doesNotMatch(afterRemove, new RegExp(`${gone} 6:00pm · Field 3`), 'the removed time leaves the current times');
-      assert.match(afterRemove, new RegExp(`${stays} 6:00pm · Field 3`));
+      assert.doesNotMatch(afterRemove, new RegExp(`Remove ${gone} 6:00pm`));
+      assert.match(afterRemove, new RegExp(`Remove ${stays} 6:00pm`));
+      assert.match(afterRemove, /6:00pm · Field 3/);
 
       const stillActive = await (
         await fetch(`${base}/app/session-types/${seed.sessionTypeId}/generate-week?removed=${active.rows[0].id}`, { headers: { cookie } })
