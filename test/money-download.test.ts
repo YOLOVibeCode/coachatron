@@ -742,8 +742,10 @@ test('Money has a Download block: one range, custom dates, and a button for each
     assert.equal(res.status, 200);
     assert.equal(res.headers.get('cache-control'), 'no-store');
     const money = await res.text();
-    const block = money.slice(money.indexOf('<h2 id="download">Download</h2>'));
-    assert.ok(block.startsWith('<h2 id="download">Download</h2>'), 'the block is on Payments');
+    const block = money.slice(money.indexOf('<details class="download-payments" id="download">'));
+    assert.ok(block.startsWith('<details class="download-payments" id="download">'), 'the block is on Payments');
+    assert.match(block, />Download payments</);
+    assert.match(block, /Refunds are included in the download\./);
     assert.match(block, /<form id="download_form" method="get" action="\/app\/money\/download\/payments\.csv">/);
     assert.ok(block.includes("A part-refund made outside Coachatron appears in the file but not in Payments totals."), 'says where a part-refund shows');
     assert.match(block, /<label for="download_range">Range<\/label>\s*<select id="download_range" name="range">/);
