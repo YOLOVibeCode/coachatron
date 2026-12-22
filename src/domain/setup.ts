@@ -613,7 +613,7 @@ export function describeWeekly(slots: SetupSlot[]): string[] {
 
 export function describeType(type: SetupType): string {
   const parts = [`${type.duration_min} min`];
-  parts.push(type.capacity === null ? 'how many?' : `${type.capacity} ${type.capacity === 1 ? 'athlete' : 'athletes'}`);
+  parts.push(type.capacity === null ? 'how many?' : `${type.capacity} ${type.capacity === 1 ? 'client' : 'clients'}`);
   parts.push(type.price_cents === null ? 'price?' : money(type.price_cents));
   if (type.backup_pay_cents) parts.push(`backup pays ${money(type.backup_pay_cents)}`);
   return parts.join(' · ');

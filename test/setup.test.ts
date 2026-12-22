@@ -152,9 +152,9 @@ test('the preview is written by the product from the plan', () => {
   };
   const preview = renderSetupPreview(plan, coach, new Date('2026-10-20T12:00:00Z')).value;
   assert.match(preview, /Keeper Group/);
-  assert.match(preview, /60 min · 8 athletes · \$35 · backup pays \$80/);
+  assert.match(preview, /60 min · 8 clients · \$35 · backup pays \$80/);
   assert.match(preview, /Tue &amp; Thu 6:00pm · Field 3/);
-  assert.match(preview, /45 min · 1 athlete · \$70/);
+  assert.match(preview, /45 min · 1 client · \$70/);
   assert.match(preview, /Sat 9:00am/);
   assert.match(preview, /10-pack: 10 sessions for \$300/);
   assert.match(preview, /First session: Tue, Oct 20, 6:00 PM\. Times in Central Time\./);
@@ -361,7 +361,9 @@ test('a model failure or a spent budget falls back to the forms, never a 500', a
         assert.match(page, /id="setup-form"/);
         assert.match(page, /class="error setup-field-error">I couldn&#39;t read that/);
         assert.match(page, new RegExp(`<textarea[^>]*>${keeperText.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}</textarea>`));
-        assert.match(page, /href="\/app\/session-types">Set up with a form instead/);
+        assert.match(page, /class="text-link" href="\/app\/session-types">Set up with a form instead/);
+        assert.match(page, /box above/);
+        assert.doesNotMatch(page, /box below/);
         assert.equal(await count(db, 'setup_draft'), 0);
 
         for (let i = 0; i < 30; i += 1) {
@@ -544,5 +546,23 @@ test('by SMS, a coach with no schedule gets a draft and one short reply; a sched
     } finally {
       resetComplete();
     }
+  });
+});
+
+test('Edit schedule setup shows in-box voice control, neutral example, and no keyboard-mic hint', async () => {
+  await withRelay(async () => {
+    const db = await freshDb();
+    const { cookie } = await newCoach(db);
+    await withServer(async (base) => {
+      const page = await (await fetch(`${base}/app/schedule`, { headers: { cookie } })).text();
+      assert.doesNotMatch(page, /Tap the mic on your keyboard/);
+      assert.match(page, /id="setup-voice"/);
+      assert.match(page, /id="setup-voice-status"/);
+      assert.match(page, /class="setup-week-field"/);
+      assert.match(page, /SpeechRecognition/);
+      assert.match(page, /Listening… tap the mic again when you.re done/);
+      assert.match(page, /placeholder="Math tutoring Mondays and Wednesdays at 4pm/);
+      assert.match(page, /class="text-link" href="\/app\/session-types">Set up with a form instead/);
+    });
   });
 });
