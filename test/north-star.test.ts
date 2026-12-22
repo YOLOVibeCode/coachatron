@@ -124,23 +124,26 @@ interface SessionCard {
 
 /** The session cards on a coach's public page, as a parent sees them. */
 function sessionCards(html: string): SessionCard[] {
-  return html
-    .split('<div class="card">')
-    .slice(1)
-    .filter((chunk) => !chunk.includes('booking-closed-banner') && /<strong>/.test(chunk))
-    .map((chunk) => {
-      const spans = [...chunk.matchAll(/<span>([\s\S]*?)<\/span>/g)].map((m) => visible(m[1]));
-      const metaLeft = spans[0] ?? '';
-      const typeName = metaLeft.split(' · ').find((p) => p !== '' && !/^\d+ min$/.test(p)) ?? metaLeft;
-      return {
-        when: visible(/<strong>([\s\S]*?)<\/strong>/.exec(chunk)?.[1] ?? ''),
-        name: typeName.includes(' · ') ? (metaLeft.split(' · ')[1] ?? typeName) : typeName,
-        detail: spans[1] ?? '',
+  const out: SessionCard[] = [];
+  for (const section of html.split('<h2 class="day-heading">').slice(1)) {
+    const heading = visible(/^([^<]+)</.exec(section)?.[1] ?? '');
+    for (const chunk of section.split('<div class="card session-card">').slice(1)) {
+      if (chunk.includes('booking-closed-banner')) continue;
+      const name = visible(/<strong>([\s\S]*?)<\/strong>/.exec(chunk)?.[1] ?? '');
+      if (!name) continue;
+      const meta = visible(/<p class="muted session-price">([\s\S]*?)<\/p>/.exec(chunk)?.[1] ?? '');
+      const parts = meta.split(' · ').filter(Boolean);
+      const timePart = parts[0] ?? '';
+      out.push({
+        when: heading && timePart ? `${heading} · ${timePart}` : heading || timePart,
+        name,
+        detail: parts.slice(1).join(' · '),
         book: /href="([^"]+\/book)"/.exec(chunk)?.[1] ?? null,
         notOpen: /<button[^>]*disabled[^>]*>Not open<\/button>/.test(chunk) || />Not open<\/button>/.test(chunk),
-      };
-    })
-    .filter((c) => c.when.length > 0);
+      });
+    }
+  }
+  return out.filter((c) => c.name.length > 0);
 }
 
 function sessionCookie(res: Response): string {
@@ -335,12 +338,16 @@ test('north star: a coach texts their week in, and a parent books and pays', asy
           const groups = cards.filter((c) => c.name === 'Group');
           assert.ok(privates.length >= 2 && groups.length >= 1, `both kinds of session are listed: ${JSON.stringify(cards.slice(0, 4))}`);
           for (const c of privates) {
-            assert.match(c.when, /^(Tue|Thu), \w{3} \d{1,2}.*6:00/, `privates are Tue/Thu 6pm: ${c.when}`);
-            assert.match(c.detail, /Available · \$60/);
+            assert.match(c.when, /^(Tue|Thu), \w{3} \d{1,2}/, `privates are Tue/Thu: ${c.when}`);
+            assert.match(c.when, /6:00/, `privates are 6pm: ${c.when}`);
+            assert.match(c.detail, /Available/);
+            assert.match(c.detail, /\$60/);
           }
           for (const c of groups) {
-            assert.match(c.when, /^Sat, \w{3} \d{1,2}.*9:00/, `the group is Saturday 9am: ${c.when}`);
-            assert.match(c.detail, /8 spots left · \$25/);
+            assert.match(c.when, /^Sat, \w{3} \d{1,2}/, `the group is Saturday: ${c.when}`);
+            assert.match(c.when, /9:00/, `the group is 9am: ${c.when}`);
+            assert.match(c.detail, /8 spots left/);
+            assert.match(c.detail, /\$25/);
           }
         });
 
@@ -587,7 +594,8 @@ test('north star: a coach texts their week in, and a parent books and pays', asy
           assert.match(backHtml, new RegExp(`href="/booking/${b.manage_token}">Manage this booking<`), 'with the manage link');
           assert.match(visible(await (await get(`${returned.pathname}${returned.search}`)).text()), /You're booked/, 'and so does the return link');
           const after = sessionCards(await (await get(`/c/${handle}`)).text()).find((c) => c.book === bookPath);
-          assert.match(after?.detail ?? '', /7 spots left · \$25/, 'the coach page counts the paid spot');
+          assert.match(after?.detail ?? '', /7 spots left/, 'the coach page counts the paid spot');
+          assert.match(after?.detail ?? '', /\$25/);
 
           // The parent ticked the texts box and gave an email: one text and
           // one email confirm the booking, each with the manage link.

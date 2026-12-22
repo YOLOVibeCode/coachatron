@@ -42,10 +42,10 @@ test('checkout offers a plan as a one-time pack when booked from Session packs B
     await createPlan(db, seed.coach.id, 'Four pack', 12000, 4);
     const planId = (await db.query<{ id: number }>('select id from plan where coach_id = $1', [seed.coach.id])).rows[0].id;
     await withServer(async (base) => {
-      const book = await fetch(`${base}/c/${seed.coach.handle}/sessions/${seed.sessionId}/book`, {
+      const book = await fetch(`${base}/c/${seed.coach.handle}/plans/${planId}/book`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ athlete_name: 'Rae', contact_phone: '5551112222', plan_id: String(planId) }),
+        body: JSON.stringify({ athlete_name: 'Rae', contact_phone: '5551112222' }),
         redirect: 'manual',
       });
       assert.equal(book.status, 303);
@@ -113,10 +113,10 @@ test('session checkout does not list packs; pack checkout shows expiry wording',
       const plainBody = await (await fetch(new URL(plain.headers.get('location') ?? '', base))).text();
       assert.doesNotMatch(plainBody, /Buy /);
 
-      const packBook = await fetch(`${base}/c/${seed.coach.handle}/sessions/${seed.sessionId}/book`, {
+      const packBook = await fetch(`${base}/c/${seed.coach.handle}/packages/${tenId}/book`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ athlete_name: 'Sam', contact_phone: '5551112223', package_id: String(tenId) }),
+        body: JSON.stringify({ athlete_name: 'Sam', contact_phone: '5551112223' }),
         redirect: 'manual',
       });
       const packBody = await (await fetch(new URL(packBook.headers.get('location') ?? '', base))).text();

@@ -139,17 +139,46 @@ test('create confirms the next step, defaults duration, and rejects duplicate na
   });
 });
 
-test('weekly times page uses compact weekday rows', async () => {
+test('weekly times page uses day picker and compact per-day rows', async () => {
   await withRelay(async () => {
     const db = await freshDb();
     const seed = await seedCoachWithSession(db);
     const cookie = `cx_session=${await createCoachSession(db, seed.coach.id)}`;
     await withServer(async (base) => {
       const html = await (await fetch(`${base}/app/session-types/${seed.sessionTypeId}/generate-week`, { headers: { cookie } })).text();
-      assert.match(html, /class="weekday-row"/);
-      assert.match(html, /class="weekday-name"/);
+      assert.match(html, /class="weekday-picker"/);
+      assert.match(html, /class="weekday-pick"/);
+      assert.match(html, /class="weekday-day-panel"/);
+      assert.match(html, /id="weekly-no-days"/);
       assert.match(html, /class="screen-back" href="\/app\/session-types">‹ Session types/);
       assert.match(html, /<button type="submit" disabled>Choose a day and time<\/button>/);
+    });
+  });
+});
+
+test('weekly times page shows empty state when nothing is saved yet', async () => {
+  await withRelay(async () => {
+    const db = await freshDb();
+    const seed = await seedCoachWithSession(db);
+    const cookie = `cx_session=${await createCoachSession(db, seed.coach.id)}`;
+    await withServer(async (base) => {
+      const created = await fetch(`${base}/app/session-types`, {
+        method: 'POST',
+        headers: { cookie, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          name: 'Empty weekly',
+          duration_min: '45',
+          capacity: '2',
+          price_dollars: '25',
+        }),
+        redirect: 'manual',
+      });
+      assert.equal(created.status, 303);
+      const id = Number(/created=(\d+)/.exec(created.headers.get('location') ?? '')![1]);
+      const html = await (await fetch(`${base}/app/session-types/${id}/generate-week`, { headers: { cookie } })).text();
+      assert.match(html, /No days picked yet\./);
+      assert.doesNotMatch(html, /class="weekday-pick weekday-pick--on"/);
+      assert.match(html, /<p id="weekly-no-days" class="muted weekly-no-days">No days picked yet\./);
     });
   });
 });
