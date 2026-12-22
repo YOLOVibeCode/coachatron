@@ -1208,7 +1208,12 @@ ${FAVICON_LINK}${canonicalLink(head)}${counterScriptTag(head.canonicalPath)}
   .public-top .my-bookings { flex-shrink: 0; font-size: 0.95rem; font-weight: 600; color: var(--teal); text-decoration: none; padding-top: 4px; }
   .booking-closed-banner { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; margin-bottom: 14px; }
   .pack-card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; margin-bottom: 10px; }
-  .pack-card .save { color: var(--teal); font-weight: 600; }
+  .pack-card .save { color: var(--teal); font-weight: 600; display: block; margin-top: 6px; }
+  .pack-card .pack-compare { margin: 4px 0 0; font-size: 0.85rem; }
+  .public-filters .action { margin-top: 0; flex: 1 1 auto; min-width: 0; font-size: 0.9rem; padding: 10px 8px; }
+  .public-filters .action.ghost { background: transparent; color: var(--teal); border: 1px solid var(--teal); }
+  .public-filters .action.ghost.on { background: var(--teal); color: var(--teal-ink); border-color: var(--teal); }
+  a.action.pack-book, button.action.pack-book { width: auto; margin-top: 0; flex-shrink: 0; padding: 10px 16px; }
 </style>
 </head>
 <body>

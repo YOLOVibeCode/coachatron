@@ -2,15 +2,15 @@ import type { DbClient } from '../db/client.js';
 import type { CoachRow } from './auth.js';
 import { html, raw, type SafeHtml } from '../lib/html.js';
 import {
+  formatClockLocal,
   formatCoachDollars,
+  formatDayHeading,
   formatDurationMin,
-  formatPublicDayHeading,
-  formatPublicSessionWhen,
   formatTimeZoneShort,
 } from '../lib/time.js';
 import { placeLine } from './locations.js';
 import type { BookingPolicy } from './policy.js';
-import { takesSpotSql, type PackageRow, type PlanRow } from './pricing.js';
+import { formatPerSessionDollars, takesSpotSql, type PackageRow, type PlanRow } from './pricing.js';
 import { addCalendarDays, zonedParts, zonedTimeToUtc } from './scheduling.js';
 
 export async function minDropInPriceCents(db: DbClient, coachId: number): Promise<number | null> {
@@ -42,33 +42,75 @@ export function publicChildrenLine(childrenPerBooking: number): string | null {
   return `Up to ${childrenPerBooking} people per booking.`;
 }
 
-export function packSaveLabel(savingsCents: number | null): SafeHtml {
-  if (savingsCents === null || savingsCents <= 0) return raw('');
-  return html` <span class="save">Save ${formatCoachDollars(savingsCents)} per session</span>`;
+function packExpiryTail(expiresDays: number | null): string {
+  if (expiresDays) return `Use within ${expiresDays} days`;
+  return 'Credits do not expire';
 }
 
-export function renderSessionPackSection(
-  packages: PackageRow[],
-  plans: PlanRow[],
-  dropInCents: number | null,
-): SafeHtml {
+function packCompareLine(savingsCents: number | null, dropInCents: number | null, expiryTail: string): SafeHtml {
+  if (savingsCents === null || savingsCents <= 0 || dropInCents === null) return raw('');
+  return html`<p class="muted pack-compare">compared with paying ${formatCoachDollars(dropInCents)} each · ${expiryTail}</p>`;
+}
+
+function packBookAside(paymentsOpen: boolean, href: string): SafeHtml {
+  if (paymentsOpen) {
+    return html`<a class="action pack-book" href="${href}">Book</a>`;
+  }
+  return html`<button type="button" class="action ghost pack-book" disabled>Not open</button>`;
+}
+
+export interface RenderSessionPackSectionArgs {
+  handle: string;
+  bookQuery: string;
+  paymentsOpen: boolean;
+  packages: PackageRow[];
+  plans: PlanRow[];
+  dropInCents: number | null;
+}
+
+export function renderSessionPackSection(args: RenderSessionPackSectionArgs): SafeHtml {
+  const { handle, bookQuery, paymentsOpen, packages, plans, dropInCents } = args;
   if (packages.length === 0 && plans.length === 0) return raw('');
+
   const rows = [
     ...packages.map((p) => {
-      const per = perSessionCents(p.price_cents, p.credits);
-      const expiry = p.expires_days
-        ? ` · Use within ${p.expires_days} days`
-        : ' · Credits do not expire';
+      const perCents = perSessionCents(p.price_cents, p.credits);
+      const savings = packSavingsCents(perCents, dropInCents);
+      const sessionsWord = `${p.credits} ${p.credits === 1 ? 'session' : 'sessions'}`;
+      const primary = `${sessionsWord} for ${formatCoachDollars(p.price_cents)} · ${formatPerSessionDollars(p.credits, p.price_cents)} each`;
+      const href = `/c/${handle}/packages/${p.id}/book${bookQuery}`;
       return html`<div class="pack-card">
-        <strong>${p.name}</strong>
-        <p class="muted">${p.credits} ${p.credits === 1 ? 'session' : 'sessions'} · ${formatCoachDollars(p.price_cents)}${expiry}${packSaveLabel(packSavingsCents(per, dropInCents))}</p>
+        <div class="session-card-row">
+          <div class="session-card-main">
+            <strong>${p.name}</strong>
+            <p class="muted session-price">${primary}</p>
+            ${savings !== null && savings > 0
+              ? html`<span class="save">Save ${formatCoachDollars(savings)} per session</span>`
+              : raw('')}
+            ${packCompareLine(savings, dropInCents, packExpiryTail(p.expires_days))}
+          </div>
+          <div class="session-card-aside">${packBookAside(paymentsOpen, href)}</div>
+        </div>
       </div>`;
     }),
     ...plans.map((pl) => {
-      const per = perSessionCents(pl.price_cents, pl.credits_per_month);
+      const perCents = perSessionCents(pl.price_cents, pl.credits_per_month);
+      const savings = packSavingsCents(perCents, dropInCents);
+      const sessionsWord = `${pl.credits_per_month} ${pl.credits_per_month === 1 ? 'session' : 'sessions'}`;
+      const primary = `${sessionsWord} for ${formatCoachDollars(pl.price_cents)} · ${formatPerSessionDollars(pl.credits_per_month, pl.price_cents)} each`;
+      const href = `/c/${handle}/plans/${pl.id}/book${bookQuery}`;
       return html`<div class="pack-card">
-        <strong>${pl.name}</strong>
-        <p class="muted">${pl.credits_per_month} ${pl.credits_per_month === 1 ? 'session' : 'sessions'} · ${formatCoachDollars(pl.price_cents)} · Credits do not expire${packSaveLabel(packSavingsCents(per, dropInCents))}</p>
+        <div class="session-card-row">
+          <div class="session-card-main">
+            <strong>${pl.name}</strong>
+            <p class="muted session-price">${primary}</p>
+            ${savings !== null && savings > 0
+              ? html`<span class="save">Save ${formatCoachDollars(savings)} per session</span>`
+              : raw('')}
+            ${packCompareLine(savings, dropInCents, 'Credits do not expire')}
+          </div>
+          <div class="session-card-aside">${packBookAside(paymentsOpen, href)}</div>
+        </div>
       </div>`;
     }),
   ];
@@ -97,7 +139,7 @@ export function coachMessageHead(handle: string, name: string) {
   return { coachMessage: { handle, name } };
 }
 
-export type PublicSessionTypeFilter = 'all' | 'one_on_one' | 'group';
+export type PublicSessionTypeFilter = 'all' | 'one_on_one' | 'group' | 'session_packs';
 
 export interface PublicPageQuery {
   week: 0 | 1;
@@ -109,7 +151,7 @@ export function parsePublicPageQuery(query: Record<string, unknown>): PublicPage
   const week = weekRaw === '1' || weekRaw === 1 ? 1 : 0;
   const typeRaw = typeof query.type === 'string' ? query.type : 'all';
   const type: PublicSessionTypeFilter =
-    typeRaw === 'one_on_one' || typeRaw === 'group' ? typeRaw : 'all';
+    typeRaw === 'one_on_one' || typeRaw === 'group' || typeRaw === 'session_packs' ? typeRaw : 'all';
   return { week, type };
 }
 
@@ -150,6 +192,7 @@ export async function loadPublicSessions(
   coachId: number,
   opts: { week: 0 | 1; type: PublicSessionTypeFilter; coachTz: string; now?: Date },
 ): Promise<PublicSessionRow[]> {
+  if (opts.type === 'session_packs') return [];
   const now = opts.now ?? new Date();
   const { start, end } = weekBoundsUtc(opts.coachTz, opts.week, now);
   const capacityClause =
@@ -171,9 +214,26 @@ export async function loadPublicSessions(
        ${capacityClause}
      order by s.starts_at_utc
      limit 50`,
-  [coachId, start.toISOString(), end.toISOString()],
+    [coachId, start.toISOString(), end.toISOString()],
   );
   return result.rows;
+}
+
+/** Soonest upcoming public session with an open spot, for anchoring a pack purchase. */
+export async function findSoonestBookablePublicSession(
+  db: DbClient,
+  coachId: number,
+  coachTz: string,
+): Promise<PublicSessionRow | null> {
+  const sessions = await loadPublicSessions(db, coachId, { week: 0, type: 'all', coachTz });
+  for (const s of sessions) {
+    if (s.capacity - Number(s.booked) > 0) return s;
+  }
+  const nextWeek = await loadPublicSessions(db, coachId, { week: 1, type: 'all', coachTz });
+  for (const s of nextWeek) {
+    if (s.capacity - Number(s.booked) > 0) return s;
+  }
+  return null;
 }
 
 export async function coachHasUpcomingPaidSessions(db: DbClient, coachId: number): Promise<boolean> {
@@ -230,6 +290,27 @@ function priceDetail(session: PublicSessionRow): string {
   return session.capacity > 1 ? `${price} per person` : price;
 }
 
+function sessionBookAside(
+  handle: string,
+  bookQuery: string,
+  sessionId: number,
+  spotsLeft: number,
+  paid: boolean,
+  paymentsOpen: boolean,
+  creditsWork: boolean,
+): SafeHtml {
+  if (spotsLeft <= 0) {
+    if (paymentsOpen || !paid || creditsWork) {
+      return html`<a class="action ghost pack-book" href="/c/${handle}/sessions/${sessionId}/book${bookQuery}">Join the waitlist</a>`;
+    }
+    return raw('');
+  }
+  if (paymentsOpen || !paid) {
+    return html`<a class="action pack-book" href="/c/${handle}/sessions/${sessionId}/book${bookQuery}">Book</a>`;
+  }
+  return html`<button type="button" class="action ghost pack-book" disabled>Not open</button>`;
+}
+
 export function renderCoachPublicPage(args: RenderCoachPublicPageArgs): SafeHtml {
   const {
     coach,
@@ -246,6 +327,10 @@ export function renderCoachPublicPage(args: RenderCoachPublicPageArgs): SafeHtml
     hasPaidSessions,
   } = args;
   const handle = coach.handle;
+  const hasPacks = packages.length > 0 || plans.length > 0;
+  const packsOnly = pageQuery.type === 'session_packs';
+  const showSessions = !packsOnly;
+  const showPacks = packsOnly || pageQuery.type === 'all';
 
   const filterLinks = (active: PublicSessionTypeFilter, label: string) => {
     const qs = publicPageQueryString(pageQuery.week, active, fromToken);
@@ -262,41 +347,49 @@ export function renderCoachPublicPage(args: RenderCoachPublicPageArgs): SafeHtml
   }
 
   const sessionBlocks =
-    sessions.length === 0
-      ? html`<p class="muted">No open sessions in this week.</p>`
-      : [...grouped.entries()].map(([_, daySessions]) => {
-          const heading = formatPublicDayHeading(daySessions[0]!.starts_at_utc, daySessions[0]!.tz);
-          return html`<section class="day-group">
-            <h2 class="day-heading">${heading}</h2>
-            ${daySessions.map((s) => {
-              const spotsLeft = s.capacity - Number(s.booked);
-              const paid = s.price_cents > 0;
-              const place = s.location_text ? placeLine(s.location_text, s.location_address) : coach.sessions_place;
-              const metaLeft = [formatDurationMin(s.duration_min), s.name, place].filter(Boolean).join(' · ');
-              return html`<div class="card">
-                <strong>${formatPublicSessionWhen(s.starts_at_utc, s.tz)}</strong>
-                <div class="meta">
-                  <span>${metaLeft}</span>
-                  <span>${spotLabel(s.capacity, spotsLeft)} · ${priceDetail(s)}</span>
-                </div>
-                ${s.listing_note ? html`<p class="muted">${s.listing_note}</p>` : raw('')}
-                ${spotsLeft <= 0
-                  ? paymentsOpen || !paid || creditsWork
-                    ? html`<a class="action ghost" href="/c/${handle}/sessions/${s.id}/book${bookQuery}">Join the waitlist</a>`
-                    : raw('')
-                  : paymentsOpen || !paid
-                    ? html`<a class="action" href="/c/${handle}/sessions/${s.id}/book${bookQuery}">Book</a>`
-                    : html`<button type="button" class="action ghost" disabled>Not open</button>
-                        ${creditsWork
-                          ? html`<p class="muted"><a href="/c/${handle}/sessions/${s.id}/book${bookQuery}">Have session credits? Book with them</a></p>`
-                          : raw('')}`}
-              </div>`;
-            })}
-          </section>`;
-        });
+    !showSessions
+      ? raw('')
+      : sessions.length === 0
+        ? html`<p class="muted">No open sessions in this week.</p>`
+        : [...grouped.entries()].map(([_, daySessions]) => {
+            const heading = formatDayHeading(daySessions[0]!.starts_at_utc, daySessions[0]!.tz);
+            return html`<section class="day-group">
+              <h2 class="day-heading">${heading}</h2>
+              ${daySessions.map((s) => {
+                const spotsLeft = s.capacity - Number(s.booked);
+                const paid = s.price_cents > 0;
+                const place = s.location_text ? placeLine(s.location_text, s.location_address) : null;
+                const meta = [
+                  formatClockLocal(s.starts_at_utc, s.tz),
+                  formatDurationMin(s.duration_min),
+                  priceDetail(s),
+                  spotLabel(s.capacity, spotsLeft),
+                  place,
+                ]
+                  .filter(Boolean)
+                  .join(' · ');
+                return html`<div class="card session-card">
+                  <div class="session-card-row">
+                    <div class="session-card-main">
+                      <strong>${s.name}</strong>
+                      <p class="muted session-price">${meta}</p>
+                      ${s.listing_note ? html`<p class="muted">${s.listing_note}</p>` : raw('')}
+                      ${spotsLeft > 0 && !paymentsOpen && paid && creditsWork
+                        ? html`<p class="muted"><a href="/c/${handle}/sessions/${s.id}/book${bookQuery}">Have session credits? Book with them</a></p>`
+                        : raw('')}
+                    </div>
+                    <div class="session-card-aside">
+                      ${sessionBookAside(handle, bookQuery, s.id, spotsLeft, paid, paymentsOpen, creditsWork)}
+                    </div>
+                  </div>
+                </div>`;
+              })}
+            </section>`;
+          });
 
-  const weekNav =
-    pageQuery.week === 0
+  const weekNav = !showSessions
+    ? raw('')
+    : pageQuery.week === 0
       ? html`<p><a class="action ghost" href="/c/${handle}${publicPageQueryString(1, pageQuery.type, fromToken)}">Show next week</a></p>`
       : html`<p><a class="action ghost" href="/c/${handle}${publicPageQueryString(0, pageQuery.type, fromToken)}">Show this week</a></p>`;
 
@@ -306,6 +399,11 @@ export function renderCoachPublicPage(args: RenderCoachPublicPageArgs): SafeHtml
     coach.sessions_place ? html`<p class="muted">Sessions: ${coach.sessions_place}</p>` : raw(''),
     html`<p class="muted">Times are in ${tzLabel} (${coach.tz.replace(/_/g, ' ')}).</p>`,
   ];
+
+  const openSessionsIntro = showSessions
+    ? html`<h2 class="eyebrow">Open sessions</h2>
+        <p class="muted">No account needed. Book a time, then pay on the secure checkout page.</p>`
+    : raw('');
 
   return html`<div class="public-top">
       <h1>${coach.name}</h1>
@@ -322,12 +420,12 @@ export function renderCoachPublicPage(args: RenderCoachPublicPageArgs): SafeHtml
       ${filterLinks('all', 'All')}
       ${filterLinks('one_on_one', 'One-on-one')}
       ${filterLinks('group', 'Group')}
+      ${hasPacks ? filterLinks('session_packs', 'Session packs') : raw('')}
     </nav>
-    <h2 class="eyebrow">Open sessions</h2>
-    <p class="muted">No account needed. Book a time, then pay on the secure checkout page.</p>
+    ${openSessionsIntro}
     ${sessionBlocks}
     ${weekNav}
-    ${renderSessionPackSection(packages, plans, dropInCents)}
+    ${showPacks ? renderSessionPackSection({ handle, bookQuery, paymentsOpen, packages, plans, dropInCents }) : raw('')}
     ${renderPublicPolicyLines(policy, hasPaidSessions)}
     <p class="muted">Booked before? <a href="/my">See all your sessions</a></p>`;
 }
