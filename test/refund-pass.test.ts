@@ -213,9 +213,10 @@ test("Money lists a pass's payment once, with every child and the whole amount",
       const [mia] = await children(db);
       const cookie = await coachCookie(db, seed.coach.id);
       const money = readable(await (await fetch(`${base}/app/payments`, { headers: { cookie } })).text());
-      const cards = money.match(/class="card recent-payment"/g) ?? [];
-      assert.equal(cards.length, 1, 'one payment');
-      assert.match(money, /<strong>Mia and Leo<\/strong> · \$70/);
+      const rows = money.match(/class="payment-list-row"/g) ?? [];
+      assert.equal(rows.length, 1, 'one payment');
+      assert.match(money, /<strong>Mia and Leo<\/strong>/);
+      assert.match(money, / · \$70/);
       assert.ok(money.includes(`/app/payments?refund=b${mia.id}#refund`));
     });
   });

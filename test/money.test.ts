@@ -155,12 +155,15 @@ test('money screen shows correct summaries after various bookings', async () => 
     assert.match(htmlText, /<div class="meta"><span>Paid by clients<\/span><span>\$105\.00<\/span><\/div>/);
     assert.match(htmlText, /<div class="meta"><span>Sessions booked<\/span><span>3 · \$105\.00<\/span><\/div>/);
     assert.ok(htmlText.includes('$105.00')); // 3 x $35
-    assert.ok(htmlText.includes('Session credits held by clients'));
-    assert.ok(htmlText.includes('9 session credits'));
-    assert.doesNotMatch(htmlText, /<p><strong>9<\/strong><\/p>/);
-    assert.ok(htmlText.includes('If every spot next week is booked'));
+    assert.match(htmlText, /<span>Session credits<\/span>\s*<b>9<\/b>/);
+    assert.match(htmlText, /<span>Next week<\/span>/);
     assert.ok(htmlText.includes(nextWeekHeading));
-    assert.ok(htmlText.includes(`3 sessions · $${(netNext / 100).toFixed(2)}`));
+    const nextWeekAmount = new Intl.NumberFormat('en-US', {
+      style: 'currency',
+      currency: 'USD',
+      minimumFractionDigits: netNext % 100 === 0 ? 0 : 2,
+    }).format(netNext / 100);
+    assert.ok(htmlText.includes(`3 sessions · ${nextWeekAmount}`));
     assert.ok(htmlText.includes('<title>Payments — Coachatron</title>'));
     assert.doesNotMatch(htmlText, /id="page-link"/);
     assert.doesNotMatch(htmlText, /Back to schedule/);
