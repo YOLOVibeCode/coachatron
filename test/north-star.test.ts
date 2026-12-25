@@ -347,7 +347,7 @@ test('north star: a coach texts their week in, and a parent books and pays', asy
             assert.match(c.when, /^Sat, \w{3} \d{1,2}/, `the group is Saturday: ${c.when}`);
             assert.match(c.when, /9:00/, `the group is 9am: ${c.when}`);
             assert.match(c.detail, /8 spots left/);
-            assert.match(c.detail, /\$25/);
+            assert.match(c.detail, /\$25\.00 per person/);
           }
         });
 
@@ -595,7 +595,7 @@ test('north star: a coach texts their week in, and a parent books and pays', asy
           assert.match(visible(await (await get(`${returned.pathname}${returned.search}`)).text()), /You're booked/, 'and so does the return link');
           const after = sessionCards(await (await get(`/c/${handle}`)).text()).find((c) => c.book === bookPath);
           assert.match(after?.detail ?? '', /7 spots left/, 'the coach page counts the paid spot');
-          assert.match(after?.detail ?? '', /\$25/);
+          assert.match(after?.detail ?? '', /\$25\.00 per person/);
 
           // The parent ticked the texts box and gave an email: one text and
           // one email confirm the booking, each with the manage link.
