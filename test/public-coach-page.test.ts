@@ -31,15 +31,21 @@ test('GET /c/:handle shows packs, policy, My bookings, and hides coach contact d
     const html = await (await fetch(`${base}/c/${seed.coach.handle}`)).text();
     assert.match(html, /<h2>Session packs<\/h2>/);
     assert.match(html, /Pay once, book them one at a time/);
+    assert.match(html, /href="\/c\/[^/]+\/packages\/\d+\/book">Book<\/a>/);
     assert.match(html, /Save \$1\.50 per session/);
-    assert.match(html, /compared with paying \$10 each/);
+    assert.match(html, /compared with paying \$10\.00 each/);
     assert.match(html, new RegExp(`href="/c/${seed.coach.handle}/packages/`));
     assert.match(html, />Book<\/a>/);
-    assert.match(html, /Cancel free up to 24 hours before/);
-    assert.match(html, /Up to 3 people per booking/);
+    assert.match(html, /<div class="good-to-know">[\s\S]*Good to know[\s\S]*Cancel free up to 24 hours before[\s\S]*Up to 3 people per booking/);
     assert.match(html, /<a class="my-bookings" href="\/my">My bookings<\/a>/);
-    assert.match(html, /<a href="\/my">See all your sessions<\/a>/);
-    assert.match(html, new RegExp(`Message ${seed.coach.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+    assert.match(html, /<a class="public-inline-link" href="\/my">See all your sessions<\/a>/);
+    assert.match(
+      html,
+      new RegExp(
+        `<div class="public-top-actions">[\\s\\S]*<a class="action ghost" href="/c/${seed.coach.handle}/message">Message ${seed.coach.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`,
+      ),
+    );
+    assert.match(html, /\$10\.00 per person/);
     assert.doesNotMatch(html, new RegExp(seed.coach.email.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
     assert.doesNotMatch(html, /\+\d{10,}/);
   });
@@ -189,16 +195,17 @@ test('public coach page shows the closed banner, coach copy, filters and week pa
       const html = await (await fetch(`${base}${path}`)).text();
       assert.match(html, /Booking is not open yet/);
       assert.match(html, /has not turned on payments/);
-      assert.match(html, new RegExp(`<a href="${path}/message">Message `));
+      assert.match(html, new RegExp(`<a class="action ghost" href="${path}/message">Message `));
       assert.doesNotMatch(html, /Ask a question/);
       assert.match(html, />Not open<\/button>/);
       assert.doesNotMatch(html, /Booking opens soon/);
       assert.match(html, /<a class="my-bookings" href="\/my">My bookings<\/a>/);
-      assert.match(html, /Elementary reading coach/);
+      assert.match(html, /<p class="public-bio">Elementary reading coach\.<\/p>/);
+      assert.match(html, /\$35\.00 per session/);
       assert.match(html, /Sessions: Online/);
       assert.match(html, /Times are in /);
       assert.match(html, /<h2>Session packs<\/h2>/);
-      assert.match(html, /Save \$5 per session/);
+      assert.match(html, /Save \$5\.00 per session/);
       assert.match(html, /Cancel free up to 24 hours before/);
       assert.match(html, /<h2 class="day-heading">/);
       assert.match(html, /Available/);
@@ -233,8 +240,17 @@ test('a weekly Saturday 9am still lists on the public page after 10:30 today', a
   await withServer(async (base) => {
     const html = await (await fetch(`${base}/c/${seed.coach.handle}`)).text();
     assert.match(html, /Goalkeeper Group/);
-    assert.match(html, /\$25/);
+    assert.match(html, /\$25\.00 per person/);
     assert.doesNotMatch(html, /No open sessions in this week/);
+  });
+});
+
+test('public coach page formats large one-on-one prices with commas and per session', async () => {
+  const db = await freshDb();
+  const seed = await seedCoachWithSession(db, { paymentsReady: true, priceCents: 400_000, capacity: 1 });
+  await withServer(async (base) => {
+    const html = await (await fetch(`${base}/c/${seed.coach.handle}`)).text();
+    assert.match(html, /\$4,000\.00 per session/);
   });
 });
 

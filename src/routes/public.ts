@@ -37,6 +37,7 @@ import {
   takeCredits,
   markPhoneVerified,
   type BookingRow,
+  type CheckoutOffer,
 } from '../domain/pricing.js';
 import {
   checkOverflow,
@@ -779,6 +780,50 @@ async function processPublicBookPost(
       );
     return;
   }
+  const passSize = moreNames.length + 1;
+  const offer = checkoutOfferFromSuffix(checkoutSuffix);
+  if (offer?.mode === 'package') {
+    const pkg = await getPackageById(db, coach.id, offer.itemId);
+    if (!pkg) {
+      res.status(404).send(notFound());
+      return;
+    }
+    if (pkg.credits < passSize) {
+      res
+        .status(422)
+        .send(
+          renderBookingForm(
+            coach,
+            session,
+            typed,
+            `This package covers ${pkg.credits} sessions; you need one for each child.`,
+            formOpts,
+          ),
+        );
+      return;
+    }
+  }
+  if (offer?.mode === 'plan') {
+    const plan = await getPlanById(db, coach.id, offer.itemId);
+    if (!plan) {
+      res.status(404).send(notFound());
+      return;
+    }
+    if (plan.credits_per_month < passSize) {
+      res
+        .status(422)
+        .send(
+          renderBookingForm(
+            coach,
+            session,
+            typed,
+            `This pack covers ${plan.credits_per_month} sessions; you need one for each child.`,
+            formOpts,
+          ),
+        );
+      return;
+    }
+  }
   if (!(await takeRequest(db, BOOKING_HOLD_LIMITS, clientKey(req)))) {
     res
       .status(429)
@@ -802,6 +847,7 @@ async function processPublicBookPost(
     contactEmail,
     phoneVerified,
     moreAthleteNames: moreNames,
+    checkoutOffer: offer,
   });
   if (!pending) {
     res.status(409).send(renderSessionFull(coach, session, { athleteName, rawPhone, contactEmail, moreNames }));
@@ -1236,7 +1282,7 @@ publicRouter.get('/c/:handle/checkout/:token', async (req, res) => {
     return;
   }
 
-  const focus = validatedCheckoutFocus(req.query as Record<string, unknown>, options);
+  const focus = checkoutFocus(req.query as Record<string, unknown>, ctx.booking, options);
   res.status(200).send(renderCheckout(coach, ctx.session, req.params.token, options, undefined, ctx.pass, focus));
 });
 
@@ -1365,11 +1411,35 @@ function validatedCheckoutFocus(query: Record<string, unknown>, options: Checkou
   return null;
 }
 
-function checkoutFocusFirst<T extends { id: number }>(items: T[], focus: CheckoutFocus | null, mode: CheckoutFocus['mode']): T[] {
-  if (!focus || focus.mode !== mode) return items;
-  const hit = items.find((p) => p.id === focus.id);
-  if (!hit) return items;
-  return [hit, ...items.filter((p) => p.id !== focus.id)];
+function checkoutFocusFromBooking(booking: BookingRow, options: CheckoutOptions): CheckoutFocus | null {
+  if (booking.checkout_offer_mode === 'package' && booking.checkout_offer_item_id) {
+    const id = booking.checkout_offer_item_id;
+    if (options.packages.some((p) => p.id === id)) return { mode: 'package', id };
+  }
+  if (booking.checkout_offer_mode === 'plan' && booking.checkout_offer_item_id) {
+    const id = booking.checkout_offer_item_id;
+    if (options.plans.some((p) => p.id === id)) return { mode: 'plan', id };
+  }
+  return null;
+}
+
+function checkoutFocus(
+  query: Record<string, unknown>,
+  booking: BookingRow,
+  options: CheckoutOptions,
+): CheckoutFocus | null {
+  return validatedCheckoutFocus(query, options) ?? checkoutFocusFromBooking(booking, options);
+}
+
+function checkoutOfferFromSuffix(suffix: string): CheckoutOffer | undefined {
+  if (!suffix.startsWith('?')) return undefined;
+  const params = new URLSearchParams(suffix.slice(1));
+  const id = rowId(params.get('id') ?? undefined);
+  if (id === null) return undefined;
+  const intent = params.get('intent');
+  if (intent === 'package') return { mode: 'package', itemId: id };
+  if (intent === 'plan') return { mode: 'plan', itemId: id };
+  return undefined;
 }
 
 function renderCheckout(
@@ -1384,11 +1454,38 @@ function renderCheckout(
   const baseAction = `/c/${coach.handle}/checkout/${checkoutToken}`;
   const action = focus ? `${baseAction}?intent=${focus.mode}&id=${focus.id}` : baseAction;
   const canPay = options.canPay;
-  const packages = canPay ? checkoutFocusFirst(options.packages, focus, 'package') : [];
-  const plans = canPay ? checkoutFocusFirst(options.plans, focus, 'plan') : [];
   const children = Math.max(1, pass.length);
-  const packChosen = focus?.mode === 'package' && packages.some((p) => p.id === focus.id);
-  const planChosen = focus?.mode === 'plan' && plans.some((p) => p.id === focus.id);
+  const pack = focus?.mode === 'package' ? options.packages.find((p) => p.id === focus.id) : undefined;
+  const plan = focus?.mode === 'plan' ? options.plans.find((p) => p.id === focus.id) : undefined;
+  const paymentNote = canPay
+    ? html`<p class="muted">You'll pay securely on the next page. Apple Pay and cards are accepted. Coachatron never sees your card details.</p>`
+    : html`<p class="muted">${coach.name} is still setting up payments, so paying here opens soon.</p>`;
+
+  const dropInForm =
+    !focus && (canPay || !needsPayment(session))
+      ? html`<form method="post" action="${action}">
+          <input type="hidden" name="mode" value="dropin" />
+          <button type="submit">${!needsPayment(session)
+            ? `Book ${children > 1 ? spotsWord(children) : 'it'} — free`
+            : `Pay $${((session.price_cents * children) / 100).toFixed(2)}`}</button>
+        </form>`
+      : raw('');
+
+  const packForm = pack
+    ? html`<form method="post" action="${action}">
+        <input type="hidden" name="mode" value="package" />
+        <input type="hidden" name="package_id" value="${pack.id}" />
+        <button type="submit">Buy ${pack.name} — ${pack.credits} sessions for $${(pack.price_cents / 100).toFixed(2)}${pack.expires_days
+          ? `, use within ${pack.expires_days} days`
+          : ''}</button>
+      </form>`
+    : plan
+      ? html`<form method="post" action="${action}">
+          <input type="hidden" name="mode" value="plan" />
+          <input type="hidden" name="plan_id" value="${plan.id}" />
+          <button type="submit">Buy ${plan.name} — ${plan.credits_per_month} ${plan.credits_per_month === 1 ? 'session' : 'sessions'} for $${(plan.price_cents / 100).toFixed(2)}, one-time</button>
+        </form>`
+      : raw('');
 
   return page(
     'Checkout',
@@ -1396,71 +1493,12 @@ function renderCheckout(
       <p class="muted">${formatLocal(session.starts_at_utc, session.tz)}${atPlace(session)}</p>
       ${children > 1 ? html`<p class="muted">For ${namesList(pass.map((b) => b.athlete_name))}: ${spotsWord(children)}.</p>` : raw('')}
       ${options.cancelLine ? html`<p class="muted cancel-terms">${options.cancelLine}</p>` : raw('')}
-      ${canPay
-        ? html`<p class="muted">Pay on the Noctusoft hosted page. Apple Pay and cards are there — this app never sees a card.</p>`
-        : html`<p class="muted">${coach.name} is still setting up payments, so paying here opens soon.</p>`}
-      ${packChosen || planChosen ? html`<p class="muted"><strong>Complete your session pack purchase below.</strong></p>` : raw('')}
+      ${paymentNote}
 
       ${renderCreditState(coach, action, options.credit)}
 
-      ${packChosen || planChosen
-        ? html`${packages.map((p) => {
-            const primary = packChosen && p.id === focus!.id;
-            return html`<form method="post" action="${action}">
-              <input type="hidden" name="mode" value="package" />
-              <input type="hidden" name="package_id" value="${p.id}" />
-              <button type="submit"${primary ? raw(' class="action"') : raw('')}>Buy ${p.name} — ${p.credits} sessions for $${(p.price_cents / 100).toFixed(2)}${p.expires_days
-                ? `, use within ${p.expires_days} days`
-                : ''}</button>
-            </form>`;
-          })}
-          ${plans.map((p) => {
-            const primary = planChosen && p.id === focus!.id;
-            return html`<form method="post" action="${action}">
-              <input type="hidden" name="mode" value="plan" />
-              <input type="hidden" name="plan_id" value="${p.id}" />
-              <button type="submit"${primary ? raw(' class="action"') : raw('')}>Buy ${p.name} — ${p.credits_per_month} ${p.credits_per_month === 1 ? 'session' : 'sessions'} for $${(p.price_cents / 100).toFixed(2)}, one-time</button>
-            </form>`;
-          })}
-          ${canPay || !needsPayment(session)
-            ? html`<form method="post" action="${action}">
-                <input type="hidden" name="mode" value="dropin" />
-                <button type="submit" class="ghost">${
-                  !needsPayment(session)
-                    ? `Book ${children > 1 ? spotsWord(children) : 'it'} — free`
-                    : children > 1
-                      ? `Pay $${((session.price_cents * children) / 100).toFixed(2)} — this session, ${spotsWord(children)}`
-                      : `Pay $${(session.price_cents / 100).toFixed(2)} — this session only`
-                }</button>
-              </form>`
-            : raw('')}`
-        : html`${canPay || !needsPayment(session)
-            ? html`<form method="post" action="${action}">
-                <input type="hidden" name="mode" value="dropin" />
-                <button type="submit">${!needsPayment(session)
-                  ? `Book ${children > 1 ? spotsWord(children) : 'it'} — free`
-                  : children > 1
-                    ? `Pay $${((session.price_cents * children) / 100).toFixed(2)} — this session, ${spotsWord(children)}`
-                    : `Pay $${(session.price_cents / 100).toFixed(2)} — this session only`}</button>
-              </form>`
-            : raw('')}
-          ${packages.map(
-            (p) => html`<form method="post" action="${action}">
-              <input type="hidden" name="mode" value="package" />
-              <input type="hidden" name="package_id" value="${p.id}" />
-              <button type="submit">Buy ${p.name} — ${p.credits} sessions for $${(p.price_cents / 100).toFixed(2)}${p.expires_days
-                ? `, use within ${p.expires_days} days`
-                : ''}</button>
-            </form>`,
-          )}
-          ${plans.map(
-            (p) => html`<form method="post" action="${action}">
-              <input type="hidden" name="mode" value="plan" />
-              <input type="hidden" name="plan_id" value="${p.id}" />
-              <button type="submit">Buy ${p.name} — ${p.credits_per_month} ${p.credits_per_month === 1 ? 'session' : 'sessions'} for $${(p.price_cents / 100).toFixed(2)}, one-time</button>
-            </form>`,
-          )}`}
-
+      ${dropInForm}
+      ${packForm}
       ${error ? html`<p class="error">${error}</p>` : raw('')}`,
   );
 }
@@ -1560,9 +1598,14 @@ publicRouter.post('/c/:handle/checkout/:token', async (req, res) => {
   const children = ctx.pass.length;
   const showCheckout = async (status: number, error: string, opts: { codeSent?: boolean } = {}) => {
     const options = await loadCheckoutOptions(db, coach, ctx.booking, { ...opts, children });
-    const focus = validatedCheckoutFocus(req.query as Record<string, unknown>, options);
+    const focus = checkoutFocus(req.query as Record<string, unknown>, ctx.booking, options);
     res.status(status).send(renderCheckout(coach, ctx.session, checkoutToken, options, error, ctx.pass, focus));
   };
+
+  if (mode === 'dropin' && ctx.booking.checkout_offer_mode) {
+    await showCheckout(422, 'Choose how to pay on this page.');
+    return;
+  }
 
   try {
     // Proving the phone, so its credits can be used: one-time codes with the
@@ -1585,7 +1628,7 @@ publicRouter.post('/c/:handle/checkout/:token', async (req, res) => {
       if (outcome === 'sent') {
         {
           const options = await loadCheckoutOptions(db, coach, ctx.booking, { codeSent: true, children });
-          const focus = validatedCheckoutFocus(req.query as Record<string, unknown>, options);
+          const focus = checkoutFocus(req.query as Record<string, unknown>, ctx.booking, options);
           res.status(200).send(renderCheckout(coach, ctx.session, checkoutToken, options, undefined, ctx.pass, focus));
         }
         return;

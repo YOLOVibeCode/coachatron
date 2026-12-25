@@ -1,11 +1,12 @@
 import type { DbClient } from '../db/client.js';
 import type { CoachRow } from './auth.js';
 import { html, raw, type SafeHtml } from '../lib/html.js';
+import { publicPagePriceLabel } from '../lib/copy.js';
 import {
   formatClockLocal,
-  formatCoachDollars,
   formatDayHeading,
   formatDurationMin,
+  formatPublicPageDollars,
   formatTimeZoneShort,
 } from '../lib/time.js';
 import { placeLine } from './locations.js';
@@ -49,7 +50,7 @@ function packExpiryTail(expiresDays: number | null): string {
 
 function packCompareLine(savingsCents: number | null, dropInCents: number | null, expiryTail: string): SafeHtml {
   if (savingsCents === null || savingsCents <= 0 || dropInCents === null) return raw('');
-  return html`<p class="muted pack-compare">compared with paying ${formatCoachDollars(dropInCents)} each · ${expiryTail}</p>`;
+  return html`<p class="muted pack-compare">compared with paying ${formatPublicPageDollars(dropInCents)} each · ${expiryTail}</p>`;
 }
 
 function packBookAside(paymentsOpen: boolean, href: string): SafeHtml {
@@ -77,7 +78,7 @@ export function renderSessionPackSection(args: RenderSessionPackSectionArgs): Sa
       const perCents = perSessionCents(p.price_cents, p.credits);
       const savings = packSavingsCents(perCents, dropInCents);
       const sessionsWord = `${p.credits} ${p.credits === 1 ? 'session' : 'sessions'}`;
-      const primary = `${sessionsWord} for ${formatCoachDollars(p.price_cents)} · ${formatPerSessionDollars(p.credits, p.price_cents)} each`;
+      const primary = `${sessionsWord} for ${formatPublicPageDollars(p.price_cents)} · ${formatPerSessionDollars(p.credits, p.price_cents)} each`;
       const href = `/c/${handle}/packages/${p.id}/book${bookQuery}`;
       return html`<div class="pack-card">
         <div class="session-card-row">
@@ -85,7 +86,7 @@ export function renderSessionPackSection(args: RenderSessionPackSectionArgs): Sa
             <strong>${p.name}</strong>
             <p class="muted session-price">${primary}</p>
             ${savings !== null && savings > 0
-              ? html`<span class="save">Save ${formatCoachDollars(savings)} per session</span>`
+              ? html`<span class="save">Save ${formatPublicPageDollars(savings)} per session</span>`
               : raw('')}
             ${packCompareLine(savings, dropInCents, packExpiryTail(p.expires_days))}
           </div>
@@ -97,7 +98,7 @@ export function renderSessionPackSection(args: RenderSessionPackSectionArgs): Sa
       const perCents = perSessionCents(pl.price_cents, pl.credits_per_month);
       const savings = packSavingsCents(perCents, dropInCents);
       const sessionsWord = `${pl.credits_per_month} ${pl.credits_per_month === 1 ? 'session' : 'sessions'}`;
-      const primary = `${sessionsWord} for ${formatCoachDollars(pl.price_cents)} · ${formatPerSessionDollars(pl.credits_per_month, pl.price_cents)} each`;
+      const primary = `${sessionsWord} for ${formatPublicPageDollars(pl.price_cents)} · ${formatPerSessionDollars(pl.credits_per_month, pl.price_cents)} each`;
       const href = `/c/${handle}/plans/${pl.id}/book${bookQuery}`;
       return html`<div class="pack-card">
         <div class="session-card-row">
@@ -105,7 +106,7 @@ export function renderSessionPackSection(args: RenderSessionPackSectionArgs): Sa
             <strong>${pl.name}</strong>
             <p class="muted session-price">${primary}</p>
             ${savings !== null && savings > 0
-              ? html`<span class="save">Save ${formatCoachDollars(savings)} per session</span>`
+              ? html`<span class="save">Save ${formatPublicPageDollars(savings)} per session</span>`
               : raw('')}
             ${packCompareLine(savings, dropInCents, 'Credits do not expire')}
           </div>
@@ -125,14 +126,17 @@ export function renderPublicPolicyLines(
 ): SafeHtml {
   const lines: SafeHtml[] = [];
   if (showCancel) {
-    lines.push(html`<p class="muted policy-line">${publicCancelSentence(policy.cancelWindowHours)}</p>`);
+    lines.push(html`<p class="muted good-to-know-line">${publicCancelSentence(policy.cancelWindowHours)}</p>`);
   }
   const children = publicChildrenLine(policy.childrenPerBooking);
   if (children) {
-    lines.push(html`<p class="muted policy-line">${children}</p>`);
+    lines.push(html`<p class="muted good-to-know-line">${children}</p>`);
   }
   if (lines.length === 0) return raw('');
-  return html`${lines}`;
+  return html`<div class="good-to-know">
+    <h3 class="good-to-know-title">Good to know</h3>
+    ${lines}
+  </div>`;
 }
 
 export function coachMessageHead(handle: string, name: string) {
@@ -285,11 +289,6 @@ export interface RenderCoachPublicPageArgs {
   hasPaidSessions: boolean;
 }
 
-function priceDetail(session: PublicSessionRow): string {
-  const price = formatCoachDollars(session.price_cents);
-  return session.capacity > 1 ? `${price} per person` : price;
-}
-
 function sessionBookAside(
   handle: string,
   bookQuery: string,
@@ -362,7 +361,7 @@ export function renderCoachPublicPage(args: RenderCoachPublicPageArgs): SafeHtml
                 const meta = [
                   formatClockLocal(s.starts_at_utc, s.tz),
                   formatDurationMin(s.duration_min),
-                  priceDetail(s),
+                  publicPagePriceLabel(s.price_cents, s.capacity),
                   spotLabel(s.capacity, spotsLeft),
                   place,
                 ]
@@ -395,7 +394,6 @@ export function renderCoachPublicPage(args: RenderCoachPublicPageArgs): SafeHtml
 
   const tzLabel = formatTimeZoneShort(coach.tz);
   const headerExtras = [
-    coach.public_bio ? html`<p>${coach.public_bio}</p>` : raw(''),
     coach.sessions_place ? html`<p class="muted">Sessions: ${coach.sessions_place}</p>` : raw(''),
     html`<p class="muted">Times are in ${tzLabel} (${coach.tz.replace(/_/g, ' ')}).</p>`,
   ];
@@ -406,8 +404,14 @@ export function renderCoachPublicPage(args: RenderCoachPublicPageArgs): SafeHtml
     : raw('');
 
   return html`<div class="public-top">
-      <h1>${coach.name}</h1>
-      <a class="my-bookings" href="/my">My bookings</a>
+      <div class="public-top-main">
+        <h1>${coach.name}</h1>
+        ${coach.public_bio ? html`<p class="public-bio">${coach.public_bio}</p>` : raw('')}
+      </div>
+      <div class="public-top-actions">
+        <a class="action ghost" href="/c/${handle}/message">Message ${coach.name}</a>
+        <a class="my-bookings" href="/my">My bookings</a>
+      </div>
     </div>
     ${headerExtras}
     ${!paymentsOpen && hasPaidSessions
@@ -427,5 +431,5 @@ export function renderCoachPublicPage(args: RenderCoachPublicPageArgs): SafeHtml
     ${weekNav}
     ${showPacks ? renderSessionPackSection({ handle, bookQuery, paymentsOpen, packages, plans, dropInCents }) : raw('')}
     ${renderPublicPolicyLines(policy, hasPaidSessions)}
-    <p class="muted">Booked before? <a href="/my">See all your sessions</a></p>`;
+    <p class="muted">Booked before? <a class="public-inline-link" href="/my">See all your sessions</a></p>`;
 }

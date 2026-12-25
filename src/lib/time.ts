@@ -102,6 +102,16 @@ export function formatCoachDollars(cents: number): string {
   return `$${(cents / 100).toFixed(2)}`;
 }
 
+/** Parent-facing coach page prices: always show cents and thousands separators. */
+export function formatPublicPageDollars(cents: number): string {
+  return new Intl.NumberFormat('en-US', {
+    style: 'currency',
+    currency: 'USD',
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(cents / 100);
+}
+
 /** Currency with grouped thousands; cents only when there are some. */
 export function formatCoachDollarsGrouped(cents: number): string {
   return new Intl.NumberFormat('en-US', {
