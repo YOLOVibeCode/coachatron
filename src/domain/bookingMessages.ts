@@ -268,14 +268,14 @@ export async function sendRefundNotice(
   if (!d) return { text: 'skipped', email: 'skipped' };
   const names = refund.athleteNames && refund.athleteNames.length > 0 ? namesList(refund.athleteNames) : d.athlete_name;
   const { when } = describe(d);
-  const athlete = plain(names) || 'Your athlete';
+  const whose = plain(names) ? `${plain(names)}'s` : 'your';
   const day = when.split(',')[0];
   const link = manageUrl(d.manage_token);
   const amount = refundAmount(refund.amountCents);
   const text = await textParent(
     db,
     d,
-    textWithLink(`Coachatron: ${d.coach_name} refunded ${amount} for ${athlete}'s ${d.session_name} ${day}.`, link),
+    textWithLink(`Coachatron: ${d.coach_name} refunded ${amount} for ${whose} ${d.session_name} ${day}.`, link),
     'refund-notice',
   );
   const lines = [`${d.coach_name} refunded ${amount} to the card you paid with, for ${names}'s ${d.session_name} on ${when}.`];

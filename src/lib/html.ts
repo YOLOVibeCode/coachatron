@@ -1365,7 +1365,11 @@ ${FAVICON_LINK}${canonicalLink(head)}${counterScriptTag(head.canonicalPath)}
   .pack-card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; margin-bottom: 10px; }
   .pack-card .save { color: var(--teal); font-weight: 600; display: block; margin-top: 6px; }
   .pack-card .pack-compare { margin: 4px 0 0; font-size: 0.85rem; }
-  .public-filters .action { margin-top: 0; flex: 1 1 auto; min-width: 0; font-size: 0.9rem; padding: 10px 8px; }
+  /* One row of filters on a phone; four of them go two by two below 390px
+     rather than one per line (the global .action is full width). */
+  .public-filters { gap: 6px; }
+  .public-filters .action { margin-top: 0; width: auto; flex: 1 1 auto; min-width: 0; white-space: nowrap; font-size: 0.85rem; padding: 8px; }
+  @media (max-width: 389px) { .public-filters--four .action { flex-basis: calc(50% - 3px); } }
   .public-filters .action.ghost { background: transparent; color: var(--teal); border: 1px solid var(--teal); }
   .public-filters .action.ghost.on { background: var(--teal); color: var(--teal-ink); border-color: var(--teal); }
   a.action.pack-book, button.action.pack-book { width: auto; margin-top: 0; flex-shrink: 0; padding: 10px 16px; }

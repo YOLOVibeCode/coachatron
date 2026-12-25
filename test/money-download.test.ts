@@ -140,7 +140,7 @@ test('a name a spreadsheet would run as a formula is written as text, in both fi
 
       const paymentsFile = await fileText(await download(base, cookie, 'payments', daysAroundNow()));
       assert.deepEqual(
-        csvRecords(paymentsFile).map((r) => [r.Athletes, r['Parent phone'], r['Parent email']]),
+        csvRecords(paymentsFile).map((r) => [r.Clients, r['Parent phone'], r['Parent email']]),
         [
           // The apostrophe goes at the start of the field; a name after it is inside the cell's text.
           [`'${formula} and +1 555 010 0199`, '+15551110001', ''],
@@ -151,7 +151,7 @@ test('a name a spreadsheet would run as a formula is written as text, in both fi
       );
       const bookingsFile = await fileText(await download(base, cookie, 'bookings', daysAroundNow()));
       assert.deepEqual(
-        csvRecords(bookingsFile).map((r) => r.Athlete),
+        csvRecords(bookingsFile).map((r) => r.Client),
         [`'${formula}`, "'+1 555 010 0199", "'+1 555 010 0199", "'@SUM(1+1)", "'-2+3"],
       );
       for (const text of [paymentsFile, bookingsFile]) {
@@ -231,7 +231,7 @@ test('each state of a payment reads in plain words, with what was refunded and w
       // The bookings those refunds ended read as refunded in the bookings file.
       const bookings = await downloadRecords(base, cookie, 'bookings', daysAroundNow());
       assert.deepEqual(
-        bookings.filter((b) => b.Status === 'refunded').map((b) => b.Athlete),
+        bookings.filter((b) => b.Status === 'refunded').map((b) => b.Client),
         ['Kid refunded', 'Kid both'],
       );
     });
@@ -283,7 +283,7 @@ test('one payment for several children is one payments row and a bookings row fo
 
       const payments = await downloadRecords(base, cookie, 'payments', daysAroundNow());
       assert.deepEqual(
-        payments.map((r) => [r['Payment reference'], r.Athletes, r['Parent phone'], r['Parent email'], r.Bought, r.Session, r['Session start'], r.Amount, r.Status]),
+        payments.map((r) => [r['Payment reference'], r.Clients, r['Parent phone'], r['Parent email'], r.Bought, r.Session, r['Session start'], r.Amount, r.Status]),
         [
           ['ns_pay_two', 'Mia and Leo', '+15551114444', 'two@example.com', 'drop-in', session, start, '70.00', 'paid'],
           ['ns_pay_pkg_two', 'Ana and Ben', '+15551115555', '', 'package: 10-pack', session, start, '300.00', 'paid'],
@@ -292,7 +292,7 @@ test('one payment for several children is one payments row and a bookings row fo
 
       const bookings = await downloadRecords(base, cookie, 'bookings', daysAroundNow());
       assert.deepEqual(
-        bookings.map((r) => [r.Athlete, r['Parent phone'], r.Status, r['Paid with'], r.Price]),
+        bookings.map((r) => [r.Client, r['Parent phone'], r.Status, r['Paid with'], r.Price]),
         [
           ['Mia', '+15551114444', 'booked', 'card', '35.00'],
           ['Leo', '+15551114444', 'booked', 'card', '35.00'],
@@ -362,7 +362,7 @@ test('a payment that booked no session is still listed: a package whose session 
 
       const payments = await downloadRecords(base, cookie, 'payments', daysAroundNow());
       assert.deepEqual(
-        payments.map((r) => [r['Payment reference'], r.Athletes, r['Parent phone'], r.Bought, r.Session, r['Session start'], r.Amount, r.Status]),
+        payments.map((r) => [r['Payment reference'], r.Clients, r['Parent phone'], r.Bought, r.Session, r['Session start'], r.Amount, r.Status]),
         [
           ['ns_pay_pack', 'Pat', '+15551116001', 'pack: Monthly', await sessionTypeName(db, seed.sessionTypeId), await sessionStart(db, seed.sessionId), '120.00', 'paid'],
           ['ns_pay_pkg_late', 'Cam', '+15551116002', 'package: 10-pack', '', '', '300.00', 'paid'],
@@ -376,7 +376,7 @@ test('a payment that booked no session is still listed: a package whose session 
       // The cancelled session's bookings are in the bookings file as cancelled.
       const bookings = await downloadRecords(base, cookie, 'bookings', daysAroundNow(new Date(Date.now() + 2 * 24 * 60 * 60 * 1000)));
       assert.deepEqual(
-        bookings.filter((b) => ['Cam', 'Dee'].includes(b.Athlete)).map((b) => [b.Athlete, b.Status, b['Paid with']]),
+        bookings.filter((b) => ['Cam', 'Dee'].includes(b.Client)).map((b) => [b.Client, b.Status, b['Paid with']]),
         [
           ['Cam', 'cancelled', 'package credit'],
           ['Dee', 'cancelled', 'card'],
@@ -416,12 +416,12 @@ test("a coach's files hold only that coach's rows, and signed out goes to sign-i
       const range = { ...daysAroundNow(), coach: String(B.coach.id), coach_id: String(B.coach.id), handle: B.coach.handle };
       const paymentsA = await fileText(await download(base, cookieA, 'payments', range));
       const bookingsA = await fileText(await download(base, cookieA, 'bookings', range));
-      assert.deepEqual(csvRecords(paymentsA).map((r) => [r['Payment reference'], r.Athletes, r.Status]), [
+      assert.deepEqual(csvRecords(paymentsA).map((r) => [r['Payment reference'], r.Clients, r.Status]), [
         ['ns_a_paid', 'Ana of A', 'paid'],
         ['ns_a_wrong', 'Art of A', 'paid'],
       ]);
       // Art's payment did not book, so Art is still at checkout, holding the spot.
-      assert.deepEqual(csvRecords(bookingsA).map((r) => [r.Athlete, r.Status]), [
+      assert.deepEqual(csvRecords(bookingsA).map((r) => [r.Client, r.Status]), [
         ['Ana of A', 'booked'],
         ['Art of A', 'holding'],
       ]);
@@ -430,12 +430,12 @@ test("a coach's files hold only that coach's rows, and signed out goes to sign-i
       }
 
       const paymentsB = csvRecords(await fileText(await download(base, cookieB, 'payments', daysAroundNow())));
-      assert.deepEqual(paymentsB.map((r) => [r['Payment reference'], r.Athletes, r.Status]), [
+      assert.deepEqual(paymentsB.map((r) => [r['Payment reference'], r.Clients, r.Status]), [
         ['ns_b_paid', 'Bea of B', 'refunded'],
         ['ns_b_wrong', 'Bob of B', 'disputed'],
       ]);
       const bookingsB = csvRecords(await fileText(await download(base, cookieB, 'bookings', daysAroundNow())));
-      assert.deepEqual(bookingsB.map((r) => [r.Athlete, r.Status]), [
+      assert.deepEqual(bookingsB.map((r) => [r.Client, r.Status]), [
         ['Bea of B', 'refunded'],
         ['Bob of B', 'holding'],
       ]);

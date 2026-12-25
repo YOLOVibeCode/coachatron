@@ -3972,7 +3972,7 @@ async function loadPaymentsState(db: DbClient, coach: CoachRow): Promise<Payment
 
 const RETURN_NOTICES: Record<string, string> = {
   connected: 'Payments are connected.',
-  pending: 'Your payment account is still being reviewed. Athletes can pay you once it is approved.',
+  pending: 'Your payment account is still being reviewed. Clients can pay you once it is approved.',
   failed: 'Payments were not connected. Try again.',
 };
 
@@ -4056,7 +4056,7 @@ function renderPaymentAttention(items: AttentionItem[], refunds: Map<string, Ref
       const refund = item.payment_ref ? refunds.get(item.payment_ref) : undefined;
       const amount = item.amount_cents === null ? 'amount unknown' : formatCoachDollars(item.amount_cents);
       return html`<div class="card payment-attention">
-        <p><strong>${item.athlete_name ?? 'Unknown athlete'}</strong>${item.contact_phone ? html` · <a href="tel:${item.contact_phone}">${item.contact_phone}</a>` : raw('')}
+        <p><strong>${item.athlete_name ?? 'Unknown client'}</strong>${item.contact_phone ? html` · <a href="tel:${item.contact_phone}">${item.contact_phone}</a>` : raw('')}
           · ${amount}</p>
         ${item.session_name && item.starts_at_utc && item.tz
           ? html`<p class="muted">${item.session_name} — ${formatLocal(item.starts_at_utc, item.tz)}</p>`
@@ -4070,7 +4070,7 @@ function renderPaymentAttention(items: AttentionItem[], refunds: Map<string, Ref
     })}
     ${needing.map(
       (r) => html`<div class="card refund-attention">
-        <p><strong>${r.athlete_name ?? 'Unknown athlete'}</strong>${r.contact_phone ? html` · <a href="tel:${r.contact_phone}">${r.contact_phone}</a>` : raw('')}
+        <p><strong>${r.athlete_name ?? 'Unknown client'}</strong>${r.contact_phone ? html` · <a href="tel:${r.contact_phone}">${r.contact_phone}</a>` : raw('')}
           · ${r.amount_cents === null ? 'amount unknown' : formatCoachDollars(r.amount_cents)}</p>
         ${r.session_name && r.starts_at_utc && r.tz ? html`<p class="muted">${r.session_name} — ${formatLocal(r.starts_at_utc, r.tz)}</p>` : raw('')}
         <p>${describeRefund(r)}</p>
@@ -4090,7 +4090,7 @@ function renderDisputes(items: DisputeItem[]) {
     <p class="muted">Stripe handles card disputes between a client's bank and your payment account. Coachatron holds no funds and does not decide them.</p>
     ${items.map(
       (d) => html`<div class="card payment-dispute">
-        <p><strong>${d.athlete_name ?? 'Unknown athlete'}</strong>${d.contact_phone ? html` · <a href="tel:${d.contact_phone}">${d.contact_phone}</a>` : raw('')}
+        <p><strong>${d.athlete_name ?? 'Unknown client'}</strong>${d.contact_phone ? html` · <a href="tel:${d.contact_phone}">${d.contact_phone}</a>` : raw('')}
           · ${d.amount_cents === null ? 'amount unknown' : formatCoachDollars(d.amount_cents)} · ${DISPUTE_STATE[d.state] ?? d.state}</p>
         ${d.session_name && d.starts_at_utc && d.tz ? html`<p class="muted">${d.session_name} — ${formatLocal(d.starts_at_utc, d.tz)}</p>` : raw('')}
         <p>${describeDispute(d)}</p>
@@ -4197,7 +4197,7 @@ function renderRecentPaymentsList(
             : raw('');
         return html`<div class="payment-list-row">
           <div class="payment-list-main">
-            <p class="payment-list-name"><strong>${r.athlete_name ?? 'Unknown athlete'}</strong></p>
+            <p class="payment-list-name"><strong>${r.athlete_name ?? 'Unknown client'}</strong></p>
             ${paymentListMeta(r.session_name, r.starts_at_utc, r.tz, r.amount_cents)}
             ${tellCoach}
           </div>

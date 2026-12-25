@@ -676,7 +676,7 @@ function renderWaitlistForm(
       <p class="muted">${formatLocal(session.starts_at_utc, session.tz)}${atPlace(session)} — Full</p>
       <p>Join the waitlist. When a spot opens, we hold it for you for ${BOOKING_HOLD_MINUTES} minutes and send you a link to book it: by text if you tick the box, otherwise by email.</p>
       <form method="post" action="/c/${coach.handle}/sessions/${session.id}/waitlist">
-        <label for="athlete_name">Athlete name</label>
+        <label for="athlete_name">Name of the person coming</label>
         <input id="athlete_name" name="athlete_name" value="${values.athlete_name ?? ''}" required />
         ${moreChildrenFields(children, values.more, { summary: `More than one child? Up to ${children} at once` })}
         <label for="contact_phone">Your phone</label>
@@ -717,7 +717,7 @@ function renderBookingForm(
         : raw('')}
       <form method="post" action="${postAction}">
         ${values.from ? html`<input type="hidden" name="from" value="${values.from}" />` : raw('')}
-        <label for="athlete_name">Athlete name</label>
+        <label for="athlete_name">Name of the person coming</label>
         <input id="athlete_name" name="athlete_name" value="${values.athlete_name ?? ''}" required />
         ${moreChildrenFields(children, values.more, {
           summary: `Booking for more than one child? Up to ${children} at once`,
@@ -769,7 +769,7 @@ async function processPublicBookPost(
   if (!athleteName || !contactPhone) {
     res
       .status(422)
-      .send(renderBookingForm(coach, session, typed, 'Enter the athlete’s name and a valid phone number.', formOpts));
+      .send(renderBookingForm(coach, session, typed, 'Enter the name of the person coming and a valid phone number.', formOpts));
     return;
   }
   if (moreNames.length + 1 > children) {
@@ -1106,7 +1106,7 @@ publicRouter.post('/c/:handle/sessions/:sessionId/waitlist', async (req, res) =>
     return;
   }
   if (!athleteName || !contactPhone) {
-    res.status(422).send(renderWaitlistForm(coach, session, typed, 'Enter the athlete’s name and a valid phone number.', children));
+    res.status(422).send(renderWaitlistForm(coach, session, typed, 'Enter the name of the person coming and a valid phone number.', children));
     return;
   }
   if (!(await takeRequest(db, WAITLIST_LIMITS, clientKey(req)))) {
@@ -2125,7 +2125,7 @@ publicRouter.get('/booking/:token', async (req, res) => {
         ${moved ? html`<p class="good">Moved. This is ${booking.athlete_name}'s session now.</p>` : raw('')}
 
         <p class="card">
-          <strong>Athlete:</strong> ${booking.athlete_name}<br />
+          <strong>Who is coming:</strong> ${booking.athlete_name}<br />
           <strong>Status:</strong>
           ${booking.status === 'booked'
             ? html`<span class="good">Confirmed</span>`

@@ -2,7 +2,7 @@ import { html, raw, type SafeHtml } from './html.js';
 
 /** Same text as eval `landing-placeholder` and the week textarea placeholder. */
 export const LANDING_WEEK_EXAMPLE =
-  'Tuesdays and Thursdays at 6pm, an hour, 8 athletes, $35. Privates Saturday at 9am, 45 minutes, $70. 10-pack for $300.';
+  'Tuesdays and Thursdays at 6pm, an hour, 8 people, $35. Privates Saturday at 9am, 45 minutes, $70. 10-pack for $300.';
 
 export interface LandingPreviewSlot {
   id: string;

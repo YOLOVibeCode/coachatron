@@ -617,7 +617,7 @@ test('north star: a coach texts their week in, and a parent books and pays', asy
           assert.equal(manage.status, 200, 'the manage page opens from its link');
           const manageText = visible(await manage.text());
           assert.match(manageText, /Group Sat, \w{3} \d{1,2}, 9:00 AM/);
-          assert.match(manageText, /Athlete: Sam Lee Status: Confirmed/);
+          assert.match(manageText, /Who is coming: Sam Lee Status: Confirmed/);
           assert.match(manageText, /Cancel this booking/);
           assert.match(manageText, new RegExp(`Back to ${handle}'s page`));
         });

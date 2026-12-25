@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { freshDb } from './helpers/db.js';
 import { withServer } from './helpers/server.js';
 import { withRelay } from './helpers/relay.js';
-import { seedCoachWithSession, seedPackage, seedPlan } from './helpers/fixtures.js';
+import { seedBookedSession, seedCoachWithSession, seedPackage, seedPlan } from './helpers/fixtures.js';
 import { createCoachSession, updateCoachPublicPage } from '../src/domain/auth.js';
 import { weekBoundsUtc } from '../src/domain/publicCoachPage.js';
 import { zonedTimeToUtc } from '../src/domain/scheduling.js';
@@ -152,6 +152,9 @@ test('public filters highlight the active type and session_packs hides sessions'
     const all = await (await fetch(`${base}${path}`)).text();
     assert.match(all, /aria-current="true">All</);
     assert.match(all, /Session packs/);
+    // Four filters sit two by two on a narrow phone, never one per line.
+    assert.match(all, /<nav class="btn-row public-filters public-filters--four" aria-label="Session type">/);
+    assert.match(all, /\.public-filters \.action \{[^}]*width: auto;[^}]*white-space: nowrap;/);
     assert.match(all, /<h2 class="day-heading">/);
     assert.doesNotMatch(all, /GMT\+/);
 
@@ -164,6 +167,28 @@ test('public filters highlight the active type and session_packs hides sessions'
     const coachNoPack = await seedCoachWithSession(db, { paymentsReady: true });
     const noPackHtml = await (await fetch(`${base}/c/${coachNoPack.coach.handle}`)).text();
     assert.doesNotMatch(noPackHtml, />Session packs<\/a>/);
+    assert.match(noPackHtml, /<nav class="btn-row public-filters" aria-label="Session type">/);
+  });
+});
+
+test('the booking and waitlist forms ask for the person coming, not an athlete', async () => {
+  const db = await freshDb();
+  const seed = await seedCoachWithSession(db, { paymentsReady: true, priceCents: 3500, capacity: 1 });
+  await withServer(async (base) => {
+    const path = `${base}/c/${seed.coach.handle}/sessions/${seed.sessionId}/book`;
+    const form = await (await fetch(path)).text();
+    assert.match(form, /<label for="athlete_name">Name of the person coming<\/label>/);
+    assert.doesNotMatch(form, /athlete(?!_name)/i);
+
+    const missing = await fetch(path, { method: 'POST', body: new URLSearchParams({ athlete_name: '', contact_phone: '' }) });
+    assert.equal(missing.status, 422);
+    assert.match(await missing.text(), /Enter the name of the person coming and a valid phone number\./);
+
+    await seedBookedSession(db, seed.sessionId, 'Sam Lee', '+15550000001');
+    const waitlist = await (await fetch(path)).text();
+    assert.match(waitlist, /Join the waitlist/);
+    assert.match(waitlist, /<label for="athlete_name">Name of the person coming<\/label>/);
+    assert.doesNotMatch(waitlist, /athlete(?!_name)/i);
   });
 });
 
