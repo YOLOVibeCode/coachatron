@@ -62,12 +62,12 @@ test('checkout states the choice the booking was made under, and keeps stating i
       assert.ok(second.key);
       assert.equal(await madeUnder(db, await bookingByKey(db, second.key)), 'credit');
       const credit = await checkoutPage(base, seed.coach.handle, second.key);
-      assert.ok(credit.includes(`<p class="muted cancel-terms">Cancel by ${by} for a session credit.</p>`));
+      assert.ok(credit.includes(`<p class="muted cancel-terms">Cancel until ${by} and you get a session credit.</p>`));
       assert.doesNotMatch(credit, /refund to your card/);
 
       // And back: the next booking is promised a refund again.
       await coachChooses(db, seed.coach.id, 'refund');
-      assert.ok((await checkoutPage(base, seed.coach.handle, second.key)).includes(`Cancel by ${by} for a session credit.`));
+      assert.ok((await checkoutPage(base, seed.coach.handle, second.key)).includes(`Cancel until ${by} and you get a session credit.`));
     });
   });
 });

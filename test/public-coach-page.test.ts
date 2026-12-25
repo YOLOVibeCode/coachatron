@@ -31,6 +31,7 @@ test('GET /c/:handle shows packs, policy, My bookings, and hides coach contact d
     const html = await (await fetch(`${base}/c/${seed.coach.handle}`)).text();
     assert.match(html, /<h2>Session packs<\/h2>/);
     assert.match(html, /Pay once, book them one at a time/);
+    assert.match(html, /href="\/c\/[^/]+\/packages\/\d+\/book">Book<\/a>/);
     assert.match(html, /Save \$1\.50 per session/);
     assert.match(html, /compared with paying \$10\.00 each/);
     assert.match(html, new RegExp(`href="/c/${seed.coach.handle}/packages/`));
