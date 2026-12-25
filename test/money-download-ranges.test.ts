@@ -159,9 +159,9 @@ test('a payment and a booking fall in a range by the coach\'s own midnight: at t
     const expectIn = async (from: string, to: string, labels: string[]) => {
       const query = { range: 'custom', from, to };
       const payments = await downloadRecords(base, cookie, 'payments', query);
-      assert.deepEqual(payments.map((r) => [r.Athletes, r['Paid at']]), labels.map((l) => [l, local.get(l)]), `payments ${from} to ${to}`);
+      assert.deepEqual(payments.map((r) => [r.Clients, r['Paid at']]), labels.map((l) => [l, local.get(l)]), `payments ${from} to ${to}`);
       const bookings = await downloadRecords(base, cookie, 'bookings', query);
-      assert.deepEqual(bookings.map((r) => [r.Athlete, r['Session start']]), labels.map((l) => [l, local.get(l)]), `bookings ${from} to ${to}`);
+      assert.deepEqual(bookings.map((r) => [r.Client, r['Session start']]), labels.map((l) => [l, local.get(l)]), `bookings ${from} to ${to}`);
     };
     // The year ends at Chicago's midnight, six hours after UTC's.
     await expectIn('2025-01-01', '2025-12-31', ['last-second-of-2025']);
@@ -182,9 +182,9 @@ test('a payment and a booking fall in a range by the coach\'s own midnight: at t
     // The same range for a coach in Tokyo is Tokyo's days.
     const tokyoCookie = await coachCookie(db, tokyo.coach.id);
     const tokyo2025 = await downloadRecords(base, tokyoCookie, 'payments', { range: 'custom', from: '2025-01-01', to: '2025-12-31' });
-    assert.deepEqual(tokyo2025.map((r) => [r.Athletes, r['Paid at']]), [['tokyo-2025', '2025-12-31T23:59:59+09:00']]);
+    assert.deepEqual(tokyo2025.map((r) => [r.Clients, r['Paid at']]), [['tokyo-2025', '2025-12-31T23:59:59+09:00']]);
     const tokyo2026 = await downloadRecords(base, tokyoCookie, 'bookings', { range: 'custom', from: '2026-01-01', to: '2026-12-31' });
-    assert.deepEqual(tokyo2026.map((r) => [r.Athlete, r['Session start']]), [['tokyo-2026', '2026-01-01T00:00:00+09:00']]);
+    assert.deepEqual(tokyo2026.map((r) => [r.Client, r['Session start']]), [['tokyo-2026', '2026-01-01T00:00:00+09:00']]);
   });
 });
 
@@ -205,7 +205,7 @@ test('a payment with no time kept is listed at the time its booking was made, or
     const cookie = await coachCookie(db, seed.coach.id);
     const june = await downloadRecords(base, cookie, 'payments', { range: 'custom', from: '2026-06-01', to: '2026-06-30' });
     assert.deepEqual(
-      june.map((r) => [r['Payment reference'], r['Paid at'], r.Athletes, r.Bought]),
+      june.map((r) => [r['Payment reference'], r['Paid at'], r.Clients, r.Bought]),
       [
         ['ns_early', '2026-06-01T10:00:00-05:00', 'Early', 'drop-in'],
         ['ns_early_kept', '2026-06-02T10:00:00-05:00', 'Kept', 'not booked'],
@@ -297,7 +297,7 @@ test('each state of a booking reads in plain words, with what paid for it, where
       const session = await sessionTypeName(db, seed.sessionTypeId);
       const rows = await downloadRecords(base, cookie, 'bookings', daysAroundNow());
       assert.deepEqual(
-        rows.map((r) => [r.Athlete, r.Status, r['Paid with'], r.Price]),
+        rows.map((r) => [r.Client, r.Status, r['Paid with'], r.Price]),
         [
           ['Ava', 'booked', 'card', '35.00'],
           ['Bo', 'attended', 'card', '35.00'],
@@ -320,7 +320,7 @@ test('each state of a booking reads in plain words, with what paid for it, where
         assert.match(r['Session start'], /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}-0[56]:00$/);
       }
       assert.deepEqual(
-        rows.filter((r) => ['Ava', 'Max', 'Ivy'].includes(r.Athlete)).map((r) => [r['Parent phone'], r['Parent email']]),
+        rows.filter((r) => ['Ava', 'Max', 'Ivy'].includes(r.Client)).map((r) => [r['Parent phone'], r['Parent email']]),
         [
           ['+15551130001', 'ava@example.com'],
           ['+15551130098', ''],

@@ -420,7 +420,7 @@ export function renderCoachPublicPage(args: RenderCoachPublicPageArgs): SafeHtml
           <p class="muted"><a href="/c/${handle}/message">Message ${coach.name}</a></p>
         </div>`
       : raw('')}
-    <nav class="btn-row public-filters" aria-label="Session type">
+    <nav class="btn-row public-filters${hasPacks ? raw(' public-filters--four') : raw('')}" aria-label="Session type">
       ${filterLinks('all', 'All')}
       ${filterLinks('one_on_one', 'One-on-one')}
       ${filterLinks('group', 'Group')}
