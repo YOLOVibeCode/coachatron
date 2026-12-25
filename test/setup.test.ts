@@ -73,7 +73,7 @@ test('a missing price or headcount becomes a question, never a guess', () => {
     weekly: [{ type_key: 'keeper', weekday: 2, time_local: '18:00', location: null }],
   });
   const { plan, questions } = validateSetupPlan(raw, []);
-  assert.deepEqual(questions, ['What do you charge for Keeper Group?', 'How many athletes fit in Keeper Group?']);
+  assert.deepEqual(questions, ['What do you charge for Keeper Group?', 'How many clients fit in Keeper Group?']);
   assert.equal(plan.session_types[0].price_cents, null);
   assert.equal(plan.session_types[0].duration_min, 60);
 });

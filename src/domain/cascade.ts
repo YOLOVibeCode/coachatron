@@ -4,6 +4,7 @@ import { OPT_OUT_LINE, fitsOneSegment, segmentRoom, sendEmailMessage, sendText, 
 import { APP_BASE_URL } from '../config.js';
 import { expireLivePendingForCoach } from './assistantPending.js';
 import { formatConfirmWhen } from '../lib/time.js';
+import { clientsWord } from '../lib/copy.js';
 import { coachatronEmail } from '../lib/emailTemplate.js';
 import { hasActiveConsent } from './sms-consent.js';
 import { plain, textWithLink } from './bookingMessages.js';
@@ -581,10 +582,6 @@ function formatPay(cents: number): string {
   return cents % 100 === 0 ? `$${cents / 100}` : `$${(cents / 100).toFixed(2)}`;
 }
 
-function athletes(n: number): string {
-  return `${n} ${n === 1 ? 'athlete' : 'athletes'}`;
-}
-
 /** SPEC.md §7.3 step 3: which job, when, where, how many, and what it
  * pays, then the reply that claims it. */
 function offerText(info: SessionOverflowInfo, kind: OverflowKind, booked: number): string {
@@ -592,8 +589,8 @@ function offerText(info: SessionOverflowInfo, kind: OverflowKind, booked: number
   const place = info.locationText ? `, ${info.locationText}` : '';
   const what =
     kind === 'second_group'
-      ? `Coach a second ${info.name} group ${compactWhen(info)}${place}, up to ${athletes(info.capacity)}${pay}`
-      : `Backup coach for ${info.name} ${compactWhen(info)}${place}, ${athletes(booked)}${pay}`;
+      ? `Coach a second ${info.name} group ${compactWhen(info)}${place}, up to ${clientsWord(info.capacity)}${pay}`
+      : `Backup coach for ${info.name} ${compactWhen(info)}${place}, ${clientsWord(booked)}${pay}`;
   return keepTail(`Coachatron: ${what}`, '. Reply Y to claim (20 min).');
 }
 
@@ -609,12 +606,12 @@ export async function describeOffer(
   if (offer.kind === 'second_group') {
     return {
       heading: 'Coach a second group',
-      summary: `${info.label}${place}: a second group of up to ${athletes(info.capacity)}, at the same time.${pay}`,
+      summary: `${info.label}${place}: a second group of up to ${clientsWord(info.capacity)}, at the same time.${pay}`,
     };
   }
   return {
     heading: 'Backup coach needed',
-    summary: `${info.label}${place}, ${athletes(await countBooked(db, info.sessionId))}.${pay}`,
+    summary: `${info.label}${place}, ${clientsWord(await countBooked(db, info.sessionId))}.${pay}`,
   };
 }
 
@@ -820,7 +817,7 @@ export function claimedText(info: SessionOverflowInfo, kind: OverflowKind, booke
   const pay = info.backupPayCents ? `, pays ${formatPay(info.backupPayCents)}` : '';
   const head = `Coachatron: it's yours. ${kind === 'second_group' ? 'Coach a second ' : 'Backup coach for '}`;
   const after = kind === 'second_group' ? ` group ${when}` : ` ${when}`;
-  const end = `, ${kind === 'second_group' ? `up to ${athletes(info.capacity)}` : athletes(booked)}${pay}.`;
+  const end = `, ${kind === 'second_group' ? `up to ${clientsWord(info.capacity)}` : clientsWord(booked)}${pay}.`;
   const text = (name: string, place: string) => `${head}${name}${after}${place ? `, ${place}` : ''}${end}`;
   const name = plain(info.name);
   const place = plain(info.locationText ?? '');

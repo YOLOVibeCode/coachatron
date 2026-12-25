@@ -223,7 +223,7 @@ export function validateSetupPlan(
 
   for (const type of types) {
     if (type.price_cents === null) questions.push(`What do you charge for ${type.name}?`);
-    if (type.capacity === null) questions.push(`How many athletes fit in ${type.name}?`);
+    if (type.capacity === null) questions.push(`How many clients fit in ${type.name}?`);
   }
   if (types.length === 0) {
     questions.push('What do you coach? Say the name, how long, how many clients, and the price.');
