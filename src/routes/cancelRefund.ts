@@ -90,7 +90,11 @@ export async function checkoutCancelLine(
     return `It's less than ${hoursWord(promise.cancel_window_hours)} before this session, so cancelling uses the payment or session credit, the same as not showing up.`;
   }
   const until = untilWords(start.toISOString(), promise.tz, promise.cancel_window_hours);
-  if (promise.gives !== 'refund' || !opts.canPay) return `Cancel ${until} for a session credit.`;
+  if (promise.gives !== 'refund' || !opts.canPay) {
+    if (promise.cancel_window_hours === 0) return 'Cancel before it starts and you get a session credit.';
+    const cutoff = formatLocal(cancelCutoff(start, promise.cancel_window_hours).toISOString(), promise.tz);
+    return `Cancel until ${cutoff} and you get a session credit.`;
+  }
   const together =
     opts.children > 1
       ? ' Children paid for together are refunded together, once each of their bookings is cancelled; until then a cancelled booking gets a session credit.'

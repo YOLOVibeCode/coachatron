@@ -46,7 +46,11 @@ export interface BookingRow {
   phone_verified_at: string | null;
   status: string;
   pass_id: string | null;
+  checkout_offer_mode: 'package' | 'plan' | null;
+  checkout_offer_item_id: number | null;
 }
+
+export type CheckoutOffer = { mode: 'package' | 'plan'; itemId: number };
 
 export async function getPackagesForCoach(db: DbClient, coachId: number): Promise<PackageRow[]> {
   const result = await db.query<PackageRow>(
@@ -443,6 +447,8 @@ export async function createPendingBooking(
     phoneVerified?: boolean;
     /** More children in the same booking pass (SPEC.md §9.5). */
     moreAthleteNames?: string[];
+    /** Buying a pack/plan from Session packs Book; checkout shows that payment only. */
+    checkoutOffer?: CheckoutOffer;
   },
 ): Promise<PendingBooking | null> {
   const names = [args.athleteName, ...(args.moreAthleteNames ?? [])];
@@ -471,9 +477,12 @@ export async function createPendingBooking(
       const manageToken = newBookingToken();
       const result = await tx.query<{ id: number }>(
         `insert into booking (session_id, athlete_name, contact_phone, contact_email, manage_token, checkout_token,
-                              hold_expires_at, phone_verified_at, status, pass_id, cancel_gives)
+                              hold_expires_at, phone_verified_at, status, pass_id, cancel_gives,
+                              checkout_offer_mode, checkout_offer_item_id)
          values ($1, $2, $3, $4, $5, $6, now() + make_interval(mins => $7::int), case when $8::boolean then now() end, 'pending', $9,
-                 ${cancelGivesSql('$1')})
+                 ${cancelGivesSql('$1')},
+                 case when $10::int = 0 then $11::text else null end,
+                 case when $10::int = 0 then $12::int else null end)
          returning id`,
         [
           args.sessionId,
@@ -485,6 +494,9 @@ export async function createPendingBooking(
           BOOKING_HOLD_MINUTES,
           args.phoneVerified === true,
           passId,
+          i,
+          i === 0 && args.checkoutOffer ? args.checkoutOffer.mode : null,
+          i === 0 && args.checkoutOffer ? args.checkoutOffer.itemId : null,
         ],
       );
       bookings.push({ id: result.rows[0].id, manageToken });
@@ -494,7 +506,7 @@ export async function createPendingBooking(
 }
 
 const BOOKING_COLUMNS = `id, session_id, athlete_name, contact_phone, contact_email, payment_source, credit_id, charge_id, gross_cents,
-  manage_token, checkout_token, hold_expires_at, phone_verified_at, status, pass_id`;
+  manage_token, checkout_token, hold_expires_at, phone_verified_at, status, pass_id, checkout_offer_mode, checkout_offer_item_id`;
 
 export async function getBooking(db: DbClient, bookingId: number): Promise<BookingRow | null> {
   const result = await db.query<BookingRow>(`select ${BOOKING_COLUMNS} from booking where id = $1`, [bookingId]);
