@@ -273,7 +273,7 @@ test('north star: a coach texts their week in, and a parent books and pays', asy
           assert.match(preview, /Edit schedule/);
           assert.match(preview, /Private 60 min · 1 client · \$60 Tue & Thu 6:00pm/, 'privates: Tuesday and Thursday at 6pm, $60');
           assert.match(preview, /Group 60 min · how many\? · \$25 Sat 9:00am/, 'the group: Saturday at 9am, $25');
-          assert.match(preview, /How many athletes fit in Group\?/, 'the group size was not said, so the preview asks');
+          assert.match(preview, /How many clients fit in Group\?/, 'the group size was not said, so the preview asks');
           assert.doesNotMatch(preview, /Publish/, 'no Publish while a question is open');
           assert.equal(await count('session'), 0, 'a preview writes nothing to the schedule');
 
@@ -286,10 +286,10 @@ test('north star: a coach texts their week in, and a parent books and pays', asy
           const followUpPrompt = followUp.messages[0].content;
           assert.match(followUpPrompt, /Current setup: \{/, 'the answer is read against the open draft');
           assert.match(followUpPrompt, /"price_cents":6000/, 'the draft it carries is the week read in step 2');
-          assert.match(followUpPrompt, /How many athletes fit in Group\?/, 'with the question being answered');
+          assert.match(followUpPrompt, /How many clients fit in Group\?/, 'with the question being answered');
           const ready = visible(await (await get('/app/schedule?setup=1', coachCookie)).text());
           assert.match(ready, /Group 60 min · 8 clients · \$25 Sat 9:00am/);
-          assert.doesNotMatch(ready, /How many athletes/);
+          assert.doesNotMatch(ready, /How many clients/);
           assert.match(ready, /Publish/, 'with nothing left to ask, the preview offers Publish');
         });
 

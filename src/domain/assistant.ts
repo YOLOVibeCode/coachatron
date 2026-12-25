@@ -17,6 +17,7 @@ import {
   type IntentName,
 } from '../llm/schema.js';
 import { clipSms, formatConfirmWhen, isValidInstant } from '../lib/time.js';
+import { clientsWord } from '../lib/copy.js';
 import { cancelScheduledSession, cancelSummary, previewSessionCancel } from './cancelSession.js';
 import { fitsOneSegment, sendText } from './outbound.js';
 import { soldSql } from './pricing.js';
@@ -483,7 +484,7 @@ function confirmQuestion(question: string, note: string | null = null): string {
 }
 
 /** Shorten the front of a question and keep the part from "?" on, so the
- * consequence ("2 athletes…") survives a long link. */
+ * consequence ("2 clients…") survives a long link. */
 function clipKeepingAsk(question: string, max: number): string {
   if (question.length <= max) return question;
   const q = question.indexOf('?');
@@ -559,7 +560,7 @@ async function renderConfirm(
     const session = sessionById(sessions, classified.session_id);
     if (!session) return null;
     const body = athleteBroadcastBody(session, classified);
-    return confirmQuestion(`Text ${session.booked} athletes: "${body}"`);
+    return confirmQuestion(`Text ${clientsWord(session.booked)}: "${body}"`);
   }
   if (classified.intent === 'roster.offer') {
     const session = sessionById(sessions, classified.session_id);
@@ -796,7 +797,7 @@ async function executeBroadcast(
       console.error(`assistant: broadcast to an athlete failed:`, err instanceof Error ? err.message : err);
     }
   }
-  return clipSms(`Sent to ${sent} of ${athletes.rows.length} athletes.`);
+  return clipSms(`Sent to ${sent} of ${clientsWord(athletes.rows.length)}.`);
 }
 
 async function classifyUtterance(
