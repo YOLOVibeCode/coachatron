@@ -94,7 +94,9 @@ import { schedulePriceLabel, spotsBookedLabel } from '../lib/copy.js';
 import {
   DEFAULT_TZ,
   formatClockLocal,
+  formatCalendarDay,
   formatCoachDollars,
+  formatCoachDollarsGrouped,
   formatDayHeading,
   formatLocal,
   formatTimeRange,
@@ -1255,23 +1257,44 @@ function formatTypeMeta(duration: number, capacity: number, priceCents: number):
   return `${formatTypeLengthLine(duration, capacity)} · ${formatTypePriceLine(priceCents, capacity)}`;
 }
 
-function renderTypeWeeklyChips(slots: Array<{ weekday: number; time_local: string }>): SafeHtml {
-  if (slots.length === 0) {
-    return html`<p class="muted">No weekly times yet</p>`;
-  }
+function typeWeeklySlotGroups(slots: Array<{ weekday: number; time_local: string }>): Array<{ line: string }> {
   const groups = new Map<string, number[]>();
   for (const slot of slots) {
     const days = groups.get(slot.time_local) ?? [];
     days.push(slot.weekday);
     groups.set(slot.time_local, days);
   }
-  const chips = [...groups.entries()]
+  return [...groups.entries()]
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([time, days]) => {
       const dayStr = [...new Set(days)].sort((x, y) => x - y).map((d) => WEEKDAY_LABELS[d]).join(', ');
-      return html`<li class="weekly-chip weekly-chip-readonly"><span>${dayStr} · ${formatClock(time)}</span></li>`;
+      return { line: `${dayStr} · ${formatClock(time)}` };
     });
+}
+
+function renderTypeWeeklyChips(slots: Array<{ weekday: number; time_local: string }>): SafeHtml {
+  if (slots.length === 0) {
+    return html`<p class="muted">No weekly times yet</p>`;
+  }
+  const chips = typeWeeklySlotGroups(slots).map(
+    ({ line }) => html`<li class="weekly-chip weekly-chip-readonly"><span>${line}</span></li>`,
+  );
   return html`<ul class="weekly-chips" aria-label="Weekly times">${chips}</ul>`;
+}
+
+function renderTypeWeeklyPanel(typeId: number, slots: Array<{ weekday: number; time_local: string }>): SafeHtml {
+  const lines = typeWeeklySlotGroups(slots);
+  const body =
+    lines.length === 0
+      ? html`<p class="muted type-weekly-panel-empty">No weekly times yet</p>`
+      : html`<p class="type-weekly-panel-lines">${lines.map(({ line }) => html`<strong>${line}</strong>`)}</p>`;
+  return html`<div class="type-weekly-panel">
+    <div class="type-weekly-panel-main">
+      <p class="muted type-weekly-panel-label">Weekly times</p>
+      ${body}
+    </div>
+    <a class="action ghost type-weekly-panel-link" href="/app/session-types/${typeId}/generate-week">Set weekly times</a>
+  </div>`;
 }
 
 function readSessionTypeBody(
@@ -1434,12 +1457,14 @@ function renderSessionTypeForm(
   opts: {
     idPrefix: string;
     mode: 'create' | 'edit';
+    typeId?: number;
+    weeklySlots?: Array<{ weekday: number; time_local: string }>;
     values?: SessionTypeFormValues & { priceCents?: number; backupPayCents?: number | null };
     errors?: SessionTypeFieldErrors;
     cancelHref: string;
   },
 ) {
-  const { idPrefix, mode, values, errors, cancelHref } = opts;
+  const { idPrefix, mode, typeId, weeklySlots, values, errors, cancelHref } = opts;
   const priceDollars =
     values?.priceDollars ??
     (values?.priceCents != null ? values.priceCents / 100 : undefined);
@@ -1451,20 +1476,72 @@ function renderSessionTypeForm(
     mode === 'create'
       ? raw(' onsubmit="const b=this.querySelector(\'button[type=submit]\');if(b){b.disabled=true;b.textContent=\'Saving…\';}"')
       : raw('');
-  return html`<form method="post" action="${action}"${formExtras}>
+
+  const nameFields = html`
     <label for="${idPrefix}name">Session name</label>
     <input id="${idPrefix}name" name="name" required placeholder="e.g. Group training" value="${values?.name ?? ''}" />
-    ${fieldError(errors, 'name')}
-    <label for="${idPrefix}duration_min">Duration (minutes)</label>
-    <input id="${idPrefix}duration_min" name="duration_min" type="number" inputmode="numeric" min="${LIMITS.durationMin.min}" max="${LIMITS.durationMin.max}" value="${durationDefault ?? ''}" />
-    ${fieldError(errors, 'duration_min')}
-    <label for="${idPrefix}capacity">Spots</label>
-    <input id="${idPrefix}capacity" name="capacity" type="number" inputmode="numeric" min="${LIMITS.capacity.min}" max="${LIMITS.capacity.max}" required placeholder="e.g. 5" value="${values?.capacity ?? ''}" />
-    <p class="muted">1 means one-on-one.</p>
-    ${fieldError(errors, 'capacity')}
-    <label for="${idPrefix}price_dollars">Price per person (dollars)</label>
-    <input id="${idPrefix}price_dollars" name="price_dollars" type="number" inputmode="decimal" min="${(LIMITS.priceCents.min / 100).toFixed(2)}" max="${LIMITS.priceCents.max / 100}" step="0.01" required value="${priceDollars ?? ''}" />
-    ${fieldError(errors, 'price_dollars')}
+    ${fieldError(errors, 'name')}`;
+
+  const durationField = html`
+    <div class="type-form-field">
+      <label for="${idPrefix}duration_min">Duration (minutes)</label>
+      <input id="${idPrefix}duration_min" name="duration_min" type="number" inputmode="numeric" min="${LIMITS.durationMin.min}" max="${LIMITS.durationMin.max}" value="${durationDefault ?? ''}" />
+      ${fieldError(errors, 'duration_min')}
+    </div>`;
+
+  const capacityField = html`
+    <div class="type-form-field">
+      <label for="${idPrefix}capacity">Spots</label>
+      <input id="${idPrefix}capacity" name="capacity" type="number" inputmode="numeric" min="${LIMITS.capacity.min}" max="${LIMITS.capacity.max}" required placeholder="e.g. 5" value="${values?.capacity ?? ''}" />
+      <p class="muted type-spots-hint">1 means one-on-one.</p>
+      ${fieldError(errors, 'capacity')}
+    </div>`;
+
+  const priceField = html`
+    <div class="type-form-field">
+      <label for="${idPrefix}price_dollars">Price per person (dollars)</label>
+      <input id="${idPrefix}price_dollars" name="price_dollars" type="number" inputmode="decimal" min="${(LIMITS.priceCents.min / 100).toFixed(2)}" max="${LIMITS.priceCents.max / 100}" step="0.01" required value="${priceDollars ?? ''}" />
+      ${fieldError(errors, 'price_dollars')}
+    </div>`;
+
+  const coreFields =
+    mode === 'edit'
+      ? html`${nameFields}
+          <div class="type-form-row">
+            ${durationField}
+            ${capacityField}
+            ${priceField}
+          </div>`
+      : html`${nameFields}
+          <label for="${idPrefix}duration_min">Duration (minutes)</label>
+          <input id="${idPrefix}duration_min" name="duration_min" type="number" inputmode="numeric" min="${LIMITS.durationMin.min}" max="${LIMITS.durationMin.max}" value="${durationDefault ?? ''}" />
+          ${fieldError(errors, 'duration_min')}
+          <label for="${idPrefix}capacity">Spots</label>
+          <input id="${idPrefix}capacity" name="capacity" type="number" inputmode="numeric" min="${LIMITS.capacity.min}" max="${LIMITS.capacity.max}" required placeholder="e.g. 5" value="${values?.capacity ?? ''}" />
+          <p class="muted">1 means one-on-one.</p>
+          ${fieldError(errors, 'capacity')}
+          <label for="${idPrefix}price_dollars">Price per person (dollars)</label>
+          <input id="${idPrefix}price_dollars" name="price_dollars" type="number" inputmode="decimal" min="${(LIMITS.priceCents.min / 100).toFixed(2)}" max="${LIMITS.priceCents.max / 100}" step="0.01" required value="${priceDollars ?? ''}" />
+          ${fieldError(errors, 'price_dollars')}`;
+
+  const weeklyPanel =
+    mode === 'edit' && typeId != null ? renderTypeWeeklyPanel(typeId, weeklySlots ?? []) : raw('');
+
+  const formActions =
+    mode === 'edit' && typeId != null
+      ? html`<div class="btn-row type-form-footer">
+          <button type="submit">${submitLabel}</button>
+          <a class="action ghost" href="${cancelHref}">Cancel</a>
+          <a class="text-link text-link--hover" href="/app/session-types/${typeId}/edit#locations">Saved locations</a>
+        </div>`
+      : html`<div class="btn-row">
+          <button type="submit">${submitLabel}</button>
+          <a class="action ghost" href="${cancelHref}">Cancel</a>
+        </div>`;
+
+  return html`<form method="post" action="${action}"${formExtras}>
+    ${coreFields}
+    ${weeklyPanel}
     <details class="type-optional">
       <summary>Backup coach pay (optional)</summary>
       <p class="muted">If a session fills and you open a second group, this is what you pay a roster backup coach to run it.</p>
@@ -1472,11 +1549,8 @@ function renderSessionTypeForm(
       <input id="${idPrefix}backup_pay_dollars" name="backup_pay_dollars" type="number" inputmode="decimal" min="0" max="${LIMITS.backupPayCents.max / 100}" step="0.01" value="${backupPayDollars ?? ''}" />
       ${fieldError(errors, 'backup_pay_dollars')}
     </details>
-  ${errors?._form ? html`<p class="error">${errors._form}</p>` : raw('')}
-    <div class="btn-row">
-      <button type="submit">${submitLabel}</button>
-      <a class="action ghost" href="${cancelHref}">Cancel</a>
-    </div>
+    ${errors?._form ? html`<p class="error">${errors._form}</p>` : raw('')}
+    ${formActions}
   </form>`;
 }
 
@@ -1517,28 +1591,33 @@ async function renderSessionTypesPage(
             backupPayCents: t.backup_pay_cents,
           };
     const editErrors = editing && state.edit ? state.edit.errors : undefined;
+    const displayName = editing && state.edit?.values.name ? String(state.edit.values.name) : t.name;
     return html`<div class="card">
-      <strong>${t.name}</strong>
-      <div class="meta"><span>${formatTypeLengthLine(t.duration_min, t.capacity)}</span></div>
-      <div class="meta"><span>${formatTypePriceLine(t.price_cents, t.capacity)}</span></div>
-      ${renderTypeWeeklyChips(slots)}
-      ${t.backup_pay_cents ? html`<div class="meta"><span>Backup coach pays ${formatCoachDollars(t.backup_pay_cents)}</span></div>` : raw('')}
+      <div class="type-summary">
+        <strong>${t.name}</strong>
+        <div class="meta"><span>${formatTypeLengthLine(t.duration_min, t.capacity)}</span></div>
+        <div class="meta"><span>${formatTypePriceLine(t.price_cents, t.capacity)}</span></div>
+        ${renderTypeWeeklyChips(slots)}
+        ${t.backup_pay_cents ? html`<div class="meta"><span>Backup coach pays ${formatCoachDollars(t.backup_pay_cents)}</span></div>` : raw('')}
+      </div>
       ${state.deleteBlockedId === t.id
         ? html`<p class="error">This type still has upcoming sessions with bookings. Cancel those sessions first, then remove the type.</p>`
         : raw('')}
       <div class="btn-row type-card-actions">
         <details class="type-edit"${editing ? raw(' open') : raw('')}>
           <summary class="action ghost">Edit details</summary>
+          <h2 class="type-edit-heading">Edit ${displayName}</h2>
           ${renderSessionTypeForm(`/app/session-types/${t.id}/edit`, 'Save changes', {
             idPrefix: `edit-${t.id}-`,
             mode: 'edit',
+            typeId: t.id,
+            weeklySlots: slots,
             values: editValues,
             errors: editErrors,
             cancelHref: '/app/session-types',
           })}
-          <p class="muted"><a href="/app/session-types/${t.id}/edit#locations">Saved locations</a></p>
         </details>
-        <a class="action ghost" href="/app/session-types/${t.id}/generate-week">Set weekly times</a>
+        <a class="action ghost type-weekly-standalone" href="/app/session-types/${t.id}/generate-week">Set weekly times</a>
       </div>
       <div class="type-card-footer">
         <details class="type-delete">
@@ -1845,11 +1924,17 @@ function addButtonLabel(n){
 return n<1?'Choose a day and time':n===1?'Add 1 time':'Add '+n+' times';
 }`;
 
-const WEEKLY_TIMES_ADD_SCRIPT = raw(`<script>(function(){
+const WEEKLY_TIMES_FORM_SCRIPT = raw(`<script>(function(){
 ${WEEKLY_TIMES_COUNT_JS}
+function formatClock(v){
+if(!v)return '';
+var p=v.split(':'),h=+p[0],m=+p[1]||0;
+return (h%12||12)+':'+String(m).padStart(2,'0')+(h>=12?'pm':'am');
+}
 var form=document.getElementById('weekly-times-form');
 if(!form)return;
 var btn=form.querySelector('button[type=submit]');
+var emptyNote=form.querySelector('#weekly-no-days');
 function dayFlag(i){
 var id='weekday-day-flag-'+i;
 var el=form.querySelector('#'+id);
@@ -1863,14 +1948,109 @@ form.appendChild(el);
 }
 return el;
 }
+function dayCheck(i){return form.querySelector('input.weekday-day-check[data-day="'+i+'"]');}
+function pickBtn(i){return form.querySelector('button.weekday-pick[data-day="'+i+'"]');}
+function panel(i){return form.querySelector('.weekday-day-panel[data-day="'+i+'"]');}
+function timesBox(i){return form.querySelector('.weekday-times[data-day="'+i+'"]');}
 function readDay(i){
-var box=form.querySelector('.weekday-times[data-day="'+i+'"]');
+var box=timesBox(i);
 if(!box)return null;
 var day=form.querySelector('input[type=checkbox][name="day_'+i+'"]');
 var saved=(box.getAttribute('data-saved-times')||'').split(' ').filter(Boolean);
 var times=[];
 box.querySelectorAll('input[type="time"]').forEach(function(t){times.push(t.value);});
 return {ticked:!!(day&&day.checked),saved:saved,times:times};
+}
+function draftWrap(input){
+var w=input.closest('.weekday-draft-wrap');
+if(w)return w;
+w=document.createElement('div');
+w.className='weekday-draft-wrap weekly-chip weekday-draft-chip';
+var span=document.createElement('span');
+span.className='weekday-draft-label';
+var rm=document.createElement('button');
+rm.type='button';
+rm.className='weekday-draft-remove';
+rm.setAttribute('aria-label','Remove time');
+rm.textContent='×';
+rm.addEventListener('click',function(){
+var day=+w.closest('.weekday-times').getAttribute('data-day');
+w.remove();
+maybeUnpick(day);
+sync();
+});
+w.appendChild(span);
+w.appendChild(input);
+w.appendChild(rm);
+return w;
+}
+function paintDraft(input){
+var w=draftWrap(input);
+var label=w.querySelector('.weekday-draft-label');
+if(input.value){
+label.textContent=formatClock(input.value);
+w.classList.add('weekday-draft-chip--set');
+}else{
+label.textContent='';
+w.classList.remove('weekday-draft-chip--set');
+}
+}
+function maybeUnpick(i){
+var box=timesBox(i);
+if(!box)return;
+var saved=(box.getAttribute('data-saved-times')||'').split(' ').filter(Boolean).length;
+var drafts=box.querySelectorAll('input[type="time"]').length;
+if(saved||drafts)return;
+setPicked(i,false);
+}
+function setPicked(i,on){
+var b=pickBtn(i),p=panel(i),cb=dayCheck(i);
+if(!b||!p)return;
+b.setAttribute('aria-pressed',on?'true':'false');
+b.classList.toggle('weekday-pick--on',on);
+p.hidden=!on;
+if(cb){
+if(on){cb.checked=true;cb.setAttribute('name','day_'+i);}
+else{cb.checked=false;cb.removeAttribute('name');}
+}
+if(on&&!timesBox(i).querySelector('input[type="time"]'))addDraft(i);
+updateEmpty();
+}
+function updateEmpty(){
+if(!emptyNote)return;
+var any=false;
+for(var i=0;i<7;i+=1){
+if(pickBtn(i)&&pickBtn(i).getAttribute('aria-pressed')==='true'){any=true;break;}
+}
+emptyNote.hidden=any;
+}
+function timeFieldName(i){
+var box=timesBox(i);
+if(!box||!box.querySelector('input[name="time_'+i+'"]'))return 'time_'+i;
+var max=0;
+box.querySelectorAll('input[type="time"]').forEach(function(t){
+var m=new RegExp('^time_'+i+'_(\\\\d+)$').exec(t.name);
+if(m)max=Math.max(max,+m[1]);
+});
+return 'time_'+i+'_'+(max+1);
+}
+function addDraft(i,extra){
+var box=timesBox(i);
+if(!box)return null;
+var label=box.getAttribute('data-label')||'';
+var input=document.createElement('input');
+input.type='time';
+input.className='weekday-time-input';
+input.setAttribute('list','weekly-start-times');
+input.name=extra?timeFieldName(i):'time_'+i;
+input.setAttribute('aria-label',extra?label+' another start time':label+' start time');
+var wrap=draftWrap(input);
+var chips=box.querySelector('.weekday-times-chips');
+chips.appendChild(wrap);
+input.addEventListener('input',function(){paintDraft(input);sync();});
+input.addEventListener('change',function(){paintDraft(input);sync();});
+paintDraft(input);
+return input;
 }
 function sync(){
 var n=0;
@@ -1883,13 +2063,42 @@ if(own>0)dayFlag(i).name='day_'+i;
 else dayFlag(i).removeAttribute('name');
 }
 }
-if(!btn)return;
+if(btn){
 btn.disabled=n<1;
 btn.textContent=addButtonLabel(n);
 }
+}
+form.querySelectorAll('button.weekday-pick').forEach(function(b){
+b.addEventListener('click',function(){
+var i=+b.getAttribute('data-day');
+var on=b.getAttribute('aria-pressed')!=='true';
+if(on)setPicked(i,true);
+else{
+var box=timesBox(i);
+var saved=(box.getAttribute('data-saved-times')||'').split(' ').filter(Boolean).length;
+if(saved)return;
+box.querySelectorAll('.weekday-draft-wrap').forEach(function(w){w.remove();});
+setPicked(i,false);
+}
+sync();
+});
+});
+form.querySelectorAll('.weekday-times').forEach(function(box){
+var day=box.getAttribute('data-day'),n=0;
+box.querySelectorAll('input[type="time"]').forEach(function(t){paintDraft(t);});
+var add=box.querySelector('.weekday-add-time');
+if(!add)return;
+add.addEventListener('click',function(){
+n+=1;
+var input=addDraft(+day,true);
+if(input)input.focus();
+sync();
+});
+});
 form.addEventListener('change',sync);
 form.addEventListener('input',sync);
 form.addEventListener('click',sync);
+updateEmpty();
 sync();
 })();</script>`);
 
@@ -1933,35 +2142,46 @@ function renderWeeklyTimes(
       ${kept > 0
         ? html`<p class="muted">${kept} upcoming ${kept === 1 ? 'session has' : 'sessions have'} bookings and stayed. Cancel ${kept === 1 ? 'it' : 'them'} from the schedule if you need to.</p>`
         : raw('')}
-      ${slots.length > 0
-        ? html`<ul class="weekly-chips" aria-label="Current weekly times">
-            ${slots.map(
-              (slot) => html`<li class="weekly-chip">
-                <span>${slotLabel(slot)}${slot.location_text ? ` · ${slot.location_text}` : ''}</span>
-                <a href="/app/session-types/${type.id}/slots/${slot.id}/remove" aria-label="Remove ${slotLabel(slot)}">×</a>
-              </li>`,
-            )}
-          </ul>`
-        : raw('')}
       <form id="weekly-times-form" method="post" action="/app/session-types/${type.id}/generate-week">
-        <p class="muted">Tick each day you run it, then pick its start time.</p>
+        <p class="muted">Tap each day you run it, then pick its start time.</p>
+        <div class="weekday-picker" role="group" aria-label="Days of the week">
+          ${WEEKDAY_LABELS.map((label, i) => {
+            const hasSaved = (slotsByWeekday.get(i) ?? []).length > 0;
+            return html`<button
+                type="button"
+                class="weekday-pick${hasSaved ? ' weekday-pick--on' : ''}"
+                data-day="${i}"
+                aria-pressed="${hasSaved ? 'true' : 'false'}"
+              >
+                ${label}
+              </button>`;
+          })}
+        </div>
+        <p id="weekly-no-days" class="muted weekly-no-days"${slots.length > 0 ? raw(' hidden') : raw('')}>No days picked yet.</p>
         ${WEEKDAY_LABELS.map((label, i) => {
           const existing = slotsByWeekday.get(i) ?? [];
           const hasSaved = existing.length > 0;
-          return html`<div class="weekday-row${hasSaved ? ' weekday-row--has-saved' : ''}">
-              ${hasSaved
-                ? html`<input type="checkbox" checked disabled class="weekday-existing-check" id="weekday-${type.id}-${i}" aria-label="${label} (already saved)" />`
-                : html`<input type="checkbox" name="day_${i}" value="1" id="weekday-${type.id}-${i}" />`}
-              <label class="weekday-name" for="weekday-${type.id}-${i}">${label}</label>
-              <div class="weekday-times" data-day="${i}" data-label="${label}"${hasSaved ? html` data-has-saved="1" data-saved-times="${existing.map((s) => s.time_local.slice(0, 5).replace(':', '')).join(' ')}"` : raw('')}>
+          return html`<div class="weekday-day-panel" data-day="${i}"${hasSaved ? raw('') : raw(' hidden')}>
+              <span class="weekday-day-label">${label}</span>
+              <div
+                class="weekday-times"
+                data-day="${i}"
+                data-label="${label}"
                 ${hasSaved
-                  ? existing.map(
-                      (slot) =>
-                        html`<div class="weekday-time weekday-time--saved"><span class="weekday-saved-time">${formatClock(slot.time_local)}</span><a class="weekday-saved-remove" href="/app/session-types/${type.id}/slots/${slot.id}/remove" aria-label="Remove ${slotLabel(slot)}">×</a></div>`,
-                    )
-                  : html`<div class="weekday-time"><input type="time" name="time_${i}" list="weekly-start-times" aria-label="${label} start time" /></div>`}
-                <button type="button" class="ghost weekday-add"${hasSaved ? raw('') : raw(' hidden')}>+ Add another time</button>
+                  ? html`data-has-saved="1" data-saved-times="${existing.map((s) => s.time_local.slice(0, 5).replace(':', '')).join(' ')}"`
+                  : raw('')}
+              >
+                <div class="weekday-times-chips">
+                  ${existing.map(
+                    (slot) => html`<span class="weekly-chip weekday-saved-chip">
+                      <span>${formatClock(slot.time_local)}${slot.location_text ? ` · ${slot.location_text}` : ''}</span>
+                      <a class="weekday-saved-remove" href="/app/session-types/${type.id}/slots/${slot.id}/remove" aria-label="Remove ${slotLabel(slot)}">×</a>
+                    </span>`,
+                  )}
+                </div>
+                <button type="button" class="action weekday-add-time">+ Add time</button>
               </div>
+              <input type="checkbox" class="weekday-day-check" data-day="${i}" value="1" hidden />
             </div>`;
         })}
         ${START_TIME_SUGGESTIONS}
@@ -1969,8 +2189,7 @@ function renderWeeklyTimes(
         <button type="submit" disabled>Choose a day and time</button>
       </form>
       ${error ? html`<p class="error">${error}</p>` : raw('')}
-      ${WEEKLY_TIMES_SCRIPT}
-      ${WEEKLY_TIMES_ADD_SCRIPT}`,
+      ${WEEKLY_TIMES_FORM_SCRIPT}`,
   );
 }
 
@@ -1985,34 +2204,6 @@ const START_TIME_SUGGESTIONS = html`<datalist id="weekly-start-times">
     return html`<option value="${value}">${formatClock(value)}</option>`;
   })}
 </datalist>`;
-
-// "+ Add another time" needs script; without it each day still takes one time.
-const WEEKLY_TIMES_SCRIPT = raw(`<script>
-document.querySelectorAll('.weekday-times').forEach(function (box) {
-  var day = box.getAttribute('data-day'), label = box.getAttribute('data-label'), n = 0;
-  var add = box.querySelector('.weekday-add');
-  add.hidden = false;
-  add.addEventListener('click', function () {
-    n += 1;
-    var row = document.createElement('div');
-    row.className = 'weekday-time';
-    var input = document.createElement('input');
-    input.type = 'time';
-    input.name = 'time_' + day + '_' + n;
-    input.setAttribute('list', 'weekly-start-times');
-    input.setAttribute('aria-label', label + ' another start time');
-    var remove = document.createElement('button');
-    remove.type = 'button';
-    remove.className = 'ghost weekday-remove';
-    remove.textContent = 'Remove';
-    remove.addEventListener('click', function () { row.remove(); });
-    row.appendChild(input);
-    row.appendChild(remove);
-    box.insertBefore(row, add);
-    input.focus();
-  });
-});
-</script>`);
 
 /** A ticked day's times: time_N, then any extra time_N_M the page added. */
 function dayTimes(body: Record<string, unknown>, weekday: number): string[] {
@@ -3804,10 +3995,6 @@ function netAfterPlatformFee(grossCents: number): number {
   return Math.round((grossCents * (10000 - platformFeeBps())) / 10000);
 }
 
-function sessionCreditsLabel(count: number): string {
-  return `${count} session credit${count === 1 ? '' : 's'}`;
-}
-
 function renderPaymentsPageTopBanner(state: PaymentsState, notice: string | null, error: string | null) {
   if (state.kind !== 'start' && state.kind !== 'finish') return raw('');
   const feePercent = platformFeePercent();
@@ -3911,30 +4098,113 @@ function renderDisputes(items: DisputeItem[]) {
     )}`;
 }
 
-/** Refunds on their way or done, newest first. */
-function renderRefunds(items: RefundItem[]) {
-  if (items.length === 0) return raw('');
-  return html`<h2>Refunds</h2>
-    ${items.map(
-      (r) => html`<div class="card refund-item">
-        <p><strong>${r.athlete_name ?? 'Unknown athlete'}</strong> · ${r.amount_cents === null ? 'amount unknown' : formatCoachDollars(r.amount_cents)} · ${refundLabel(r)}</p>
-        ${r.session_name && r.starts_at_utc && r.tz ? html`<p class="muted">${r.session_name} — ${formatLocal(r.starts_at_utc, r.tz)}</p>` : raw('')}
-        <p class="muted">${describeRefund(r)}</p>
-      </div>`,
-    )}`;
+type PaymentListEntry =
+  | { kind: 'payment'; sortKey: number; item: PaymentItem }
+  | { kind: 'refund'; sortKey: number; item: RefundItem };
+
+function paymentListSortKey(isoUtc: string | null): number {
+  if (!isoUtc) return 0;
+  const t = new Date(isoUtc).getTime();
+  return Number.isNaN(t) ? 0 : t;
 }
 
-/** The latest card payments that bought a booking, each with its Refund. */
-function renderRecentPayments(items: PaymentItem[], refunds: Map<string, RefundRow>, checks: Map<number, Refundability>) {
-  if (items.length === 0) return raw('');
+function buildPaymentListEntries(recent: PaymentItem[], orphanRefunds: RefundItem[]): PaymentListEntry[] {
+  const entries: PaymentListEntry[] = [
+    ...recent.map((item) => ({ kind: 'payment' as const, sortKey: item.booking_id, item })),
+    ...orphanRefunds.map((item) => ({
+      kind: 'refund' as const,
+      sortKey: paymentListSortKey(item.requested_at),
+      item,
+    })),
+  ];
+  entries.sort((a, b) => {
+    if (b.sortKey !== a.sortKey) return b.sortKey - a.sortKey;
+    if (a.kind !== b.kind) return a.kind === 'payment' ? -1 : 1;
+    return 0;
+  });
+  return entries;
+}
+
+function paymentListRefundHref(bookingId: number | null, attentionId: number | null): string | null {
+  if (bookingId !== null) return `${PAYMENTS_SCREEN}?refund=b${bookingId}#refund`;
+  if (attentionId !== null) return `${PAYMENTS_SCREEN}?refund=a${attentionId}#refund`;
+  return null;
+}
+
+function renderPaymentListAside(
+  chargeId: string | null,
+  bookingId: number | null,
+  attentionId: number | null,
+  refunds: Map<string, RefundRow>,
+  check: Refundability | null,
+  refundRow: RefundRow | null,
+  refundHref: string | null,
+) {
+  if (refundRow && !canTryAgain(refundRow)) {
+    return html`<span class="payment-status">${refundLabel(refundRow)}</span>`;
+  }
+  if (!chargeId || !refundHref) return raw('');
+  if (check && !check.ok && check.block.kind === 'paid_with_credit') {
+    return raw('');
+  }
+  if (check && !check.ok) {
+    return html`<span class="payment-status muted">${refundRow ? refundLabel(refundRow) : 'Refund'}</span>`;
+  }
+  return html`<a class="action ghost payment-refund-btn" href="${refundHref}">${refundRow ? 'Try the refund again' : 'Refund'}</a>`;
+}
+
+function paymentListMeta(sessionName: string | null, startsAtUtc: string | null, tz: string | null, amountCents: number | null): SafeHtml {
+  if (!sessionName || !startsAtUtc || !tz) {
+    return html`<p class="muted">${amountCents === null ? 'amount unknown' : formatCoachDollarsGrouped(amountCents)}</p>`;
+  }
+  const amount = amountCents === null ? 'amount unknown' : formatCoachDollarsGrouped(amountCents);
+  return html`<p class="muted">${sessionName} · ${formatCalendarDay(startsAtUtc, tz)} · ${amount}</p>`;
+}
+
+function renderRecentPaymentsList(
+  recent: PaymentItem[],
+  orphanRefunds: RefundItem[],
+  refunds: Map<string, RefundRow>,
+  checks: Map<number, Refundability>,
+) {
+  const entries = buildPaymentListEntries(recent, orphanRefunds);
+  if (entries.length === 0) return raw('');
   return html`<h2>Recent payments</h2>
-    ${items.map(
-      (p) => html`<div class="card recent-payment">
-        <p><strong>${p.athlete_name}</strong> · ${formatCoachDollars(p.gross_cents)}</p>
-        <p class="muted">${p.session_name} — ${formatLocal(p.starts_at_utc, p.tz)}</p>
-        ${renderBookingPayment(p, refunds, checks.get(p.booking_id) ?? null, `${PAYMENTS_SCREEN}?refund=b${p.booking_id}#refund`)}
-      </div>`,
-    )}`;
+    <div class="payment-list">
+      ${entries.map((entry) => {
+        if (entry.kind === 'payment') {
+          const p = entry.item;
+          const refund = p.charge_id ? refunds.get(p.charge_id) : undefined;
+          const href = paymentListRefundHref(p.booking_id, null);
+          const tellCoach =
+            refund?.status === 'refunded' && refund.parent_told === 'none'
+              ? html`<p class="muted payment-list-note">The client could not be told: please let them know.</p>`
+              : raw('');
+          return html`<div class="payment-list-row">
+            <div class="payment-list-main">
+              <p class="payment-list-name"><strong>${p.athlete_name}</strong></p>
+              ${paymentListMeta(p.session_name, p.starts_at_utc, p.tz, p.gross_cents)}
+              ${tellCoach}
+            </div>
+            ${renderPaymentListAside(p.charge_id, p.booking_id, null, refunds, checks.get(p.booking_id) ?? null, refund ?? null, href)}
+          </div>`;
+        }
+        const r = entry.item;
+        const href = paymentListRefundHref(r.booking_id, r.attention_id);
+        const tellCoach =
+          r.status === 'refunded' && r.parent_told === 'none'
+            ? html`<p class="muted payment-list-note">The client could not be told: please let them know.</p>`
+            : raw('');
+        return html`<div class="payment-list-row">
+          <div class="payment-list-main">
+            <p class="payment-list-name"><strong>${r.athlete_name ?? 'Unknown athlete'}</strong></p>
+            ${paymentListMeta(r.session_name, r.starts_at_utc, r.tz, r.amount_cents)}
+            ${tellCoach}
+          </div>
+          ${renderPaymentListAside(r.payment_ref, r.booking_id, r.attention_id, refunds, null, r, href)}
+        </div>`;
+      })}
+    </div>`;
 }
 
 /** `b12` is booking 12's payment, `a5` the kept payment 5. */
@@ -3965,9 +4235,13 @@ async function renderPaymentsPage(
   const refundList = await listRefunds(db, coach.id);
   const disputes = await listDisputes(db, coach.id);
   const recent = await listRecentPayments(db, coach.id);
+  const recentChargeIds = new Set(recent.map((p) => p.charge_id).filter((id): id is string => id !== null));
+  const settledRefunds = refundList.filter((r) => !needsAttention(r));
+  const orphanRefunds = settledRefunds.filter((r) => !recentChargeIds.has(r.payment_ref));
   const refunds = await refundsByPayment(db, [
     ...attention.flatMap((a) => (a.payment_ref ? [a.payment_ref] : [])),
-    ...recent.map((p) => p.charge_id),
+    ...recent.map((p) => p.charge_id).filter((id): id is string => id !== null),
+    ...orphanRefunds.map((r) => r.payment_ref),
   ]);
   const checks = new Map<number, Refundability>();
   for (const p of recent) checks.set(p.booking_id, await checkRefund(db, coach.id, { bookingId: p.booking_id }));
@@ -4009,23 +4283,23 @@ async function renderPaymentsPage(
             : raw('')}
           <p class="muted">${feeOffCents > 0 ? platformFeeDisclosureLowered() : platformFeeDisclosure()}</p>${capLine}
         </div>
-        <h2>Session credits held by clients</h2>
-        <div class="card">
-          <p class="money-figure">${sessionCreditsLabel(summary.outstandingCreditCount)}</p>
-          <p class="muted">${SESSION_CREDITS_EXPLANATION}</p>
+        <div class="pair payments-summary-pair">
+          <div class="stat">
+            <span>Session credits</span>
+            <b>${summary.outstandingCreditCount}</b>
+          </div>
+          <div class="stat">
+            <span>Next week</span>
+            <b>${summary.nextWeekCount} sessions · ${formatCoachDollarsGrouped(nextWeekNetCents)}</b>
+          </div>
         </div>
+        <p class="muted">${SESSION_CREDITS_EXPLANATION}</p>
+        <p class="muted">If every spot is booked <span class="week-dates">${nextWeekDates}</span>, based on your scheduled spots and prices today. This is not money received.</p>
         ${await renderOwedToAssistants(db, coach.id)}
-        <h2>If every spot next week is booked <span class="muted week-dates">${nextWeekDates}</span></h2>
-        <div class="card">
-          <p class="muted">You receive, after fees</p>
-          <p class="money-figure">${summary.nextWeekCount} sessions · ${formatDollars(nextWeekNetCents)}</p>
-          <p class="muted">Based on your scheduled spots and session prices today. This is not money received.</p>
-        </div>
         ${renderPaymentAttention(attention, refunds, needing)}
         ${renderDisputes(disputes)}
         ${renderPaymentsStatusCompact(payments, notice, error)}
-        ${renderRecentPayments(recent, refunds, checks)}
-        ${renderRefunds(refundList.filter((r) => !needsAttention(r)))}
+        ${renderRecentPaymentsList(recent, orphanRefunds, refunds, checks)}
         ${renderDownloadBlock(coach.tz)}
         ${invite}`,
     ),

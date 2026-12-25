@@ -453,12 +453,25 @@ export const POSTCARD_TOKENS_CSS = `
   details.type-create[open] > summary { margin-bottom: 8px; }
   details.type-optional { margin: 12px 0; }
   details.type-optional > summary {
+    list-style: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
     font-family: ui-sans-serif, system-ui, sans-serif;
     font-size: 0.95rem;
     font-weight: 600;
-    color: var(--screen-ink);
+    color: var(--teal);
     cursor: pointer;
   }
+  details.type-optional > summary::-webkit-details-marker { display: none; }
+  details.type-optional > summary::after {
+    content: '▾';
+    font-size: 0.85rem;
+    font-weight: 700;
+    flex-shrink: 0;
+  }
+  details.type-optional[open] > summary::after { content: '▴'; }
   .screen-back {
     display: inline-block;
     margin: 0 0 12px;
@@ -471,53 +484,108 @@ export const POSTCARD_TOKENS_CSS = `
   .weekly-type-name { margin: 0 0 4px; }
   .weekly-type-name strong { font-size: 1.05rem; }
   .weekly-policy-note { margin: 0 0 12px; font-size: 0.85rem; }
-  .weekday-row {
+  .weekday-picker {
     display: flex;
-    align-items: center;
+    flex-wrap: wrap;
     gap: 8px;
-    margin: 8px 0;
-    padding: 10px 12px;
-    border: 1px solid var(--line);
-    border-radius: 14px;
-    background: var(--card);
+    margin: 12px 0;
   }
-  .weekday-row--has-saved,
-  .weekday-row:has(input[type="checkbox"]:checked:not(:disabled)) {
-    background: color-mix(in srgb, var(--teal) 10%, var(--card));
-  }
-  .weekday-row input[type="checkbox"] {
-    width: var(--touch-min);
+  .weekday-pick {
+    font-family: ui-sans-serif, system-ui, sans-serif;
+    font-size: 0.9rem;
+    font-weight: 600;
+    line-height: 1;
     min-width: var(--touch-min);
     min-height: var(--touch-min);
-    flex-shrink: 0;
-    margin: 0;
-    accent-color: var(--teal);
-  }
-  .weekday-row .weekday-name {
-    flex: 0 0 2.6rem;
-    margin: 0;
-    font-weight: 600;
-    color: var(--screen-ink);
-    font-size: 0.95rem;
-    line-height: var(--touch-min);
+    padding: 0 12px;
+    border-radius: 999px;
+    border: 1px solid var(--teal);
+    background: transparent;
+    color: var(--teal);
     cursor: pointer;
   }
-  .weekday-row input[type="time"] {
+  .weekday-pick--on {
+    background: var(--teal);
+    color: #fff;
+    border-color: var(--teal);
+  }
+  .weekly-no-days { margin: 8px 0 12px; }
+  .weekday-day-panel {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    margin: 10px 0;
+    padding: 0;
+  }
+  .weekday-day-panel[hidden] { display: none; }
+  .weekday-day-label {
+    flex: 0 0 2.6rem;
+    font-weight: 600;
+    font-size: 0.95rem;
+    line-height: var(--touch-min);
+    color: var(--screen-ink);
+  }
+  .weekday-times {
     flex: 1;
     min-width: 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+  .weekday-times-chips {
+    display: contents;
+  }
+  .weekday-saved-chip,
+  .weekday-draft-chip {
+    list-style: none;
+  }
+  .weekday-add-time {
+    width: auto;
     margin: 0;
+    padding: 8px 14px;
+    font-size: 0.85rem;
+    min-height: auto;
   }
-  .weekday-times { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
-  .weekday-row:not(:has(input[type="checkbox"]:checked)):not(.weekday-row--has-saved) .weekday-times { display: none; }
-  .weekday-time { display: flex; gap: 8px; align-items: center; }
-  .weekday-saved-time {
-    flex: 1;
-    font-family: ui-sans-serif, system-ui, sans-serif;
-    font-size: 0.95rem;
-    color: var(--screen-ink);
-    line-height: var(--touch-min);
+  .weekday-draft-chip { position: relative; padding-right: 0; }
+  .weekday-draft-chip:not(.weekday-draft-chip--set) {
+    border-style: dashed;
+    min-width: 7rem;
   }
-  .weekday-add, .weekday-remove { width: auto; margin: 0; padding: 8px 12px; font-size: 0.9rem; align-self: flex-start; }
+  .weekday-draft-chip .weekday-time-input {
+    width: 6.5rem;
+    margin: 0;
+    padding: 4px 8px;
+    font-size: 0.85rem;
+    border: 0;
+    background: transparent;
+  }
+  .weekday-draft-chip--set .weekday-time-input {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    border: 0;
+  }
+  .weekday-draft-chip--set .weekday-draft-label {
+    padding: 0 4px 0 12px;
+  }
+  .weekday-draft-remove {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+    border: 0;
+    background: transparent;
+    color: var(--teal);
+    font-size: 1.2rem;
+    cursor: pointer;
+    padding: 0;
+  }
   .weekly-chips { list-style: none; display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; padding: 0; }
   .weekly-chip {
     display: inline-flex;
@@ -543,6 +611,78 @@ export const POSTCARD_TOKENS_CSS = `
   .type-card-actions > .action.ghost,
   .type-card-actions details.type-edit { flex: 1 1 calc(50% - 4px); max-width: calc(50% - 4px); }
   .type-card-actions details.type-edit > summary.action { display: block; text-align: center; width: 100%; box-sizing: border-box; }
+  .card:has(details.type-edit[open]) > .type-summary { display: none; }
+  .card:has(details.type-edit[open]) .type-weekly-standalone { display: none; }
+  .card:has(details.type-edit[open]) .type-card-actions > details.type-edit {
+    flex: 1 1 100%;
+    max-width: 100%;
+  }
+  .type-edit-heading {
+    margin: 0 0 12px;
+    font-family: ui-sans-serif, system-ui, sans-serif;
+    font-size: 1.05rem;
+    font-weight: 600;
+    line-height: 1.3;
+  }
+  .type-form-row {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px 10px;
+    margin: 8px 0 0;
+  }
+  .type-form-field label { margin-top: 0; }
+  .type-form-field .type-spots-hint { margin: 4px 0 0; font-size: 0.85rem; }
+  .type-form-field .setup-field-error { margin-bottom: 0; }
+  @media (max-width: 479px) {
+    .type-form-row { grid-template-columns: 1fr; }
+  }
+  .type-weekly-panel {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px 12px;
+    margin: 14px 0;
+    padding: 12px 14px;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    background: var(--screen);
+  }
+  .type-weekly-panel-main { flex: 1; min-width: min(100%, 12rem); }
+  .type-weekly-panel-label { margin: 0 0 4px; font-size: 0.85rem; }
+  .type-weekly-panel-lines {
+    margin: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-family: ui-sans-serif, system-ui, sans-serif;
+    font-size: 0.95rem;
+  }
+  .type-weekly-panel-lines strong { font-weight: 600; }
+  .type-weekly-panel-empty { margin: 0; font-size: 0.9rem; }
+  .type-weekly-panel-link {
+    flex: 0 0 auto;
+    width: auto;
+    margin: 0;
+    text-align: center;
+  }
+  .btn-row.type-form-footer {
+    align-items: center;
+    margin-top: 12px;
+  }
+  .btn-row.type-form-footer button,
+  .btn-row.type-form-footer .action.ghost {
+    flex: 0 0 auto;
+    width: auto;
+    margin-top: 8px;
+  }
+  .btn-row.type-form-footer .text-link--hover {
+    margin-top: 8px;
+    margin-left: auto;
+    text-decoration: none;
+    font-weight: 600;
+  }
+  .btn-row.type-form-footer .text-link--hover:hover { text-decoration: underline; }
   .type-card-footer { display: flex; justify-content: flex-end; margin-top: 12px; }
   .type-delete-trigger {
     font-family: ui-sans-serif, system-ui, sans-serif;
@@ -722,11 +862,65 @@ export const POSTCARD_TOKENS_CSS = `
   .download-row button.ghost { width: 100%; margin-top: 0; }
   #download_feedback { min-height: 1.4em; margin-top: 8px; }
   .download-refund-note {
-    margin-top: 12px;
-    padding-top: 12px;
+    margin-top: 8px;
+    padding-top: 0;
     font-size: 0.85rem;
-    border-top: 1px solid var(--line);
+    border-top: 0;
   }
+  .payments-summary-pair { margin-top: 12px; }
+  .payment-list {
+    border-top: 1px solid var(--line);
+    font-family: ui-sans-serif, system-ui, sans-serif;
+  }
+  .payment-list-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .payment-list-row:last-child { border-bottom: 0; }
+  .payment-list-main { flex: 1; min-width: 0; }
+  .payment-list-name { margin: 0 0 2px; }
+  .payment-list-main .muted { margin: 0; font-size: 0.85rem; }
+  .payment-list-note { margin-top: 4px !important; font-size: 0.8rem !important; }
+  .payment-refund-btn {
+    flex-shrink: 0;
+    width: auto;
+    margin-top: 0;
+    padding: 6px 12px;
+    font-size: 0.85rem;
+    text-align: center;
+  }
+  .payment-status {
+    flex-shrink: 0;
+    font-size: 0.85rem;
+    color: var(--screen-muted);
+    font-family: ui-sans-serif, system-ui, sans-serif;
+  }
+  details.download-payments { margin: 18px 0 10px; }
+  details.download-payments > summary {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    cursor: pointer;
+    padding: 10px 0;
+    list-style: none;
+    font-family: ui-sans-serif, system-ui, sans-serif;
+    font-weight: 600;
+  }
+  details.download-payments > summary::-webkit-details-marker { display: none; }
+  details.download-payments > summary .download-toggle-hint {
+    font-weight: 400;
+    font-size: 0.9rem;
+    color: var(--teal);
+  }
+  details.download-payments[open] > summary .download-toggle-show { display: none; }
+  details.download-payments:not([open]) > summary .download-toggle-hide { display: none; }
+  details.download-payments .download-panel { padding-bottom: 4px; }
+  details.download-payments .download-rows { gap: 8px; margin-top: 8px; }
   h2 .week-dates { font-weight: 400; font-size: 0.85rem; }
   .page-link-compact { margin-bottom: 10px; }
   .page-link-share-note { margin-top: 6px; font-size: 0.85rem; }
@@ -1169,7 +1363,12 @@ ${FAVICON_LINK}${canonicalLink(head)}${counterScriptTag(head.canonicalPath)}
   .good-to-know-line + .good-to-know-line { margin-top: 4px; }
   .booking-closed-banner { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; margin-bottom: 14px; }
   .pack-card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; margin-bottom: 10px; }
-  .pack-card .save { color: var(--teal); font-weight: 600; }
+  .pack-card .save { color: var(--teal); font-weight: 600; display: block; margin-top: 6px; }
+  .pack-card .pack-compare { margin: 4px 0 0; font-size: 0.85rem; }
+  .public-filters .action { margin-top: 0; flex: 1 1 auto; min-width: 0; font-size: 0.9rem; padding: 10px 8px; }
+  .public-filters .action.ghost { background: transparent; color: var(--teal); border: 1px solid var(--teal); }
+  .public-filters .action.ghost.on { background: var(--teal); color: var(--teal-ink); border-color: var(--teal); }
+  a.action.pack-book, button.action.pack-book { width: auto; margin-top: 0; flex-shrink: 0; padding: 10px 16px; }
 </style>
 </head>
 <body>
