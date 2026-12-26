@@ -171,7 +171,7 @@ test('public filters highlight the active type and session_packs hides sessions'
   });
 });
 
-test('the booking and waitlist forms ask for the person coming, not an athlete', async () => {
+test('the booking and waitlist forms ask for the person coming, not an athlete or a child', async () => {
   const db = await freshDb();
   const seed = await seedCoachWithSession(db, { paymentsReady: true, priceCents: 3500, capacity: 1 });
   await withServer(async (base) => {
@@ -179,6 +179,19 @@ test('the booking and waitlist forms ask for the person coming, not an athlete',
     const form = await (await fetch(path)).text();
     assert.match(form, /<label for="athlete_name">Name of the person coming<\/label>/);
     assert.doesNotMatch(form, /athlete(?!_name)/i);
+
+    // A coach who takes several people per booking: any client, not only a parent.
+    await db.query('update coach set children_per_booking = 3 where id = $1', [seed.coach.id]);
+    await db.query('update session_type set capacity = 4 where coach_id = $1', [seed.coach.id]);
+    const several = await (await fetch(path)).text();
+    assert.match(several, /\$35 per person · up to 3 people \(\$105 total\)/);
+    assert.match(several, /Booking for more than one person\? Up to 3 at once/);
+    assert.match(several, /Each person takes a spot and is paid for separately/);
+    assert.match(several, /<label for="athlete_name_2">Person 2 \(optional\)<\/label>/);
+    const visible = several.replace(/<style>[\s\S]*?<\/style>/g, '').replace(/class="[^"]*"/g, '');
+    assert.doesNotMatch(visible, /\bchild(ren)?\b/i);
+    await db.query('update coach set children_per_booking = 1 where id = $1', [seed.coach.id]);
+    await db.query('update session_type set capacity = 1 where coach_id = $1', [seed.coach.id]);
 
     const missing = await fetch(path, { method: 'POST', body: new URLSearchParams({ athlete_name: '', contact_phone: '' }) });
     assert.equal(missing.status, 422);

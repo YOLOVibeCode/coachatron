@@ -320,7 +320,7 @@ test('each state of a booking reads in plain words, with what paid for it, where
         assert.match(r['Session start'], /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}-0[56]:00$/);
       }
       assert.deepEqual(
-        rows.filter((r) => ['Ava', 'Max', 'Ivy'].includes(r.Client)).map((r) => [r['Parent phone'], r['Parent email']]),
+        rows.filter((r) => ['Ava', 'Max', 'Ivy'].includes(r.Client)).map((r) => [r['Contact phone'], r['Contact email']]),
         [
           ['+15551130001', 'ava@example.com'],
           ['+15551130098', ''],

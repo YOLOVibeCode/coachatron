@@ -182,8 +182,8 @@ const cents = (value: string | number | null): number | null => (value === null 
 
 export const PAYMENTS_HEADER = [
   'Paid at',
-  'Parent phone',
-  'Parent email',
+  'Contact phone',
+  'Contact email',
   'Clients',
   'Bought',
   'Session',
@@ -390,8 +390,8 @@ export const BOOKINGS_HEADER = [
   'Session',
   'Location',
   'Client',
-  'Parent phone',
-  'Parent email',
+  'Contact phone',
+  'Contact email',
   'Status',
   'Paid with',
   'Price',

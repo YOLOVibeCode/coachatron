@@ -221,7 +221,7 @@ function renderSessionFull(
   const more = values.moreNames ?? [];
   return page(
     'Session full',
-    html`<h1>${more.length > 0 ? `Not enough spots for ${more.length + 1} children` : 'That session just filled up'}</h1>
+    html`<h1>${more.length > 0 ? `Not enough spots for ${more.length + 1} people` : 'That session just filled up'}</h1>
       <p class="muted">${more.length > 0 ? 'There are not enough spots left' : 'Someone booked the last spot'}, but you can wait for one to open. When one does, we hold it for you for ${BOOKING_HOLD_MINUTES} minutes and send you a link to book it.</p>
       <form method="post" action="/c/${coach.handle}/sessions/${session.id}/waitlist">
         <input type="hidden" name="athlete_name" value="${values.athleteName}" />
@@ -655,7 +655,7 @@ function moreChildrenFields(children: number, more: string[] = [], text: { summa
     <summary>${text.summary}</summary>
     ${text.note ? html`<p class="muted">${text.note}</p>` : raw('')}
     ${extra.map(
-      (n) => html`<label for="athlete_name_${n}">Child ${n} (optional)</label>
+      (n) => html`<label for="athlete_name_${n}">Person ${n} (optional)</label>
         <input id="athlete_name_${n}" name="athlete_name_${n}" value="${more[n - 2] ?? ''}" />`,
     )}
   </details>`;
@@ -678,7 +678,7 @@ function renderWaitlistForm(
       <form method="post" action="/c/${coach.handle}/sessions/${session.id}/waitlist">
         <label for="athlete_name">Name of the person coming</label>
         <input id="athlete_name" name="athlete_name" value="${values.athlete_name ?? ''}" required />
-        ${moreChildrenFields(children, values.more, { summary: `More than one child? Up to ${children} at once` })}
+        ${moreChildrenFields(children, values.more, { summary: `More than one person? Up to ${children} at once` })}
         <label for="contact_phone">Your phone</label>
         <input id="contact_phone" name="contact_phone" type="tel" value="${values.contact_phone ?? ''}" required />
         ${smsConsentCheckbox()}
@@ -702,7 +702,7 @@ function renderBookingForm(
   const postAction = opts.postAction ?? `/c/${coach.handle}/sessions/${session.id}/book`;
   const priceLine =
     session.capacity > 1 && session.price_cents > 0
-      ? `${formatCoachDollars(session.price_cents)} per person · up to ${children} ${children === 1 ? 'child' : 'children'} (${formatCoachDollars(session.price_cents * children)} total)`
+      ? `${formatCoachDollars(session.price_cents)} per person · up to ${children} ${children === 1 ? 'person' : 'people'} (${formatCoachDollars(session.price_cents * children)} total)`
       : session.price_cents > 0
         ? formatCoachDollars(session.price_cents)
         : 'Free';
@@ -720,8 +720,8 @@ function renderBookingForm(
         <label for="athlete_name">Name of the person coming</label>
         <input id="athlete_name" name="athlete_name" value="${values.athlete_name ?? ''}" required />
         ${moreChildrenFields(children, values.more, {
-          summary: `Booking for more than one child? Up to ${children} at once`,
-          note: 'Each child takes a spot and is paid for separately: one credit, or one drop-in each.',
+          summary: `Booking for more than one person? Up to ${children} at once`,
+          note: 'Each person takes a spot and is paid for separately: one credit, or one drop-in each.',
         })}
         <label for="contact_phone">Your phone</label>
         <input id="contact_phone" name="contact_phone" type="tel" value="${values.contact_phone ?? ''}" required />
@@ -776,7 +776,7 @@ async function processPublicBookPost(
     res
       .status(422)
       .send(
-        renderBookingForm(coach, session, typed, `You can book up to ${children} ${children === 1 ? 'child' : 'children'} at once.`, formOpts),
+        renderBookingForm(coach, session, typed, `You can book up to ${children} ${children === 1 ? 'person' : 'people'} at once.`, formOpts),
       );
     return;
   }
@@ -796,7 +796,7 @@ async function processPublicBookPost(
             coach,
             session,
             typed,
-            `This package covers ${pkg.credits} sessions; you need one for each child.`,
+            `This package covers ${pkg.credits} sessions; you need one for each person.`,
             formOpts,
           ),
         );
@@ -817,7 +817,7 @@ async function processPublicBookPost(
             coach,
             session,
             typed,
-            `This pack covers ${plan.credits_per_month} sessions; you need one for each child.`,
+            `This pack covers ${plan.credits_per_month} sessions; you need one for each person.`,
             formOpts,
           ),
         );
@@ -1304,7 +1304,7 @@ function renderAlreadyBooked(
   const apart = pass.some((b) => b.when !== undefined);
   const links =
     pass.length > 1
-      ? html`<p>Keep these links to see or cancel each child's booking:</p>
+      ? html`<p>Keep these links to see or cancel each person's booking:</p>
           ${pass.map(
             (b) => html`${b.when ? html`<p class="muted">${b.athlete_name}: ${b.when}</p>` : raw('')}
               <a class="action" href="/booking/${b.manage_token}">Manage ${b.athlete_name}'s booking</a>`,
@@ -1372,7 +1372,7 @@ function renderCreditState(coach: CoachRow, action: string, credit: CreditState)
         <button type="submit">Use ${credit.needed} of ${credit.remaining} session credits</button>
       </form>`;
     case 'too-few':
-      return html`<p class="muted">You have ${credit.remaining} session ${credit.remaining === 1 ? 'credit' : 'credits'} with ${coach.name}; this booking needs ${credit.needed}, one for each child.</p>`;
+      return html`<p class="muted">You have ${credit.remaining} session ${credit.remaining === 1 ? 'credit' : 'credits'} with ${coach.name}; this booking needs ${credit.needed}, one for each person.</p>`;
     case 'none-on-number':
       return html`<p class="muted">No session credits with ${coach.name} on this number.</p>`;
     case 'offer-code':
@@ -1710,7 +1710,7 @@ publicRouter.post('/c/:handle/checkout/:token', async (req, res) => {
       // One credit for each child, all or none.
       const creditIds = await takeCredits(db, coach.id, phone, children);
       if (!creditIds) {
-        await showCheckout(409, children > 1 ? `This booking needs ${children} session credits, one for each child.` : 'That credit is no longer available.');
+        await showCheckout(409, children > 1 ? `This booking needs ${children} session credits, one for each person.` : 'That credit is no longer available.');
         return;
       }
       const booked = await bookPendingBooking(
