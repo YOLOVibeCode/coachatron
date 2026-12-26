@@ -82,7 +82,7 @@ test('checkout for several children says they are refunded together', async () =
       const page = await checkoutPage(base, seed.coach.handle, b.key);
       assert.match(
         page,
-        /Cancel by .+ for a refund to your card\. Children paid for together are refunded together, once each of their bookings is cancelled; until then a cancelled booking gets a session credit\./,
+        /Cancel by .+ for a refund to your card\. People paid for together are refunded together, once each of their bookings is cancelled; until then a cancelled booking gets a session credit\./,
       );
       const each = await db.query<{ cancel_gives: string }>("select cancel_gives from booking where contact_phone = '+15551116003' order by id");
       assert.deepEqual(each.rows.map((r) => r.cancel_gives), ['refund', 'refund'], 'each child keeps the choice');

@@ -239,7 +239,7 @@ test('a credit held for a refund is not counted toward children booked together'
       assert.equal((await postCheckout(base, seed.coach.handle, b.key, { mode: 'send_code' })).status, 200);
       assert.equal((await postCheckout(base, seed.coach.handle, b.key, { mode: 'verify_code', code: lastCode(relay.sms) })).status, 303);
       const page = readable(await (await fetch(`${base}/c/${seed.coach.handle}/checkout/${b.key}`)).text());
-      assert.match(page, /You have 1 session credit with Jamie Coach; this booking needs 2, one for each child\./);
+      assert.match(page, /You have 1 session credit with Jamie Coach; this booking needs 2, one for each person\./);
       assert.doesNotMatch(page, /name="mode" value="credit"/);
     });
     assert.equal(await countSold(db, seed.sessionId), 0);

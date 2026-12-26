@@ -140,7 +140,7 @@ test('a name a spreadsheet would run as a formula is written as text, in both fi
 
       const paymentsFile = await fileText(await download(base, cookie, 'payments', daysAroundNow()));
       assert.deepEqual(
-        csvRecords(paymentsFile).map((r) => [r.Clients, r['Parent phone'], r['Parent email']]),
+        csvRecords(paymentsFile).map((r) => [r.Clients, r['Contact phone'], r['Contact email']]),
         [
           // The apostrophe goes at the start of the field; a name after it is inside the cell's text.
           [`'${formula} and +1 555 010 0199`, '+15551110001', ''],
@@ -283,7 +283,7 @@ test('one payment for several children is one payments row and a bookings row fo
 
       const payments = await downloadRecords(base, cookie, 'payments', daysAroundNow());
       assert.deepEqual(
-        payments.map((r) => [r['Payment reference'], r.Clients, r['Parent phone'], r['Parent email'], r.Bought, r.Session, r['Session start'], r.Amount, r.Status]),
+        payments.map((r) => [r['Payment reference'], r.Clients, r['Contact phone'], r['Contact email'], r.Bought, r.Session, r['Session start'], r.Amount, r.Status]),
         [
           ['ns_pay_two', 'Mia and Leo', '+15551114444', 'two@example.com', 'drop-in', session, start, '70.00', 'paid'],
           ['ns_pay_pkg_two', 'Ana and Ben', '+15551115555', '', 'package: 10-pack', session, start, '300.00', 'paid'],
@@ -292,7 +292,7 @@ test('one payment for several children is one payments row and a bookings row fo
 
       const bookings = await downloadRecords(base, cookie, 'bookings', daysAroundNow());
       assert.deepEqual(
-        bookings.map((r) => [r.Client, r['Parent phone'], r.Status, r['Paid with'], r.Price]),
+        bookings.map((r) => [r.Client, r['Contact phone'], r.Status, r['Paid with'], r.Price]),
         [
           ['Mia', '+15551114444', 'booked', 'card', '35.00'],
           ['Leo', '+15551114444', 'booked', 'card', '35.00'],
@@ -362,7 +362,7 @@ test('a payment that booked no session is still listed: a package whose session 
 
       const payments = await downloadRecords(base, cookie, 'payments', daysAroundNow());
       assert.deepEqual(
-        payments.map((r) => [r['Payment reference'], r.Clients, r['Parent phone'], r.Bought, r.Session, r['Session start'], r.Amount, r.Status]),
+        payments.map((r) => [r['Payment reference'], r.Clients, r['Contact phone'], r.Bought, r.Session, r['Session start'], r.Amount, r.Status]),
         [
           ['ns_pay_pack', 'Pat', '+15551116001', 'pack: Monthly', await sessionTypeName(db, seed.sessionTypeId), await sessionStart(db, seed.sessionId), '120.00', 'paid'],
           ['ns_pay_pkg_late', 'Cam', '+15551116002', 'package: 10-pack', '', '', '300.00', 'paid'],

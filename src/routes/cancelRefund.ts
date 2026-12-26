@@ -56,7 +56,7 @@ export function cancelGivesSummary(policy: Pick<BookingPolicy, 'cancelGives'>): 
 export function cardRefundsNote(policy: Pick<BookingPolicy, 'cancelGives'>): string {
   const yours = "You can refund any payment yourself, from Payments or the session's screen.";
   return policy.cancelGives === 'refund'
-    ? `A refund is of a whole payment: children paid for together are refunded once each of their bookings is cancelled in time, and until then a cancelled booking gets a session credit. ${yours}`
+    ? `A refund is of a whole payment: people paid for together are refunded once each of their bookings is cancelled in time, and until then a cancelled booking gets a session credit. ${yours}`
     : `Card refunds are separate. ${yours}`;
 }
 
@@ -97,7 +97,7 @@ export async function checkoutCancelLine(
   }
   const together =
     opts.children > 1
-      ? ' Children paid for together are refunded together, once each of their bookings is cancelled; until then a cancelled booking gets a session credit.'
+      ? ' People paid for together are refunded together, once each of their bookings is cancelled; until then a cancelled booking gets a session credit.'
       : '';
   return `Cancel ${until} for a refund to your card.${together} A booking made with a session credit, a package or a pack gets its credit back instead.`;
 }
