@@ -37,7 +37,7 @@ test('tick advances an expired offer to the next roster member, naming the sessi
 
     await startCascade(db, seed.sessionId, 'backup');
     const offer = relay.sms.find((m) => m.to === first.phone);
-    assert.match(offer!.body, /Backup coach for Goalkeeper Group .*, 1 athlete, pays \$80\. Reply Y to claim \(20 min\)\./);
+    assert.match(offer!.body, /Backup coach for Goalkeeper Group .*, 1 client, pays \$80\. Reply Y to claim \(20 min\)\./);
     assert.ok(offer!.body.length <= 160);
 
     await runTick(db, new Date(Date.now() + 21 * 60 * 1000));

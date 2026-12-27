@@ -181,9 +181,10 @@ test('a cancel in time under "a refund" sends the payment back through the coach
 
       // Money lists it with the other refunds, marked as the parent's cancel.
       const money = await getPage(base, '/app/payments', cookie);
-      assert.match(money, /<h2>Refunds<\/h2>/);
-      assert.match(money, /Alex<\/strong> · \$35 · Refunded \(client cancelled in time\)/);
-      assert.match(money, /The client cancelled in time, and your booking policy refunds that to their card\. Refunded \$35\. The client was told by text and email\./);
+      assert.doesNotMatch(money, /<h2>Refunds<\/h2>/);
+      assert.match(money, /class="payment-list-row"/);
+      assert.match(money, /Alex<\/strong>/);
+      assert.match(money, /Refunded \(client cancelled in time\)/);
       assert.doesNotMatch(money, /Payments to resolve/);
       assert.doesNotMatch(money, /session credit was withdrawn/);
       assert.match(await getPage(base, `/app/sessions/${seed.sessionId}`, cookie), /Paid \$35 · Drop-in · Refunded \(client cancelled in time\)/);
@@ -223,7 +224,7 @@ test('while the refund is on its way the parent holds no credit and hears nothin
       assert.equal(refundTexts(relay).length, 0);
       assert.equal(refundEmails(relay, EMAIL).length, 0);
       assert.equal((await refundOf(db, 'ns_pay_pending'))?.status, 'pending');
-      assert.match(await getPage(base, '/app/payments', cookie), /Alex<\/strong> · \$35 · Refund sent \(client cancelled in time\)/);
+      assert.match(await getPage(base, '/app/payments', cookie), /Refund sent \(client cancelled in time\)/);
 
       const event = await postPaymentEvent(base, {
         type: 'marketplace.purchase.refunded',

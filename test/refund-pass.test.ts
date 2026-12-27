@@ -213,9 +213,10 @@ test("Money lists a pass's payment once, with every child and the whole amount",
       const [mia] = await children(db);
       const cookie = await coachCookie(db, seed.coach.id);
       const money = readable(await (await fetch(`${base}/app/payments`, { headers: { cookie } })).text());
-      const cards = money.match(/class="card recent-payment"/g) ?? [];
-      assert.equal(cards.length, 1, 'one payment');
-      assert.match(money, /<strong>Mia and Leo<\/strong> · \$70/);
+      const rows = money.match(/class="payment-list-row"/g) ?? [];
+      assert.equal(rows.length, 1, 'one payment');
+      assert.match(money, /<strong>Mia and Leo<\/strong>/);
+      assert.match(money, / · \$70/);
       assert.ok(money.includes(`/app/payments?refund=b${mia.id}#refund`));
     });
   });
@@ -238,7 +239,7 @@ test('a credit held for a refund is not counted toward children booked together'
       assert.equal((await postCheckout(base, seed.coach.handle, b.key, { mode: 'send_code' })).status, 200);
       assert.equal((await postCheckout(base, seed.coach.handle, b.key, { mode: 'verify_code', code: lastCode(relay.sms) })).status, 303);
       const page = readable(await (await fetch(`${base}/c/${seed.coach.handle}/checkout/${b.key}`)).text());
-      assert.match(page, /You have 1 session credit with Jamie Coach; this booking needs 2, one for each child\./);
+      assert.match(page, /You have 1 session credit with Jamie Coach; this booking needs 2, one for each person\./);
       assert.doesNotMatch(page, /name="mode" value="credit"/);
     });
     assert.equal(await countSold(db, seed.sessionId), 0);

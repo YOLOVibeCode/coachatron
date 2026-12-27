@@ -56,7 +56,7 @@ export function cancelGivesSummary(policy: Pick<BookingPolicy, 'cancelGives'>): 
 export function cardRefundsNote(policy: Pick<BookingPolicy, 'cancelGives'>): string {
   const yours = "You can refund any payment yourself, from Payments or the session's screen.";
   return policy.cancelGives === 'refund'
-    ? `A refund is of a whole payment: children paid for together are refunded once each of their bookings is cancelled in time, and until then a cancelled booking gets a session credit. ${yours}`
+    ? `A refund is of a whole payment: people paid for together are refunded once each of their bookings is cancelled in time, and until then a cancelled booking gets a session credit. ${yours}`
     : `Card refunds are separate. ${yours}`;
 }
 
@@ -90,10 +90,14 @@ export async function checkoutCancelLine(
     return `It's less than ${hoursWord(promise.cancel_window_hours)} before this session, so cancelling uses the payment or session credit, the same as not showing up.`;
   }
   const until = untilWords(start.toISOString(), promise.tz, promise.cancel_window_hours);
-  if (promise.gives !== 'refund' || !opts.canPay) return `Cancel ${until} for a session credit.`;
+  if (promise.gives !== 'refund' || !opts.canPay) {
+    if (promise.cancel_window_hours === 0) return 'Cancel before it starts and you get a session credit.';
+    const cutoff = formatLocal(cancelCutoff(start, promise.cancel_window_hours).toISOString(), promise.tz);
+    return `Cancel until ${cutoff} and you get a session credit.`;
+  }
   const together =
     opts.children > 1
-      ? ' Children paid for together are refunded together, once each of their bookings is cancelled; until then a cancelled booking gets a session credit.'
+      ? ' People paid for together are refunded together, once each of their bookings is cancelled; until then a cancelled booking gets a session credit.'
       : '';
   return `Cancel ${until} for a refund to your card.${together} A booking made with a session credit, a package or a pack gets its credit back instead.`;
 }

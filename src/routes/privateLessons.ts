@@ -66,7 +66,7 @@ function renderPrivateLessons(): string {
         <h2>Fewer texts to send</h2>
         <p>Clients who agreed to texts get a reminder within a day of their session.</p>
         <p>When a session is full, people can wait for a spot. If one opens, it is offered to them in the order they joined, by text or email, and held for ${BOOKING_HOLD_MINUTES} minutes.</p>
-        <p>A parent can move a booking to another session of the same kind that has room, until your cancellation window closes. You choose what a cancel in time gives back: a session credit, or the payment back to the card.</p>
+        <p>A client can move a booking to another session of the same kind that has room, until your cancellation window closes. You choose what a cancel in time gives back: a session credit, or the payment back to the card.</p>
       </section>
 
       <section class="story-block" id="cost">

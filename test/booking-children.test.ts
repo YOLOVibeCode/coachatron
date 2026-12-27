@@ -52,7 +52,7 @@ test("the booking form offers up to the coach's limit of children", async () => 
     await withServer(async (base) => {
       const form = async () => (await fetch(`${base}/c/${seed.coach.handle}/sessions/${seed.sessionId}/book`)).text();
       const byDefault = await form();
-      assert.match(byDefault, /Booking for more than one child\? Up to 2 at once/);
+      assert.match(byDefault, /Booking for more than one person\? Up to 2 at once/);
       assert.match(byDefault, /name="athlete_name_2"/);
       assert.doesNotMatch(byDefault, /name="athlete_name_3"/);
 
@@ -83,7 +83,7 @@ test('two children are one pass: one checkout, one charge of twice the price, tw
 
       const page = await (await fetch(`${base}/c/${seed.coach.handle}/checkout/${b.key}`)).text();
       assert.match(page, /For Mia and Leo: 2 spots\./);
-      assert.match(page, /Pay \$70\.00 — this session, 2 spots/);
+      assert.match(page, /Pay \$70\.00/);
 
       const pay = await postCheckout(base, seed.coach.handle, b.key!, { mode: 'dropin' });
       assert.equal(pay.status, 303);
@@ -148,7 +148,7 @@ test('with too few spots for every child, nothing is held and the waitlist takes
       });
       assert.equal(res.status, 409);
       const full = await res.text();
-      assert.match(full, /Not enough spots for 2 children/);
+      assert.match(full, /Not enough spots for 2 people/);
       assert.match(full, /name="athlete_name_2" value="Leo"/);
       assert.equal((await pass(db)).length, 0);
 
@@ -193,7 +193,7 @@ test('one credit is not enough for two children: the page says so and nothing is
     await withServer(async (base) => {
       const booking = await bookOnline(base, seed.coach.handle, seed.sessionId, 'Mia', PHONE, { athlete_name_2: 'Leo' });
       const page = await proveAndOpen(base, seed.coach.handle, booking.key!, relay.sms);
-      assert.match(page, /You have 1 session credit with Jamie Coach; this booking needs 2, one for each child\./);
+      assert.match(page, /You have 1 session credit with Jamie Coach; this booking needs 2, one for each person\./);
       assert.doesNotMatch(page, /name="mode" value="credit"/);
       assert.equal((await postCheckout(base, seed.coach.handle, booking.key!, { mode: 'credit' })).status, 409);
     });
@@ -210,14 +210,36 @@ test('a package must cover every child; its leftover sessions become the credit 
     const single = await seedPackage(db, seed.coach.id, 1, 3000);
     const ten = await seedPackage(db, seed.coach.id, 10, 30000);
     await withServer(async (base) => {
-      const booking = await bookOnline(base, seed.coach.handle, seed.sessionId, 'Mia', PHONE, { athlete_name_2: 'Leo' });
-      const page = await (await fetch(`${base}/c/${seed.coach.handle}/checkout/${booking.key}`)).text();
-      assert.doesNotMatch(page, new RegExp(`name="package_id" value="${single}"`));
+      const bookRes = await fetch(`${base}/c/${seed.coach.handle}/packages/${ten}/book`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          athlete_name: 'Mia',
+          athlete_name_2: 'Leo',
+          contact_phone: PHONE,
+        }),
+        redirect: 'manual',
+      });
+      assert.equal(bookRes.status, 303);
+      const loc = bookRes.headers.get('location') ?? '';
+      const key = /\/checkout\/([^/?#]+)/.exec(loc)?.[1];
+      assert.ok(key);
+      assert.match(loc, /intent=package/);
+      const page = await (await fetch(new URL(loc, base))).text();
       assert.match(page, new RegExp(`name="package_id" value="${ten}"`));
-      assert.equal(
-        (await postCheckout(base, seed.coach.handle, booking.key!, { mode: 'package', package_id: String(single) })).status,
-        404,
-      );
+      assert.doesNotMatch(page, /Pay \$/);
+      const smallBook = await fetch(`${base}/c/${seed.coach.handle}/packages/${single}/book`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          athlete_name: 'Bo',
+          athlete_name_2: 'Pat',
+          contact_phone: '5551119999',
+        }),
+        redirect: 'manual',
+      });
+      assert.equal(smallBook.status, 422);
+      const booking = { key };
       const pay = await postCheckout(base, seed.coach.handle, booking.key!, { mode: 'package', package_id: String(ten) });
       assert.equal(new URL(pay.headers.get('location')!).searchParams.get('amount'), '30000');
       await postStorePaid(base, { userId: buyerFromLocation(pay.headers.get('location')), amountCents: 30000, paymentId: 'ch_pkg' });

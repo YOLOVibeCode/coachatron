@@ -40,6 +40,25 @@ test('Payments puts the disconnect banner above This week and not at the bottom'
   });
 });
 
+test('Payments shows session credits and next week as side-by-side stat tiles', async () => {
+  await withRelay(async (relay) => {
+    const db = await freshDb();
+    const seed = await seedCoachWithSession(db, { paymentsReady: false });
+    const cookie = `cx_session=${await createCoachSession(db, seed.coach.id)}`;
+    await withServer(async (base) => {
+      relay.enableCharges('coachatron', getConnectRecipientKey(seed.coach));
+      const page = await paymentsHtml(base, cookie);
+      assert.match(page, /<div class="pair payments-summary-pair">/);
+      assert.match(page, /<span>Session credits<\/span>/);
+      assert.match(page, /<span>Next week<\/span>/);
+      const pairStart = page.indexOf('payments-summary-pair');
+      const owedAt = page.indexOf('You owe assistants');
+      const slice = owedAt > pairStart ? page.slice(pairStart, owedAt) : page.slice(pairStart, pairStart + 800);
+      assert.doesNotMatch(slice, /money-figure/);
+    });
+  });
+});
+
 test('Payments with charges on shows no clients-cannot-book banner', async () => {
   await withRelay(async (relay) => {
     const db = await freshDb();

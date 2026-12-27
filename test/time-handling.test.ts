@@ -3,7 +3,14 @@ import assert from 'node:assert/strict';
 import { freshDb } from './helpers/db.js';
 import { seedCoachWithSession } from './helpers/fixtures.js';
 import { createWeeklySlots, ensureSlotSessions, zonedParts, zonedTimeToUtc } from '../src/domain/scheduling.js';
-import { formatConfirmWhen, formatLocal, formatTimeRange, formatWeekRangeLabel, NOT_A_TIME } from '../src/lib/time.js';
+import {
+  formatCoachDollarsGrouped,
+  formatConfirmWhen,
+  formatLocal,
+  formatTimeRange,
+  formatWeekRangeLabel,
+  NOT_A_TIME,
+} from '../src/lib/time.js';
 import { weekWindowUtc } from '../src/lib/week.js';
 import type { DbClient } from '../src/db/client.js';
 
@@ -103,6 +110,11 @@ test('formatWeekRangeLabel shows inclusive calendar days in the coach zone', () 
   const now = new Date('2026-11-30T18:00:00.000Z');
   const { from, to } = weekWindowUtc(now, tz, 0);
   assert.equal(formatWeekRangeLabel(from, to, tz), 'Nov 30 – Dec 6');
+});
+
+test('formatCoachDollarsGrouped adds thousands separators and keeps cents', () => {
+  assert.equal(formatCoachDollarsGrouped(2_369_640), '$23,696.40');
+  assert.equal(formatCoachDollarsGrouped(300_000), '$3,000');
 });
 
 test('a value that is not a date is worded as an unknown time instead of throwing', () => {

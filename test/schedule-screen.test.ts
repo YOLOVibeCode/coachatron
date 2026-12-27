@@ -70,7 +70,7 @@ test('Schedule: grouped list, week nav, edit panel, account sign-out, session ro
 
       const types = await (await fetch(`${base}/app/session-types`, { headers: { cookie } })).text();
       assert.match(types, /one-on-one/);
-      assert.doesNotMatch(types, /1 athletes|1 spots/);
+      assert.doesNotMatch(types, /1 athletes|1 clients|1 spots/);
       assert.match(types, /<form method="post" action="\/signout">/);
     });
   });

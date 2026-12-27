@@ -1002,7 +1002,7 @@ hide-from-public, 0045 the text assistant's review link. 0046 is coach
 invite links, 0047 the lower fee at checkout, and 0048 when a coach accepted
 the invite rules, §9.6.)*
 
-Added since the sketch (migrations 0013–0051): `request_limit` (fixed-window
+Added since the sketch (migrations 0013–0052): `request_limit` (fixed-window
 counts per client address, phone, or email) and `otp_code.attempts`;
 `coach.email_verified_at`; `coach_payments` (whether the coach can take
 charges, and the payment texts owed) and `payments_link`;

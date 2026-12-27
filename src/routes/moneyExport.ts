@@ -129,8 +129,12 @@ export function renderDownloadBlock(tz: string, now: Date = new Date()): SafeHtm
     RANGE_PRESETS.map((preset) => [preset, formatExportRangeSpan(presetRange(preset, zone, now), zone)]),
   ) as Record<RangePreset, string>;
   const defaultSpan = presetSpans['this-month'];
-  return html`<h2 id="download">Download</h2>
-    <div class="card download">
+  return html`<details class="download-payments" id="download">
+      <summary>
+        <span>Download payments</span>
+        <span class="download-toggle-hint"><span class="download-toggle-show">Show</span><span class="download-toggle-hide">Hide</span></span>
+      </summary>
+      <div class="download-panel">
       <p class="muted">Download your payments and bookings as CSV files for your records.</p>
       <form id="download_form" method="get" action="${PAYMENTS_PATH}">
         <label for="download_range">Range</label>
@@ -168,10 +172,11 @@ export function renderDownloadBlock(tz: string, now: Date = new Date()): SafeHtm
           </div>
         </div>
         <p id="download_feedback" class="muted" role="status"></p>
-        <p class="muted download-refund-note">A part-refund made outside Coachatron appears in the file but not in Payments totals.</p>
+        <p class="muted download-refund-note">Refunds are included in the download. A part-refund made outside Coachatron appears in the file but not in Payments totals.</p>
       </form>
       ${downloadFormScript(presetSpans)}
-    </div>`;
+      </div>
+    </details>`;
 }
 
 /** A short page in place of a file that was not made, with the way back. */

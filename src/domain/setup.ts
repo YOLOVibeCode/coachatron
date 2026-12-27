@@ -223,7 +223,7 @@ export function validateSetupPlan(
 
   for (const type of types) {
     if (type.price_cents === null) questions.push(`What do you charge for ${type.name}?`);
-    if (type.capacity === null) questions.push(`How many athletes fit in ${type.name}?`);
+    if (type.capacity === null) questions.push(`How many clients fit in ${type.name}?`);
   }
   if (types.length === 0) {
     questions.push('What do you coach? Say the name, how long, how many clients, and the price.');
@@ -613,7 +613,7 @@ export function describeWeekly(slots: SetupSlot[]): string[] {
 
 export function describeType(type: SetupType): string {
   const parts = [`${type.duration_min} min`];
-  parts.push(type.capacity === null ? 'how many?' : `${type.capacity} ${type.capacity === 1 ? 'athlete' : 'athletes'}`);
+  parts.push(type.capacity === null ? 'how many?' : `${type.capacity} ${type.capacity === 1 ? 'client' : 'clients'}`);
   parts.push(type.price_cents === null ? 'price?' : money(type.price_cents));
   if (type.backup_pay_cents) parts.push(`backup pays ${money(type.backup_pay_cents)}`);
   return parts.join(' · ');

@@ -665,8 +665,8 @@ test('keeping the record sends no text or email, and the offer text, the claim t
       assert.equal((await postSignedSms(base, { From: sam.phone, Body: 'Y' })).status, 200);
       const toSam = relay.sms.filter((m) => m.to === sam.phone).map((m) => m.body);
       assert.equal(toSam.length, 2);
-      assert.match(toSam[0], /^Coachatron: Backup coach for Skills .*, 0 athletes, pays \$80\. Reply Y to claim \(20 min\)\./);
-      assert.match(toSam[1], /^Coachatron: it's yours\. Backup coach for Skills .*, 0 athletes, pays \$80\./);
+      assert.match(toSam[0], /^Coachatron: Backup coach for Skills .*, 0 clients, pays \$80\. Reply Y to claim \(20 min\)\./);
+      assert.match(toSam[1], /^Coachatron: it's yours\. Backup coach for Skills .*, 0 clients, pays \$80\./);
       assert.equal((await payRows(db, seed.coach.id)).length, 1, 'the text reply wrote the pay row');
 
       await happened(db, seed.sessionId);

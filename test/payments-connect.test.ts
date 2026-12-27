@@ -123,7 +123,7 @@ test('a coach who accepted but did not finish is not asked to accept again', asy
     await withServer(async (base) => {
       assert.equal((await connect(base, cookie, { agree: '1' })).status, 303);
       const page = await moneyPage(base, cookie, '?seller=pending');
-      assert.match(page, /still being reviewed/);
+      assert.match(page, /still being reviewed\. Clients can pay you once it is approved\./);
       assert.match(page, /Finish connecting payments/);
       assert.doesNotMatch(page, /name="agree"/);
 

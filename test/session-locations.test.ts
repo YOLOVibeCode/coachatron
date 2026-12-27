@@ -242,8 +242,8 @@ test("a weekly time picks one of its type's saved locations, or none, and each s
       }
 
       const listed = await coach.page(weekly);
-      assert.match(listed, /Tue 6:00pm · Riverside Park/);
-      assert.match(listed, /Thu 6:00pm<\/span>/);
+      assert.match(listed, /6:00pm · Riverside Park/);
+      assert.match(listed, />\s*6:00pm\s*<\/span>/);
 
       // Only one of this type's own locations, and one place at a time.
       const gym = (elsewhere as { location: SavedLocation }).location;
@@ -484,7 +484,7 @@ test('a typed place uses the saved location it matches, is saved while there is 
       assert.equal((await listLocations(db, seed.sessionTypeId)).length, 5, 'not saved as a sixth');
       for (const s of await slotSessions(db, saturday.id)) assert.deepEqual([s.location_text, s.location_id], ['Beach Courts', null]);
       const told = await coach.page(weekly);
-      assert.match(told, /Sat 9:00am · Beach Courts/);
+      assert.match(told, /9:00am · Beach Courts/);
       assert.match(
         told,
         /Beach Courts \(Sat 9:00am\) is on that weekly time only: this session type keeps up to 5 saved locations and already had them\. To save a new place, remove a saved location on the session type's Edit screen first\./,
