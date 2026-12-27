@@ -711,7 +711,7 @@ test('the assistant counts spots as Schedule does; WHO and a broadcast still mea
       const system = (llm.calls[0] as { messages: Array<{ role: string; content: string }> }).messages[0].content;
       assert.match(system, new RegExp(`id=${seed.sessionId} .* spots=3/6`), 'the model sees the same count');
       assert.equal(ask.kind, 'confirm');
-      assert.match(ask.text, /Text 1 athletes/, 'a broadcast texts only Ada, who is still booked');
+      assert.match(ask.text, /Text 1 client:/, 'a broadcast texts only Ada, who is still booked');
     } finally {
       resetComplete();
     }
@@ -764,7 +764,7 @@ test('a broadcast keeps going when one send fails and says how many of how many'
       relay.failSmsTo.add('+15550000001');
       const sent = await handleCoachMessage(db, seed.coach, 'Y', 'sms');
       assert.equal(sent.kind, 'done');
-      assert.match(sent.text, /Sent to 1 of 2 athletes/);
+      assert.match(sent.text, /Sent to 1 of 2 clients/);
       assert.ok(relay.sms.some((m) => m.to === '+15550000002' && /bring indoor shoes/.test(m.body)));
     } finally {
       resetComplete();

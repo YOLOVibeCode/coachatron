@@ -124,23 +124,26 @@ interface SessionCard {
 
 /** The session cards on a coach's public page, as a parent sees them. */
 function sessionCards(html: string): SessionCard[] {
-  return html
-    .split('<div class="card">')
-    .slice(1)
-    .filter((chunk) => !chunk.includes('booking-closed-banner') && /<strong>/.test(chunk))
-    .map((chunk) => {
-      const spans = [...chunk.matchAll(/<span>([\s\S]*?)<\/span>/g)].map((m) => visible(m[1]));
-      const metaLeft = spans[0] ?? '';
-      const typeName = metaLeft.split(' · ').find((p) => p !== '' && !/^\d+ min$/.test(p)) ?? metaLeft;
-      return {
-        when: visible(/<strong>([\s\S]*?)<\/strong>/.exec(chunk)?.[1] ?? ''),
-        name: typeName.includes(' · ') ? (metaLeft.split(' · ')[1] ?? typeName) : typeName,
-        detail: spans[1] ?? '',
+  const out: SessionCard[] = [];
+  for (const section of html.split('<h2 class="day-heading">').slice(1)) {
+    const heading = visible(/^([^<]+)</.exec(section)?.[1] ?? '');
+    for (const chunk of section.split('<div class="card session-card">').slice(1)) {
+      if (chunk.includes('booking-closed-banner')) continue;
+      const name = visible(/<strong>([\s\S]*?)<\/strong>/.exec(chunk)?.[1] ?? '');
+      if (!name) continue;
+      const meta = visible(/<p class="muted session-price">([\s\S]*?)<\/p>/.exec(chunk)?.[1] ?? '');
+      const parts = meta.split(' · ').filter(Boolean);
+      const timePart = parts[0] ?? '';
+      out.push({
+        when: heading && timePart ? `${heading} · ${timePart}` : heading || timePart,
+        name,
+        detail: parts.slice(1).join(' · '),
         book: /href="([^"]+\/book)"/.exec(chunk)?.[1] ?? null,
         notOpen: /<button[^>]*disabled[^>]*>Not open<\/button>/.test(chunk) || />Not open<\/button>/.test(chunk),
-      };
-    })
-    .filter((c) => c.when.length > 0);
+      });
+    }
+  }
+  return out.filter((c) => c.name.length > 0);
 }
 
 function sessionCookie(res: Response): string {
@@ -268,9 +271,9 @@ test('north star: a coach texts their week in, and a parent books and pays', asy
 
           const preview = visible(await (await get('/app/schedule?setup=1', coachCookie)).text());
           assert.match(preview, /Edit schedule/);
-          assert.match(preview, /Private 60 min · 1 athlete · \$60 Tue & Thu 6:00pm/, 'privates: Tuesday and Thursday at 6pm, $60');
+          assert.match(preview, /Private 60 min · 1 client · \$60 Tue & Thu 6:00pm/, 'privates: Tuesday and Thursday at 6pm, $60');
           assert.match(preview, /Group 60 min · how many\? · \$25 Sat 9:00am/, 'the group: Saturday at 9am, $25');
-          assert.match(preview, /How many athletes fit in Group\?/, 'the group size was not said, so the preview asks');
+          assert.match(preview, /How many clients fit in Group\?/, 'the group size was not said, so the preview asks');
           assert.doesNotMatch(preview, /Publish/, 'no Publish while a question is open');
           assert.equal(await count('session'), 0, 'a preview writes nothing to the schedule');
 
@@ -283,10 +286,10 @@ test('north star: a coach texts their week in, and a parent books and pays', asy
           const followUpPrompt = followUp.messages[0].content;
           assert.match(followUpPrompt, /Current setup: \{/, 'the answer is read against the open draft');
           assert.match(followUpPrompt, /"price_cents":6000/, 'the draft it carries is the week read in step 2');
-          assert.match(followUpPrompt, /How many athletes fit in Group\?/, 'with the question being answered');
+          assert.match(followUpPrompt, /How many clients fit in Group\?/, 'with the question being answered');
           const ready = visible(await (await get('/app/schedule?setup=1', coachCookie)).text());
-          assert.match(ready, /Group 60 min · 8 athletes · \$25 Sat 9:00am/);
-          assert.doesNotMatch(ready, /How many athletes/);
+          assert.match(ready, /Group 60 min · 8 clients · \$25 Sat 9:00am/);
+          assert.doesNotMatch(ready, /How many clients/);
           assert.match(ready, /Publish/, 'with nothing left to ask, the preview offers Publish');
         });
 
@@ -335,12 +338,16 @@ test('north star: a coach texts their week in, and a parent books and pays', asy
           const groups = cards.filter((c) => c.name === 'Group');
           assert.ok(privates.length >= 2 && groups.length >= 1, `both kinds of session are listed: ${JSON.stringify(cards.slice(0, 4))}`);
           for (const c of privates) {
-            assert.match(c.when, /^(Tue|Thu), \w{3} \d{1,2}.*6:00/, `privates are Tue/Thu 6pm: ${c.when}`);
-            assert.match(c.detail, /Available · \$60/);
+            assert.match(c.when, /^(Tue|Thu), \w{3} \d{1,2}/, `privates are Tue/Thu: ${c.when}`);
+            assert.match(c.when, /6:00/, `privates are 6pm: ${c.when}`);
+            assert.match(c.detail, /Available/);
+            assert.match(c.detail, /\$60/);
           }
           for (const c of groups) {
-            assert.match(c.when, /^Sat, \w{3} \d{1,2}.*9:00/, `the group is Saturday 9am: ${c.when}`);
-            assert.match(c.detail, /8 spots left · \$25/);
+            assert.match(c.when, /^Sat, \w{3} \d{1,2}/, `the group is Saturday: ${c.when}`);
+            assert.match(c.when, /9:00/, `the group is 9am: ${c.when}`);
+            assert.match(c.detail, /8 spots left/);
+            assert.match(c.detail, /\$25\.00 per person/);
           }
         });
 
@@ -496,8 +503,9 @@ test('north star: a coach texts their week in, and a parent books and pays', asy
           assert.doesNotMatch(await bySerial.text(), /Sam Lee|555-0142|5550142/);
 
           const checkout = visible(await (await get(checkoutPath)).text());
-          assert.match(checkout, /this app never sees a card/);
-          assert.match(checkout, /Pay \$25\.00 — this session only/);
+          assert.match(checkout, /Coachatron never sees your card details/);
+          assert.match(checkout, /Pay \$25\.00/);
+          assert.doesNotMatch(checkout, /this session only/);
 
           const pay = await postForm(checkoutPath, { mode: 'dropin' });
           assert.equal(pay.status, 303, 'paying sends the parent to the hosted page');
@@ -586,7 +594,8 @@ test('north star: a coach texts their week in, and a parent books and pays', asy
           assert.match(backHtml, new RegExp(`href="/booking/${b.manage_token}">Manage this booking<`), 'with the manage link');
           assert.match(visible(await (await get(`${returned.pathname}${returned.search}`)).text()), /You're booked/, 'and so does the return link');
           const after = sessionCards(await (await get(`/c/${handle}`)).text()).find((c) => c.book === bookPath);
-          assert.match(after?.detail ?? '', /7 spots left · \$25/, 'the coach page counts the paid spot');
+          assert.match(after?.detail ?? '', /7 spots left/, 'the coach page counts the paid spot');
+          assert.match(after?.detail ?? '', /\$25\.00 per person/);
 
           // The parent ticked the texts box and gave an email: one text and
           // one email confirm the booking, each with the manage link.
@@ -608,7 +617,7 @@ test('north star: a coach texts their week in, and a parent books and pays', asy
           assert.equal(manage.status, 200, 'the manage page opens from its link');
           const manageText = visible(await manage.text());
           assert.match(manageText, /Group Sat, \w{3} \d{1,2}, 9:00 AM/);
-          assert.match(manageText, /Athlete: Sam Lee Status: Confirmed/);
+          assert.match(manageText, /Who is coming: Sam Lee Status: Confirmed/);
           assert.match(manageText, /Cancel this booking/);
           assert.match(manageText, new RegExp(`Back to ${handle}'s page`));
         });

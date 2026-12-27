@@ -139,17 +139,46 @@ test('create confirms the next step, defaults duration, and rejects duplicate na
   });
 });
 
-test('weekly times page uses compact weekday rows', async () => {
+test('weekly times page uses day picker and compact per-day rows', async () => {
   await withRelay(async () => {
     const db = await freshDb();
     const seed = await seedCoachWithSession(db);
     const cookie = `cx_session=${await createCoachSession(db, seed.coach.id)}`;
     await withServer(async (base) => {
       const html = await (await fetch(`${base}/app/session-types/${seed.sessionTypeId}/generate-week`, { headers: { cookie } })).text();
-      assert.match(html, /class="weekday-row"/);
-      assert.match(html, /class="weekday-name"/);
+      assert.match(html, /class="weekday-picker"/);
+      assert.match(html, /class="weekday-pick"/);
+      assert.match(html, /class="weekday-day-panel"/);
+      assert.match(html, /id="weekly-no-days"/);
       assert.match(html, /class="screen-back" href="\/app\/session-types">‹ Session types/);
       assert.match(html, /<button type="submit" disabled>Choose a day and time<\/button>/);
+    });
+  });
+});
+
+test('weekly times page shows empty state when nothing is saved yet', async () => {
+  await withRelay(async () => {
+    const db = await freshDb();
+    const seed = await seedCoachWithSession(db);
+    const cookie = `cx_session=${await createCoachSession(db, seed.coach.id)}`;
+    await withServer(async (base) => {
+      const created = await fetch(`${base}/app/session-types`, {
+        method: 'POST',
+        headers: { cookie, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          name: 'Empty weekly',
+          duration_min: '45',
+          capacity: '2',
+          price_dollars: '25',
+        }),
+        redirect: 'manual',
+      });
+      assert.equal(created.status, 303);
+      const id = Number(/created=(\d+)/.exec(created.headers.get('location') ?? '')![1]);
+      const html = await (await fetch(`${base}/app/session-types/${id}/generate-week`, { headers: { cookie } })).text();
+      assert.match(html, /No days picked yet\./);
+      assert.doesNotMatch(html, /class="weekday-pick weekday-pick--on"/);
+      assert.match(html, /<p id="weekly-no-days" class="muted weekly-no-days">No days picked yet\./);
     });
   });
 });
@@ -181,6 +210,69 @@ test('delete retires an empty type but refuses when upcoming sessions are booked
       assert.equal(active.rows[0].active, false);
     });
   });
+});
+
+test('open session type edit: heading, compact fields, weekly panel, and footer', async () => {
+  await withRelay(async () => {
+    const db = await freshDb();
+    const seed = await seedCoachWithSession(db);
+    await createWeeklySlots(
+      db,
+      seed.sessionTypeId,
+      seed.coach.tz,
+      [
+        { weekday: 1, timeLocal: '16:00' },
+        { weekday: 3, timeLocal: '16:00' },
+        { weekday: 5, timeLocal: '16:00' },
+      ],
+      new Date(),
+    );
+    const cookie = `cx_session=${await createCoachSession(db, seed.coach.id)}`;
+    await withServer(async (base) => {
+      const bad = await fetch(
+        `${base}/app/session-types/${seed.sessionTypeId}/edit`,
+        form(
+          {
+            name: 'Goalkeeper Group',
+            duration_min: '60',
+            capacity: '0',
+            price_dollars: '35',
+          },
+          cookie,
+        ),
+      );
+      assert.equal(bad.status, 422);
+      const body = (await bad.text()).replace(/<style>[\s\S]*?<\/style>/, '');
+      const cards = body.split('<div class="card">').slice(1);
+      const card = cards.find((c) => c.includes(`edit-${seed.sessionTypeId}-name`)) ?? '';
+      assert.match(card, /<details class="type-edit" open>/);
+      assert.match(card, /<h2 class="type-edit-heading">Edit Goalkeeper Group<\/h2>/);
+      assert.match(card, new RegExp(`<div class="type-form-row">[\\s\\S]*?edit-${seed.sessionTypeId}-duration_min`));
+      assert.match(card, /class="muted type-spots-hint">1 means one-on-one\./);
+      assert.match(card, /<div class="type-weekly-panel">[\s\S]*?Weekly times/);
+      assert.match(
+        card,
+        new RegExp(
+          `<strong>Mon, Wed, Fri · 4:00pm</strong>[\\s\\S]*?href="/app/session-types/${seed.sessionTypeId}/generate-week">Set weekly times`,
+        ),
+      );
+      assert.doesNotMatch((card.match(/<details class="type-edit" open>[\s\S]*?<\/details>/) ?? [''])[0], /weekly-chips/);
+      assert.match(
+        card,
+        new RegExp(
+          `<div class="btn-row type-form-footer">[\\s\\S]*?Save changes[\\s\\S]*?href="/app/session-types">Cancel[\\s\\S]*?class="text-link text-link--hover" href="/app/session-types/${seed.sessionTypeId}/edit#locations">Saved locations`,
+        ),
+      );
+    });
+  });
+});
+
+test('session type edit styles hide summary chips and standalone weekly link while open', () => {
+  const css = POSTCARD_TOKENS_CSS;
+  assert.match(css, /\.card:has\(details\.type-edit\[open\]\) > \.type-summary \{ display: none; \}/);
+  assert.match(css, /\.card:has\(details\.type-edit\[open\]\) \.type-weekly-standalone \{ display: none; \}/);
+  assert.match(css, /details\.type-optional\[open\] > summary::after \{ content: '▴'; \}/);
+  assert.match(css, /\.btn-row\.type-form-footer \.text-link--hover/);
 });
 
 test('deleting a type stops its weekly times and cancels its empty upcoming sessions', async () => {

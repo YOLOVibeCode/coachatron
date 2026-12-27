@@ -124,7 +124,7 @@
     },
     {
       "id": "landing-placeholder",
-      "text": "Tuesdays and Thursdays at 6pm, an hour, 8 athletes, $35. Privates Saturday at 9am, 45 minutes, $70. 10-pack for $300.",
+      "text": "Tuesdays and Thursdays at 6pm, an hour, 8 people, $35. Privates Saturday at 9am, 45 minutes, $70. 10-pack for $300.",
       "expect": {
         "weekly": [
           { "weekday": 2, "time_local": "18:00" },

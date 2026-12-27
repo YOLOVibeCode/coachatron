@@ -339,10 +339,11 @@ test('ways in: the manage page, the coach\'s public page and the confirmation em
     process.env.APP_BASE_URL = 'https://coachatron.test';
     try {
       await withServer(async (base) => {
-        const link = /<a href="\/my">See all your sessions<\/a>/;
-        assert.match(await (await fetch(`${base}/booking/${token}`)).text(), link, 'the manage page');
-        assert.match(await (await fetch(`${base}/c/${dana.coach.handle}`)).text(), link, "the coach's public page");
-        assert.match(await (await fetch(`${base}/c/${dana.coach.handle}?from=${token}`)).text(), link);
+        const manageMyLink = /<a href="\/my">See all your sessions<\/a>/;
+        const publicMyLink = /<a class="public-inline-link" href="\/my">See all your sessions<\/a>/;
+        assert.match(await (await fetch(`${base}/booking/${token}`)).text(), manageMyLink, 'the manage page');
+        assert.match(await (await fetch(`${base}/c/${dana.coach.handle}`)).text(), publicMyLink, "the coach's public page");
+        assert.match(await (await fetch(`${base}/c/${dana.coach.handle}?from=${token}`)).text(), publicMyLink);
       });
       const sent = await sendBookingConfirmation(db, bookingId);
       assert.deepEqual(sent, { text: 'sent', email: 'sent' });

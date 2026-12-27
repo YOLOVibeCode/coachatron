@@ -62,12 +62,12 @@ test('checkout states the choice the booking was made under, and keeps stating i
       assert.ok(second.key);
       assert.equal(await madeUnder(db, await bookingByKey(db, second.key)), 'credit');
       const credit = await checkoutPage(base, seed.coach.handle, second.key);
-      assert.ok(credit.includes(`<p class="muted cancel-terms">Cancel by ${by} for a session credit.</p>`));
+      assert.ok(credit.includes(`<p class="muted cancel-terms">Cancel until ${by} and you get a session credit.</p>`));
       assert.doesNotMatch(credit, /refund to your card/);
 
       // And back: the next booking is promised a refund again.
       await coachChooses(db, seed.coach.id, 'refund');
-      assert.ok((await checkoutPage(base, seed.coach.handle, second.key)).includes(`Cancel by ${by} for a session credit.`));
+      assert.ok((await checkoutPage(base, seed.coach.handle, second.key)).includes(`Cancel until ${by} and you get a session credit.`));
     });
   });
 });
@@ -82,7 +82,7 @@ test('checkout for several children says they are refunded together', async () =
       const page = await checkoutPage(base, seed.coach.handle, b.key);
       assert.match(
         page,
-        /Cancel by .+ for a refund to your card\. Children paid for together are refunded together, once each of their bookings is cancelled; until then a cancelled booking gets a session credit\./,
+        /Cancel by .+ for a refund to your card\. People paid for together are refunded together, once each of their bookings is cancelled; until then a cancelled booking gets a session credit\./,
       );
       const each = await db.query<{ cancel_gives: string }>("select cancel_gives from booking where contact_phone = '+15551116003' order by id");
       assert.deepEqual(each.rows.map((r) => r.cancel_gives), ['refund', 'refund'], 'each child keeps the choice');

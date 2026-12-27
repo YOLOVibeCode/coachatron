@@ -2,6 +2,7 @@ import { afterEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { freshDb } from './helpers/db.js';
 import { withServer } from './helpers/server.js';
+import { clearOfWindowEdge } from './helpers/clock.js';
 import { withRelay } from './helpers/relay.js';
 import { readable } from './helpers/refunds.js';
 import { fakeComplete } from './fakes/llm.js';
@@ -347,6 +348,8 @@ test('a number that already has an account is texted a way to sign in, no start 
 });
 
 test('sending it again waits a minute, and texts held back by the visitor ceiling leave no start link behind', async () => {
+  // The resend wait counts within a clock minute; keep both sends in one.
+  await clearOfWindowEdge(60_000);
   await withRelay(async (relay) => {
     const db = await freshDb();
     const { code } = await inviter(db, relay, 'Dana Lopez');

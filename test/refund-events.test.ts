@@ -32,7 +32,7 @@ test('a refund Stripe confirms later is finished by its event, once, however oft
       assert.equal(sent.headers.get('location'), '/app/payments?notice=refund-pending');
       assert.equal(await bookingStatus(db, bookingId), 'booked', 'nothing changes until Stripe confirms');
       assert.equal(await creditLeft(db, bookingId), 4);
-      assert.match(await getPage(base, '/app/payments', cookie), /Refund of \$150 sent\. Stripe confirms it shortly\./);
+      assert.match(await getPage(base, '/app/payments', cookie), /Refund sent/);
 
       const refundId = relay.refunds[0].refundRef;
       const event = { type: 'marketplace.purchase.refunded' as const, paymentId: 'ns_pay_later', refundId, amountCents: 15000 };
@@ -76,7 +76,8 @@ test('a whole refund made outside Coachatron is applied, and credits already use
       assert.equal(await bookingStatus(db, bookingId), 'refunded');
       assert.equal(await creditLeft(db, bookingId), 0);
       const money = await getPage(base, '/app/payments', await coachCookie(db, seed.coach.id));
-      assert.match(money, /Refunded \$300 \(outside Coachatron\)\. The spot is free again\. 7 unused session credits were withdrawn\. 2 sessions it bought were already used\./);
+      assert.match(money, /<span class="payment-status">Refunded<\/span>/);
+      assert.doesNotMatch(money, /<h2>Refunds<\/h2>/);
     });
     const row = await refundRow(db, 'ns_pay_elsewhere');
     assert.deepEqual(

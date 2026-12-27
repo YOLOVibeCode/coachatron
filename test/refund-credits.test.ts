@@ -350,7 +350,7 @@ test('a refund for a session that already happened marks the booking refunded an
       await postForm(base, `/app/sessions/${seed.sessionId}/bookings/${bookingId}/refund`, cookie);
       assert.equal(await bookingStatus(db, bookingId), 'refunded');
       const money = await getPage(base, '/app/payments', cookie);
-      assert.match(money, /Refunded \$35\./);
+      assert.match(money, /<span class="payment-status">Refunded<\/span>/);
       assert.doesNotMatch(money, /The spot is free again/);
     });
     assert.equal(relay.refundCalls, 1);

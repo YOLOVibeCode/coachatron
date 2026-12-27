@@ -143,9 +143,11 @@ test('the Postgres pool logs a lost idle connection and keeps the process runnin
   assert.match(String(logged[0]?.[0]), /idle connection was lost/);
 });
 
-/** Answers after delayMs (and calls answered), or never when delayMs is null. */
-function slowServer(delayMs: number | null, answered: () => void = () => undefined): Server {
+/** Answers after delayMs (and calls answered), or never when delayMs is
+ * null. Calls arrived as each request comes in. */
+function slowServer(delayMs: number | null, answered: () => void = () => undefined, arrived: () => void = () => undefined): Server {
   return createServer((_req, res) => {
+    arrived();
     if (delayMs === null) return;
     setTimeout(() => res.end('done', answered), delayMs);
   });
@@ -153,7 +155,11 @@ function slowServer(delayMs: number | null, answered: () => void = () => undefin
 
 test('on a stop signal, requests in flight finish, the tick and the database close, and new connections are refused', async () => {
   const steps: string[] = [];
-  const server = slowServer(300, () => steps.push('request answered'));
+  let arrived: () => void = () => undefined;
+  const reachedServer = new Promise<void>((resolve) => {
+    arrived = resolve;
+  });
+  const server = slowServer(300, () => steps.push('request answered'), () => arrived());
   const port = await listenLoopback(server);
   let exitCode: number | null = null;
   const shutdown = gracefulShutdown(server, {
@@ -170,7 +176,9 @@ test('on a stop signal, requests in flight finish, the tick and the database clo
     },
   });
   const inFlight = fetch(`http://127.0.0.1:${port}/`, { headers: { connection: 'close' } });
-  await new Promise((r) => setTimeout(r, 50));
+  // Stop only once the request is in the server: a fixed wait was not
+  // always long enough on a busy machine, and the stop then refused it.
+  await reachedServer;
   const stopping = shutdown('SIGTERM');
   void shutdown('SIGTERM'); // a second signal changes nothing
   const res = await inFlight;
@@ -217,7 +225,11 @@ test('Railway waits longer than a clean stop takes before it stops the process',
 });
 
 test('a request still running at the shutdown deadline is cut off and the process exits 1', async () => {
-  const server = slowServer(null);
+  let arrived: () => void = () => undefined;
+  const reachedServer = new Promise<void>((resolve) => {
+    arrived = resolve;
+  });
+  const server = slowServer(null, undefined, () => arrived());
   const port = await listenLoopback(server);
   let dbClosed = false;
   let exitCode: number | null = null;
@@ -232,7 +244,7 @@ test('a request still running at the shutdown deadline is cut off and the proces
     },
   });
   const stuck = fetch(`http://127.0.0.1:${port}/`).catch(() => 'cut off');
-  await new Promise((r) => setTimeout(r, 50));
+  await reachedServer;
   const started = Date.now();
   await shutdown('SIGTERM');
   assert.ok(Date.now() - started < 2_000, 'stopped at the deadline');

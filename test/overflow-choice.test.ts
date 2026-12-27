@@ -112,7 +112,7 @@ test('the schedule asks the same question with three buttons, and 1 there starts
     const sent = await offers(db, seed.sessionId);
     assert.deepEqual(sent.map((o) => [o.roster_member_id, o.kind, o.state]), [[member.id, 'second_group', 'sent']]);
     const offerText = relay.sms.find((m) => m.to === member.phone);
-    assert.match(offerText!.body, /Coach a second Goalkeeper Group group .*up to 1 athlete\. Reply Y to claim \(20 min\)\./);
+    assert.match(offerText!.body, /Coach a second Goalkeeper Group group .*up to 1 client\. Reply Y to claim \(20 min\)\./);
   });
 });
 
@@ -189,7 +189,7 @@ test('texting 2 adds a backup coach: the session grows by its type capacity', as
     await withServer(async (base) => {
       await smsTo(base, seed.coach.phone, '2');
       const offerText = relay.sms.find((m) => m.to === member.phone);
-      assert.match(offerText!.body, /Backup coach for Goalkeeper Group .*2 athletes\. Reply Y/);
+      assert.match(offerText!.body, /Backup coach for Goalkeeper Group .*2 clients\. Reply Y/);
       await smsTo(base, member.phone, 'yes');
     });
     const session = await db.query<{ capacity_override: number; assigned_roster_member_id: number }>(
@@ -524,7 +524,7 @@ test('the offer page names the job', async () => {
     await withServer(async (base) => {
       const page = await (await fetch(`${base}/offer/${offer.token}`)).text();
       assert.match(page, /<h1>Coach a second group<\/h1>/);
-      assert.match(page, /a second group of up to 1 athlete, at the same time/);
+      assert.match(page, /a second group of up to 1 client, at the same time/);
       const accepted = await (
         await fetch(`${base}/offer/${offer.token}`, {
           method: 'POST',
@@ -550,7 +550,7 @@ test('a member who takes a backup job by replying Y is texted that it is theirs,
     });
     const toMember = relay.sms.filter((m) => m.to === member.phone);
     assert.equal(toMember.length, 2, 'the offer, then the confirmation');
-    assert.match(toMember[1].body, /^Coachatron: it's yours\. Backup coach for Goalkeeper Group \w{3} \w{3} \d{1,2} \d{1,2}(:\d\d)?[ap]m, Field 3, 2 athletes, pays \$80\. Reply STOP to opt out\.$/);
+    assert.match(toMember[1].body, /^Coachatron: it's yours\. Backup coach for Goalkeeper Group \w{3} \w{3} \d{1,2} \d{1,2}(:\d\d)?[ap]m, Field 3, 2 clients, pays \$80\. Reply STOP to opt out\.$/);
     const logged = await db.query<{ template: string; coach_id: number }>("select template, coach_id from message_log where to_phone = $1 and status = 'sent' order by id", [
       member.phone,
     ]);
@@ -574,7 +574,7 @@ test('the Y confirmation still says the job is theirs, with the time, size and p
     assert.equal(segmentCount(body), 1, body);
     assert.match(
       body,
-      /^Coachatron: it's yours\. Backup coach for Advanced Footwork and Finishing U14 \w{3} \w{3} \d{1,2} \d{1,2}(:\d\d)?[ap]m, Westside[^,]*\.\.\., 2 athletes, pays \$80\. Reply STOP to opt out\.$/,
+      /^Coachatron: it's yours\. Backup coach for Advanced Footwork and Finishing U14 \w{3} \w{3} \d{1,2} \d{1,2}(:\d\d)?[ap]m, Westside[^,]*\.\.\., 2 clients, pays \$80\. Reply STOP to opt out\.$/,
       'the place is shortened, never the job, the time, the size or the pay',
     );
   });
@@ -600,7 +600,7 @@ test('the confirmation drops a place that would be cut too short, then shortens 
   const longName = 'Saturday Morning Advanced Footwork and Finishing Clinic for the U14 and U15 Groups';
   const longPlace = 'Westside Community Park, North Field 3, past the tennis courts';
   for (const kind of ['backup', 'second_group'] as const) {
-    const size = kind === 'second_group' ? 'up to 12 athletes' : '11 athletes';
+    const size = kind === 'second_group' ? 'up to 12 clients' : '11 clients';
     for (const [name, place] of [
       ['Advanced Skills Group U12', 'Westside Community Park Field 3'],
       [longName, longPlace],
@@ -631,7 +631,7 @@ test('a member who takes a second group by replying Y is texted its time, place 
       await smsTo(base, member.phone, 'Y');
     });
     const confirmation = relay.sms.filter((m) => m.to === member.phone).at(-1);
-    assert.match(confirmation?.body ?? '', /^Coachatron: it's yours\. Coach a second Goalkeeper Group group .*, Field 3, up to 2 athletes\./);
+    assert.match(confirmation?.body ?? '', /^Coachatron: it's yours\. Coach a second Goalkeeper Group group .*, Field 3, up to 2 clients\./);
 
     // On the offer page instead: the page says so, and no text follows.
     const other = await fullSession(db, { capacity: 1 });

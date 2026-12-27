@@ -450,7 +450,7 @@ test('a full session’s card leads to the booking form in its waitlist state, a
       const missing = await post({ contact_phone: '(555) 000-4010' });
       assert.equal(missing.status, 422);
       const missingHtml = await missing.text();
-      assert.match(missingHtml, /Enter the athlete/);
+      assert.match(missingHtml, /Enter the name of the person coming/);
       assert.match(missingHtml, /value="\(555\) 000-4010"/, 'what was typed stays');
 
       const joined = await post({ athlete_name: 'Jo Line', contact_phone: '(555) 000-4010', sms_consent: '1' });
